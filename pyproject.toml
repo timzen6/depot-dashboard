@@ -46,6 +46,8 @@ packages = ["src"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+# Docs are prose; ruff-format would otherwise reformat python snippets inside markdown files
+extend-exclude = ["docs"]
 
 
 [tool.ruff.lint]

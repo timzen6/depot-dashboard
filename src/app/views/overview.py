@@ -3,11 +3,14 @@
 Renders portfolio performance charts and position tables.
 """
 
+from typing import Any
+
 import plotly.express as px
 import polars as pl
 import streamlit as st
 
 from src.app.logic.common import COUNTRY_REGION_MAP
+from src.app.logic.overview import position_group_aggregation, prepare_positions_display
 from src.app.logic.portfolio import fill_days_with_missing_tickers
 from src.app.views.colors import COLOR_SCALE_CONTRAST, STRATEGY_FACTOR_COLOR_MAP, Colors
 from src.app.views.common import (
@@ -118,6 +121,63 @@ def render_portfolio_chart(
     st.plotly_chart(fig, use_container_width=True, key=key)
 
 
+positions_table_value_columns = [
+    "position_value_EUR",
+    "weight_pct",
+    "position_dividend_yoy_EUR",
+    "yoy_absolute_pnl_EUR",
+    "yoy_return_pct",
+    "total_return_pct",
+]
+
+
+positions_table_column_config: dict[str, Any] = {
+    "ticker": "Ticker",
+    "short_name": "Name",
+    "asset_type": "Asset Type",
+    "group": "Custom Group",
+    "shares": st.column_config.NumberColumn("Shares", format="%.0f", width="small"),
+    "position_value": st.column_config.NumberColumn("Value (Original Currency)", format="%.0f"),
+    "position_value_EUR": st.column_config.NumberColumn("Value (EUR)", format="%.0f"),
+    "position_dividend_yoy_EUR": st.column_config.NumberColumn(
+        "Dividends (Last 12M) €", format="%.0f"
+    ),
+    "weight_pct": st.column_config.NumberColumn("Weight", format="%.1f %%"),
+    "yoy_return_pct": st.column_config.NumberColumn("YoY Total Return", format="%.1f %%"),
+    "total_return_pct": st.column_config.NumberColumn("Total Return", format="%.1f %%"),
+    "yoy_absolute_pnl_EUR": st.column_config.NumberColumn("YoY Absolute PnL (€)", format="%.0f"),
+}
+
+
+def _render_positions_dataframe(
+    df: pl.DataFrame,
+    key_columns: list[str],
+    hide_index: bool = False,
+    use_container_width: bool = False,
+) -> None:
+    """Render a positions dataframe with the shared column layout."""
+    st.dataframe(
+        df,
+        column_order=[*key_columns, *positions_table_value_columns],
+        column_config=positions_table_column_config,
+        hide_index=hide_index,
+        use_container_width=use_container_width,
+    )
+
+
+def _render_json_export(
+    df: pl.DataFrame,
+    label: str,
+    columns: list[str],
+    round_columns: list[str],
+) -> None:
+    """Render selected columns as JSON inside an expander."""
+    with st.expander(label):
+        st.json(
+            df.select(columns).with_columns([pl.col(c).round(2) for c in round_columns]).to_dicts()
+        )
+
+
 def render_positions_table(df_latest: pl.DataFrame, portfolio_name: str) -> None:
     """Render current portfolio positions as an interactive table.
 
@@ -133,29 +193,38 @@ def render_positions_table(df_latest: pl.DataFrame, portfolio_name: str) -> None
 
     st.subheader(f"💼 Current Positions - {portfolio_name}")
 
-    # Calculate weights
-    total_value = df_latest.select(pl.sum("position_value_EUR")).item()
+    df_display = prepare_positions_display(df_latest)
 
-    df_display = (
-        df_latest.with_columns(
-            (pl.col("position_value_EUR") / total_value * 100).alias("weight_pct")
-        )
-        .sort("position_value_EUR", descending=True)
-        .filter((pl.col("position_value_EUR") > 100) & (pl.col("shares") > 0))
-        .with_columns(
-            (
-                pl.col("total_absolute_pnl_EUR").fill_null(0.0)
-                / (pl.col("position_value_EUR") - pl.col("total_absolute_pnl_EUR").fill_null(0.0))
-                * 100
-            ).alias("total_return_pct")
-        )
+    gr_type = position_group_aggregation(df_display, "asset_type").with_columns(
+        pl.col("asset_type").str.to_uppercase().alias("asset_type")
+    )
+    gr_group = position_group_aggregation(df_display, "group")
+
+    _render_positions_dataframe(
+        df_display,
+        ["short_name", "ticker", "asset_type", "group", "shares"],
+        hide_index=True,
+        use_container_width=True,
     )
 
-    st.dataframe(
+    st.caption("Grouped by Asset Type")
+    _render_positions_dataframe(gr_type, ["asset_type"])
+
+    st.caption("Grouped by Custom Group")
+    _render_positions_dataframe(gr_group, ["group"])
+
+    _render_json_export(
         df_display,
-        column_order=[
-            "short_name",
+        "JSON Export Allocation",
+        columns=["ticker", "short_name", "asset_type", "group", "weight_pct"],
+        round_columns=["weight_pct"],
+    )
+    _render_json_export(
+        df_display,
+        "JSON Export Details",
+        columns=[
             "ticker",
+            "short_name",
             "asset_type",
             "group",
             "shares",
@@ -164,74 +233,14 @@ def render_positions_table(df_latest: pl.DataFrame, portfolio_name: str) -> None
             "weight_pct",
             "position_value_EUR",
             "position_dividend_yoy_EUR",
-            "yoy_return_pct",
-            "total_return_pct",
         ],
-        column_config={
-            "ticker": "Ticker",
-            "short_name": "Name",
-            "asset_type": "Asset Type",
-            "group": "Custom Group",
-            "shares": st.column_config.NumberColumn("Shares", format="%.0f", width="small"),
-            "position_value": st.column_config.NumberColumn(
-                "Value (Original Currency)",
-                format="%.0f",
-            ),
-            "position_value_EUR": st.column_config.NumberColumn(
-                "Value (EUR)",
-                format="%.0f",
-            ),
-            "position_dividend_yoy_EUR": st.column_config.NumberColumn(
-                "Dividends (Last 12M) €",
-                format="%.0f",
-            ),
-            "weight_pct": st.column_config.NumberColumn(
-                "Weight",
-                format="%.1f %%",
-            ),
-            "yoy_return_pct": st.column_config.NumberColumn(
-                "YoY Total Return",
-                format="%.1f %%",
-            ),
-            "total_return_pct": st.column_config.NumberColumn(
-                "Total Return",
-                format="%.1f %%",
-            ),
-            "currency": "Currency",
-        },
-        hide_index=True,
-        use_container_width=True,
+        round_columns=[
+            "weight_pct",
+            "position_value",
+            "position_value_EUR",
+            "position_dividend_yoy_EUR",
+        ],
     )
-    with st.expander("JSON Export Allocation"):
-        st.json(
-            df_display.select(["ticker", "short_name", "asset_type", "group", "weight_pct"])
-            .with_columns(pl.col("weight_pct").round(2))
-            .to_dicts()
-        )
-    with st.expander("JSON Export Details"):
-        st.json(
-            df_display.select(
-                [
-                    "ticker",
-                    "short_name",
-                    "asset_type",
-                    "group",
-                    "shares",
-                    "position_value",
-                    "currency",
-                    "weight_pct",
-                    "position_value_EUR",
-                    "position_dividend_yoy_EUR",
-                ]
-            )
-            .with_columns(
-                pl.col("weight_pct").round(2),
-                pl.col("position_value").round(2),
-                pl.col("position_value_EUR").round(2),
-                pl.col("position_dividend_yoy_EUR").round(2),
-            )
-            .to_dicts()
-        )
 
 
 def render_stock_composition_chart(

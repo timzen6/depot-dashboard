@@ -6,6 +6,7 @@ Handles portfolio performance calculations and KPI aggregation.
 import polars as pl
 
 from src.analysis.fx import FXEngine
+from src.app.logic.common import pct_return_expr
 from src.app.logic.data_loader import DashboardData
 
 
@@ -77,3 +78,51 @@ def get_market_snapshot(
     ).join(data.metadata, on="ticker", how="left")
 
     return snapshot
+
+
+def prepare_positions_display(df_latest: pl.DataFrame) -> pl.DataFrame:
+    """Prepare latest positions for the overview table.
+
+    Adds portfolio weights, drops rows without PnL data and computes the
+    total return percentage per position.
+    """
+    return (
+        df_latest.with_columns(
+            (pl.col("position_value_EUR") / pl.col("position_value_EUR").sum() * 100).alias(
+                "weight_pct"
+            )
+        )
+        .sort("position_value_EUR", descending=True)
+        .filter(
+            pl.col("yoy_absolute_pnl_EUR").is_not_null() & (pl.col("total_absolute_pnl_EUR") != 0)
+        )
+        .with_columns(
+            pct_return_expr("total_absolute_pnl_EUR", alias="total_return_pct"),
+        )
+    )
+
+
+def position_group_aggregation(
+    df_display: pl.DataFrame, group_column: str | pl.Expr
+) -> pl.DataFrame:
+    """Aggregate positions by group and calculate weights and returns."""
+    gr_col = group_column if isinstance(group_column, pl.Expr) else pl.col(group_column)
+    return (
+        df_display.group_by(gr_col)
+        .agg(
+            pl.col("position_value_EUR").sum(),
+            pl.col("position_dividend_yoy_EUR").sum(),
+            pl.col("total_absolute_pnl_EUR").sum(),
+            pl.col("yoy_absolute_pnl_EUR").sum(),
+        )
+        # weight denominator is the total over all groups, so compute before filtering
+        .with_columns(
+            (pl.col("position_value_EUR") / pl.col("position_value_EUR").sum() * 100).alias(
+                "weight_pct"
+            ),
+            pct_return_expr("yoy_absolute_pnl_EUR", alias="yoy_return_pct"),
+            pct_return_expr("total_absolute_pnl_EUR", alias="total_return_pct"),
+        )
+        .filter(pl.col("position_value_EUR") > 100)
+        .sort("position_value_EUR", descending=True)
+    )
