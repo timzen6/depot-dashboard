@@ -200,6 +200,13 @@ def render_positions_table(df_latest: pl.DataFrame, portfolio_name: str) -> None
     )
     gr_group = position_group_aggregation(df_display, "group")
 
+    df_display = df_display.with_columns(
+        pl.when(pl.col("shares") == 0)
+        .then(pl.lit(None))
+        .otherwise(pl.col("yoy_return_pct"))
+        .alias("yoy_return_pct")
+    )
+
     _render_positions_dataframe(
         df_display,
         ["short_name", "ticker", "asset_type", "group", "shares"],
