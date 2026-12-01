@@ -298,6 +298,68 @@ class PortfolioEngine:
             ]
         )
 
+    def get_open_tickers(self, portfolio: Portfolio, df_prices: pl.DataFrame) -> list[str]:
+        """Return tickers with a currently open position (net shares > 0).
+
+        Split-aware: applies the same split adjustment and fractional share
+        sell-offs as `_calculate_transactional`, so a position that was bought
+        and then completely sold (including split-induced fractions, e.g. a
+        consolidation that leaves a residual which the broker sells off) is
+        excluded. For non-transactional portfolios, returns `portfolio.tickers`.
+
+        Args:
+            portfolio: Portfolio configuration
+            df_prices: Price data; only the columns [date, ticker, stock_splits]
+                are used, so a pre-filtered splits frame can be passed.
+
+        Returns:
+            Sorted list of tickers with a positive net share count.
+        """
+        if portfolio.type != PortfolioType.TRANSACTIONAL:
+            return portfolio.tickers
+
+        # start date: either portfolio start_date or earliest transaction date
+        start_date = None
+        if portfolio.start_date:
+            start_date = date.fromisoformat(portfolio.start_date)
+        if portfolio.transactions:
+            earliest_tx_date = min(tx.date for tx in portfolio.transactions)
+            if start_date is None:
+                start_date = earliest_tx_date
+            else:
+                start_date = min(start_date, earliest_tx_date)
+        if start_date is None:
+            return portfolio.tickers
+
+        relevant_splits = self._get_relevant_splits(df_prices, portfolio, start_date)
+
+        events: list[dict[str, Any]] = [
+            dict(date=start_date, ticker=pos.ticker, delta=pos.shares or 0.0, price=None)
+            for pos in portfolio.positions
+        ]
+        for tx in portfolio.transactions:
+            events.append(
+                dict(
+                    date=tx.date,
+                    ticker=tx.ticker,
+                    delta=(tx.shares if tx.type == TransactionType.BUY else -tx.shares),
+                    price=tx.price,
+                )
+            )
+        events.extend(self._add_fractional_share_sales(events, relevant_splits))
+        events = self._apply_splits(events, relevant_splits)
+
+        net_shares: dict[str, float] = {}
+        for event in events:
+            net_shares[event["ticker"]] = net_shares.get(event["ticker"], 0.0) + event["delta"]
+
+        open_tickers = sorted(ticker for ticker, shares in net_shares.items() if shares > 1e-6)
+        logger.info(
+            f"Portfolio '{portfolio.name}': {len(open_tickers)} open of"
+            f" {len(portfolio.tickers)} tickers: {open_tickers}"
+        )
+        return open_tickers
+
     def _calculate_absolute(self, portfolio: Portfolio, df_prices: pl.DataFrame) -> pl.DataFrame:
         """Calculate absolute portfolio: fixed share counts.
 
