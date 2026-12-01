@@ -134,8 +134,8 @@ def load_portfolios_config(
         sources.extend(
             sorted(
                 p
-                for p in list(portfolios_dir.rglob("*.yaml")) + list(portfolios_dir.rglob("*.yml"))
-                if p.is_file()
+                for p in portfolios_dir.rglob("*")
+                if p.is_file() and p.suffix in {".yaml", ".yml"}
             )
         )
 
@@ -147,7 +147,10 @@ def load_portfolios_config(
     for source in sources:
         logger.info(f"Loading portfolios from {source}")
         with source.open("r") as f:
-            raw_data: dict[str, Any] = yaml.safe_load(f) or {}
+            raw_data = yaml.safe_load(f)
+        if not isinstance(raw_data, dict):
+            logger.error(f"File {source} has a non-mapping YAML root. Skipping.")
+            continue
         portfolios_raw = raw_data.get("portfolios", {})
         if not isinstance(portfolios_raw, dict):
             logger.error(f"File {source} has no valid 'portfolios:' mapping. Skipping.")
@@ -166,7 +169,7 @@ def load_portfolios_config(
         logger.warning("No portfolio definitions found in any source file.")
         return None
 
-    portfolios_config = PortfoliosConfig(**{"portfolios": merged})
+    portfolios_config = PortfoliosConfig(portfolios=merged)
     logger.debug(
         f"Loaded {len(portfolios_config.portfolios)} portfolios from {loaded_files} file(s)"
     )

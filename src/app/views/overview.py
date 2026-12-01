@@ -121,7 +121,7 @@ def render_portfolio_chart(
     st.plotly_chart(fig, use_container_width=True, key=key)
 
 
-positions_table_value_columns = [
+POSITIONS_TABLE_VALUE_COLUMNS = [
     "position_value_EUR",
     "weight_pct",
     "position_dividend_yoy_EUR",
@@ -131,7 +131,7 @@ positions_table_value_columns = [
 ]
 
 
-positions_table_column_config: dict[str, Any] = {
+POSITIONS_TABLE_COLUMN_CONFIG: dict[str, Any] = {
     "ticker": "Ticker",
     "short_name": "Name",
     "asset_type": "Asset Type",
@@ -158,8 +158,8 @@ def _render_positions_dataframe(
     """Render a positions dataframe with the shared column layout."""
     st.dataframe(
         df,
-        column_order=[*key_columns, *positions_table_value_columns],
-        column_config=positions_table_column_config,
+        column_order=[*key_columns, *POSITIONS_TABLE_VALUE_COLUMNS],
+        column_config=POSITIONS_TABLE_COLUMN_CONFIG,
         hide_index=hide_index,
         use_container_width=use_container_width,
     )

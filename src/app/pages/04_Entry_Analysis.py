@@ -3,7 +3,7 @@ import streamlit as st
 
 import src.app.logic.entry as logic
 import src.app.views.entry as view
-from src.app.logic.data_loader import GlobalDataLoader, load_all_stock_data
+from src.app.logic.data_loader import get_app_config, load_all_stock_data
 
 # --- CONFIG ---
 st.set_page_config(
@@ -15,11 +15,10 @@ st.set_page_config(
 st.title("🚪 Entry Level Analysis")
 
 dashboard_data, portfolio_dict, fx_engine = load_all_stock_data()
-loader = GlobalDataLoader()
 cutoff_date, window_days, portfolio_tickers = view.render_sidebar_selection(
     dashboard_data,
     portfolio_dict,
-    default_portfolios=loader.config.settings.default_portfolio_filter,
+    default_portfolios=get_app_config().settings.default_portfolio_filter,
 )
 
 st.subheader("1️⃣ Select Tickers")

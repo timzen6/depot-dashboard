@@ -31,7 +31,15 @@ def pct_return_expr(
         base_name = pnl_column.removesuffix("_EUR") if isinstance(pnl_column, str) else "return"
         alias = f"{base_name}_pct"
 
-    return pl.when(start_value > 0.0).then((pnl / start_value) * 100.0).otherwise(None).alias(alias)
+    # Only meaningful while the position is open (value > 0). For a closed position
+    # value == 0, so start_value = -pnl and any losing exit would report -100%.
+    # Closed positions keep their absolute PnL; the percentage return is None.
+    return (
+        pl.when((value > 0) & (start_value > 0.0))
+        .then((pnl / start_value) * 100.0)
+        .otherwise(None)
+        .alias(alias)
+    )
 
 
 def get_strategy_factor_profiles(

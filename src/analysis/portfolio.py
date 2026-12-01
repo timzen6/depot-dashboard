@@ -1,5 +1,6 @@
 """Portfolio valuation engine for historical performance tracking."""
 
+from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
 
@@ -184,17 +185,17 @@ class PortfolioEngine:
 
         # initial portfolio
         events: list[dict[str, Any]] = [
-            dict(date=start_date, ticker=pos.ticker, delta=pos.shares, price=None)
+            {"date": start_date, "ticker": pos.ticker, "delta": pos.shares, "price": None}
             for pos in portfolio.positions
         ]
         for tx in portfolio.transactions:
             events.append(
-                dict(
-                    date=tx.date,
-                    ticker=tx.ticker,
-                    delta=(tx.shares if tx.type == TransactionType.BUY else -tx.shares),
-                    price=tx.price,
-                )
+                {
+                    "date": tx.date,
+                    "ticker": tx.ticker,
+                    "delta": (tx.shares if tx.type == TransactionType.BUY else -tx.shares),
+                    "price": tx.price,
+                }
             )
         events.extend(self._add_fractional_share_sales(events, relevant_splits))
         events = self._apply_splits(events, relevant_splits)
@@ -210,9 +211,9 @@ class PortfolioEngine:
         if portfolio.type != PortfolioType.TRANSACTIONAL:
             return portfolio.tickers
         events, _ = self._transaction_events(portfolio, df_prices)
-        net_shares: dict[str, float] = {}
+        net_shares: defaultdict[str, float] = defaultdict(float)
         for event in events:
-            net_shares[event["ticker"]] = net_shares.get(event["ticker"], 0.0) + event["delta"]
+            net_shares[event["ticker"]] += event["delta"]
         return sorted(ticker for ticker, shares in net_shares.items() if shares > 1e-6)
 
     def _calculate_transactional(

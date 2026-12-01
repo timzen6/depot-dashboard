@@ -86,16 +86,17 @@ def prepare_positions_display(df_latest: pl.DataFrame) -> pl.DataFrame:
     Adds portfolio weights, drops rows without PnL data and computes the
     total return percentage per position.
     """
+    total_value = pl.col("position_value_EUR").sum()
     return (
         df_latest.with_columns(
-            (pl.col("position_value_EUR") / pl.col("position_value_EUR").sum() * 100).alias(
-                "weight_pct"
-            )
+            pl.when(total_value > 0)
+            .then(pl.col("position_value_EUR") / total_value * 100)
+            .otherwise(None)
+            .alias("weight_pct")
         )
         .sort("position_value_EUR", descending=True)
-        .filter(
-            pl.col("yoy_absolute_pnl_EUR").is_not_null() & (pl.col("total_absolute_pnl_EUR") != 0)
-        )
+        # drop only rows without PnL data; keep brand-new positions with PnL == 0
+        .filter(pl.col("yoy_absolute_pnl_EUR").is_not_null())
         .with_columns(
             pct_return_expr("total_absolute_pnl_EUR", alias="total_return_pct"),
         )
@@ -107,6 +108,7 @@ def position_group_aggregation(
 ) -> pl.DataFrame:
     """Aggregate positions by group and calculate weights and returns."""
     gr_col = group_column if isinstance(group_column, pl.Expr) else pl.col(group_column)
+    total_group_value = pl.col("position_value_EUR").sum()
     return (
         df_display.group_by(gr_col)
         .agg(
@@ -117,9 +119,10 @@ def position_group_aggregation(
         )
         # weight denominator is the total over all groups, so compute before filtering
         .with_columns(
-            (pl.col("position_value_EUR") / pl.col("position_value_EUR").sum() * 100).alias(
-                "weight_pct"
-            ),
+            pl.when(total_group_value > 0)
+            .then(pl.col("position_value_EUR") / total_group_value * 100)
+            .otherwise(None)
+            .alias("weight_pct"),
             pct_return_expr("yoy_absolute_pnl_EUR", alias="yoy_return_pct"),
             pct_return_expr("total_absolute_pnl_EUR", alias="total_return_pct"),
         )

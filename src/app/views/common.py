@@ -9,6 +9,7 @@ import streamlit as st
 
 from src.app.logic.portfolio import PortfolioKPIs
 from src.app.views.colors import COLOR_SCALE_CONTRAST
+from src.app.views.constants import get_valid_portfolios
 from src.config.models import Portfolio
 
 
@@ -38,20 +39,26 @@ def portfolio_selection(
     if default_portfolio in portfolio_options:
         index = options.index(default_portfolio)
     else:
-        index = default_index
-    if on_sidebar:
-        selected_ui_name = st.sidebar.selectbox(
-            "Select Portfolio",
-            options=options,
-            index=index,
-        )
-    else:
-        selected_ui_name = st.selectbox(
-            "Select Portfolio",
-            options=options,
-            index=index,
-        )
+        index = min(default_index, len(options) - 1)
+    container = st.sidebar if on_sidebar else st
+    selected_ui_name = container.selectbox(
+        "Select Portfolio",
+        options=options,
+        index=index,
+    )
     return portfolio_options.get(selected_ui_name)
+
+
+def portfolio_filter_multiselect(
+    portfolio_dict: dict[str, list[str]],
+    default_portfolios: list[str] | None = None,
+) -> list[str]:
+    """Sidebar multiselect to filter by portfolios, keeping only valid configured defaults."""
+    return st.sidebar.multiselect(
+        "Filter by Portfolios (optional)",
+        options=list(portfolio_dict.keys()),
+        default=get_valid_portfolios(portfolio_dict, default_portfolios or []),
+    )
 
 
 def render_kpi_cards(metrics: PortfolioKPIs) -> None:
