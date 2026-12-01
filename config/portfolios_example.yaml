@@ -1,4 +1,12 @@
-# Portfolio definition examples -> to be in use copy this file to config/portfolios.yaml
+# Portfolio definition examples.
+#
+# Portfolios are loaded from ALL *.yaml / *.yml files in config/portfolios/
+# (recursive). Each file must use the same `portfolios:` root key as below.
+# A legacy single file config/portfolios.yaml is still loaded if present
+# (its entries win on name conflicts with files in the directory).
+#
+# To be in use, copy this file into config/portfolios/ (e.g. as
+# config/portfolios/examples.yaml) or keep a config/portfolios.yaml.
 
 portfolios:
   mixed_etf_reference:
