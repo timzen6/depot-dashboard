@@ -3,7 +3,8 @@ import streamlit as st
 
 import src.app.logic.llm_context as logic
 import src.app.views.entry as view
-from src.app.logic.data_loader import load_all_stock_data
+from src.app.logic.data_loader import GlobalDataLoader, load_all_stock_data
+from src.app.views.constants import get_valid_portfolios
 from src.core.domain_models import AssetType
 
 st.set_page_config(
@@ -14,10 +15,11 @@ st.set_page_config(
 st.title("🤖 LLM Context Export")
 
 dashboard_data, portfolio_dict, fx_engine = load_all_stock_data()
+loader = GlobalDataLoader()
 filter_portfolios = st.sidebar.multiselect(
     "Filter by Portfolios (optional)",
     options=(list(portfolio_dict.keys())),
-    default=["Quality Core Holdings"],
+    default=get_valid_portfolios(portfolio_dict, loader.config.settings.default_portfolio_filter),
 )
 base_selected_tickers: list[str] | None = None
 if filter_portfolios:

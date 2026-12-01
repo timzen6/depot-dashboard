@@ -34,6 +34,15 @@ class AppSettings(BaseModel):
 
     etf_config_dir: Path = Field(default=Path("config/etfs"))
 
+    default_portfolio_filter: list[str] = Field(
+        default_factory=list,
+        description="Portfolios pre-selected in multi-select portfolio filters",
+    )
+    default_portfolio: str | None = Field(
+        default=None,
+        description="Portfolio pre-selected in single-select portfolio dropdowns",
+    )
+
     @property
     def prices_dir(self) -> Path:
         """Directory for price data."""

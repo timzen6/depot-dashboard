@@ -371,3 +371,9 @@ settings:
   base_dir: "data/prod"
   archive_dir: "data/archive"
   initial_price_start_date: "2021-01-01"
+  # Portfolio pre-selected in single-select dropdowns (e.g. Overview, Asset Detail, Admin)
+  default_portfolio: "Quality Core Transactional"
+  # Portfolios pre-selected in multi-select portfolio filters (e.g. Stock Screener, Entry Analysis)
+  default_portfolio_filter:
+    - "Quality Core Transactional"
+    - "Watchlist Level 1"

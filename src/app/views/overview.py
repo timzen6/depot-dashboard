@@ -223,8 +223,15 @@ def render_positions_table(df_latest: pl.DataFrame, portfolio_name: str) -> None
     _render_json_export(
         df_display,
         "JSON Export Allocation",
-        columns=["ticker", "short_name", "asset_type", "group", "weight_pct"],
-        round_columns=["weight_pct"],
+        columns=[
+            "ticker",
+            "short_name",
+            "asset_type",
+            "group",
+            "weight_pct",
+            "yoy_return_pct",
+        ],
+        round_columns=["weight_pct", "yoy_return_pct"],
     )
     _render_json_export(
         df_display,
@@ -240,12 +247,14 @@ def render_positions_table(df_latest: pl.DataFrame, portfolio_name: str) -> None
             "weight_pct",
             "position_value_EUR",
             "position_dividend_yoy_EUR",
+            "yoy_return_pct",
         ],
         round_columns=[
             "weight_pct",
             "position_value",
             "position_value_EUR",
             "position_dividend_yoy_EUR",
+            "yoy_return_pct",
         ],
     )
 

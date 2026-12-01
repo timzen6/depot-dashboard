@@ -4,10 +4,10 @@ import streamlit as st
 
 import src.app.logic.dcf as logic
 import src.app.views.entry as view
-from src.app.logic.data_loader import DashboardData, load_all_stock_data
+from src.app.logic.data_loader import DashboardData, GlobalDataLoader, load_all_stock_data
 from src.app.logic.dcf import CurrentStockData, DCFInputs, DCFResult, DCFScenario
 from src.app.views.colors import COLOR_SCALE_CONTRAST
-from src.app.views.constants import CURRENCY_SYMBOLS, assign_info_emojis
+from src.app.views.constants import CURRENCY_SYMBOLS, assign_info_emojis, get_valid_portfolios
 
 
 def display_selection_headline(ticker: str, metadata: pl.DataFrame) -> None:
@@ -338,10 +338,11 @@ st.set_page_config(
 st.title("⚙️ Reverse DCF Simulation")
 
 dashboard_data, portfolio_dict, fx_engine = load_all_stock_data()
+loader = GlobalDataLoader()
 filter_portfolios = st.sidebar.multiselect(
     "Filter by Portfolios (optional)",
     options=(list(portfolio_dict.keys())),
-    default=["Quality Core Holdings"],
+    default=get_valid_portfolios(portfolio_dict, loader.config.settings.default_portfolio_filter),
 )
 base_selected_tickers: list[str] | None = None
 if filter_portfolios:

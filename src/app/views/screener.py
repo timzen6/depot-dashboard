@@ -6,7 +6,7 @@ import streamlit as st
 from src.app.logic.common import get_strategy_factor_profiles
 from src.app.logic.data_loader import DashboardData
 from src.app.views.colors import COLOR_SCALE_CONTRAST, COLOR_SCALE_GREEN_RED, Colors
-from src.app.views.constants import CURRENCY_SYMBOLS
+from src.app.views.constants import CURRENCY_SYMBOLS, get_valid_portfolios
 from src.core.strategy_engine import StrategyEngine
 
 
@@ -67,21 +67,15 @@ def render_factor_overview_chart(
 
 
 def render_sidebar_selection(
-    portfolio_dict: dict[str, list[str]], all_sectors: list[str]
+    portfolio_dict: dict[str, list[str]],
+    all_sectors: list[str],
+    default_portfolios: list[str] | None = None,
 ) -> tuple[list[str], list[str]]:
-    if "Quality Core Holdings" in portfolio_dict:
-        selection_defaults = {
-            "portfolio_filter": [
-                "Quality Core Holdings",
-                "Watchlist Level 1",
-            ],
-            "sector_filter": [],
-        }
-    else:
-        selection_defaults = {
-            "portfolio_filter": [],
-            "sector_filter": [],
-        }
+    # Keep only configured defaults that actually exist as portfolios
+    selection_defaults = {
+        "portfolio_filter": get_valid_portfolios(portfolio_dict, default_portfolios or []),
+        "sector_filter": [],
+    }
     for key, default in selection_defaults.items():
         if key not in st.session_state:
             st.session_state[key] = default

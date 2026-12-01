@@ -17,11 +17,16 @@ def portfolio_selection(
     on_sidebar: bool = True,
     allow_none: bool = False,
     default_index: int = 1,
+    default_portfolio: str | None = None,
 ) -> Portfolio | None:
     """Render a portfolio selection dropdown in the sidebar.
 
     Args:
         portfolios: List of Portfolio objects to choose from
+        on_sidebar: Render in the sidebar instead of the main area
+        allow_none: Prepend a "-- None --" option
+        default_index: Fallback index if default_portfolio is not found
+        default_portfolio: Configured portfolio name to pre-select (e.g. settings.default_portfolio)
 
     Returns:
         Selected Portfolio object or None if no selection
@@ -29,17 +34,22 @@ def portfolio_selection(
     portfolio_options: dict[str, Portfolio | None] = {p.ui_name: p for p in portfolios}
     if allow_none:
         portfolio_options = {"-- None --": None, **portfolio_options}
+    options = list(portfolio_options.keys())
+    if default_portfolio in portfolio_options:
+        index = options.index(default_portfolio)
+    else:
+        index = default_index
     if on_sidebar:
         selected_ui_name = st.sidebar.selectbox(
             "Select Portfolio",
-            options=list(portfolio_options.keys()),
-            index=default_index,
+            options=options,
+            index=index,
         )
     else:
         selected_ui_name = st.selectbox(
             "Select Portfolio",
-            options=list(portfolio_options.keys()),
-            index=default_index,
+            options=options,
+            index=index,
         )
     return portfolio_options.get(selected_ui_name)
 

@@ -60,6 +60,7 @@ if selection_mode == "Portfolio":  # Portfolio mode
         (list(portfolios.values()) if portfolios else []),
         allow_none=True,
         on_sidebar=True,
+        default_portfolio=config.settings.default_portfolio,
     )
     tickers = selected_portfolio.tickers if selected_portfolio else get_all_tickers()
 else:  # Sector mode

@@ -8,7 +8,7 @@ from plotly.subplots import make_subplots
 
 from src.app.logic.data_loader import DashboardData
 from src.app.views.colors import Colors
-from src.app.views.constants import assign_info_emojis, get_default_depot_selection
+from src.app.views.constants import assign_info_emojis, get_valid_portfolios
 from src.app.views.screener import key_to_selected_tickers
 from src.core.domain_models import AssetType
 
@@ -77,7 +77,9 @@ def classify_z_score(z: float) -> str:
 
 
 def render_sidebar_selection(
-    dashboard_data: DashboardData, portfolio_dict: dict[str, list[str]]
+    dashboard_data: DashboardData,
+    portfolio_dict: dict[str, list[str]],
+    default_portfolios: list[str] | None = None,
 ) -> tuple[date, int, list[str] | None]:
     """Render sidebar selection controls for the entry analysis page."""
     with st.sidebar:
@@ -123,7 +125,7 @@ def render_sidebar_selection(
         filter_portfolios = st.multiselect(
             "Filter by Portfolios (optional)",
             options=(list(portfolio_dict.keys())),
-            default=get_default_depot_selection(portfolio_dict),
+            default=get_valid_portfolios(portfolio_dict, default_portfolios or []),
         )
         if filter_portfolios:
             selected_tickers_set = set()

@@ -48,9 +48,16 @@ portfolio_display_names = sorted(list(portfolio_key_name_dict.keys()))
 col_sel, col_actions = st.columns([1, 2], vertical_alignment="bottom")
 
 with col_sel:
+    default_portfolio = engine.config.settings.default_portfolio
+    default_index = (
+        portfolio_display_names.index(default_portfolio)
+        if default_portfolio in portfolio_display_names
+        else 0
+    )
     portfolio_display_selection = st.selectbox(
         "Select Portfolio",
         options=portfolio_display_names,
+        index=default_index,
     )
     portfolio_selection = portfolio_key_name_dict[portfolio_display_selection]
 

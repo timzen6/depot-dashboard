@@ -69,7 +69,10 @@ if not portfolios:
     st.stop()
 
 selected_portfolio = portfolio_selection(
-    portfolios=list(portfolios.values()), on_sidebar=True, default_index=0
+    portfolios=list(portfolios.values()),
+    on_sidebar=True,
+    default_index=0,
+    default_portfolio=loader.config.settings.default_portfolio,
 )
 if selected_portfolio is None:
     st.error("No portfolio selected")
