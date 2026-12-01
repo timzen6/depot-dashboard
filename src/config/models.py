@@ -4,6 +4,7 @@ from datetime import date as date_type
 from enum import StrEnum
 from typing import Any
 
+from loguru import logger
 from pydantic import BaseModel, Field, field_validator
 
 from src.core.domain_models import Transaction
@@ -103,6 +104,12 @@ class PortfoliosConfig(BaseModel):
         """Inject portfolio name from dictionary key."""
         for name, portfolio_data in v.items():
             if isinstance(portfolio_data, dict):
+                unknown_keys = set(portfolio_data) - set(Portfolio.model_fields)
+                if unknown_keys:
+                    logger.warning(
+                        f"Portfolio '{name}': ignoring unknown keys {sorted(unknown_keys)}"
+                        " (often a YAML indentation mistake nesting one portfolio inside another)"
+                    )
                 portfolio_data["name"] = name
             # If it is already a Portfolio instance, name is set
             # No need to do anything
