@@ -39,7 +39,7 @@ class PortfolioEngine:
 
         # Filter to portfolio tickers
         df_portfolio = df_prices.filter(pl.col("ticker").is_in(portfolio.tickers))
-        ticker_to_group = {pos.ticker: getattr(pos, "group", None) for pos in portfolio.positions}
+        ticker_to_group = self._ticker_group_map(portfolio)
 
         if df_portfolio.is_empty():
             logger.warning(f"No price data found for portfolio '{portfolio.name}'")
@@ -72,6 +72,37 @@ class PortfolioEngine:
             .fill_null("N/A")
             .alias("group")
         )
+
+    @staticmethod
+    def _ticker_group_map(portfolio: Portfolio) -> dict[str, str | None]:
+        """Resolve one custom group per ticker.
+
+        Precedence: a `group` on a position wins; otherwise the first
+        transaction carrying a `group` for that ticker defines it. Later
+        transactions with a different group for the same ticker are ignored
+        with a warning, because downstream `group` is a single per-ticker
+        column on the daily history (not representable per transaction).
+        """
+        ticker_to_group: dict[str, str | None] = {
+            pos.ticker: pos.group for pos in portfolio.positions
+        }
+        for tx in portfolio.transactions:
+            if tx.group is None:
+                continue
+            kept = ticker_to_group.setdefault(tx.ticker, tx.group)
+            if kept != tx.group:
+                logger.warning(
+                    f"Portfolio '{portfolio.name}': ticker '{tx.ticker}' has conflicting "
+                    f"groups; keeping '{kept}', ignoring '{tx.group}'"
+                )
+        if portfolio.type == PortfolioType.TRANSACTIONAL:
+            ungrouped = sorted(t for t in portfolio.tickers if ticker_to_group.get(t) is None)
+            if ungrouped:
+                logger.warning(
+                    f"Portfolio '{portfolio.name}': no group set for tickers {ungrouped}; "
+                    "they will show as 'N/A'"
+                )
+        return ticker_to_group
 
     def _apply_splits(
         self,
@@ -183,10 +214,12 @@ class PortfolioEngine:
 
         relevant_splits = self._get_relevant_splits(df_prices, portfolio, start_date)
 
-        # initial portfolio
+        # initial portfolio (shares=None entries are group-only assignments
+        # in transactional portfolios and emit no initial shares event)
         events: list[dict[str, Any]] = [
             {"date": start_date, "ticker": pos.ticker, "delta": pos.shares, "price": None}
             for pos in portfolio.positions
+            if pos.shares is not None
         ]
         for tx in portfolio.transactions:
             events.append(

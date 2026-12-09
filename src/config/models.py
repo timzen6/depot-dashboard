@@ -88,6 +88,20 @@ class Portfolio(BaseModel):
         if self.type == PortfolioType.ABSOLUTE:
             if any(pos.shares is None for pos in self.positions):
                 raise ValueError("All positions must have shares in absolute portfolios")
+        # Warn early when a transaction group conflicts with the position group
+        # of the same ticker (the position group wins in the engine)
+        position_groups = {pos.ticker: pos.group for pos in self.positions if pos.group is not None}
+        for tx in self.transactions:
+            if (
+                tx.group is not None
+                and tx.ticker in position_groups
+                and position_groups[tx.ticker] != tx.group
+            ):
+                logger.warning(
+                    f"Portfolio '{self.name}': ticker '{tx.ticker}' has group "
+                    f"'{tx.group}' on a transaction but '{position_groups[tx.ticker]}' "
+                    "on its position; keeping the position group"
+                )
 
 
 class PortfoliosConfig(BaseModel):

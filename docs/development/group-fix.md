@@ -1,7 +1,7 @@
 # Analysis: Custom groups missing for transaction-only positions in transactional portfolios
 
-**Status:** Analysis complete, reproduced locally. Fix not yet implemented.
-**Date:** 2026-11-28
+**Status:** ✅ Implemented 2026-12-09 on branch `bug/86-custom-groups-transaction-only-positions` (issue #86). 39/39 tests, ruff + mypy green; real `qc_transact` config resolves all 20 tickers to groups (see §6).
+**Date:** 2026-11-28 (analysis), 2026-12-09 (fix)
 
 **Symptom:** In a `transactional` portfolio, a ticker that enters the portfolio only
 via a `transactions:` entry (not via `positions:`) always shows up with custom
@@ -205,3 +205,30 @@ existing `group` column, no view/page changes needed. `src/core/admin_engine.py`
 Both reproductions were run with the project venv
 (`.venv/bin/python`) against synthetic price data; see section 1 for the key
 snippets and outputs.
+
+---
+
+## 6. Implementation log (2026-12-09)
+
+**Issue:** #86 (`[BUG] Custom groups missing for transaction-only positions in transactional portfolios`, label `bug`)
+**Branch:** `bug/86-custom-groups-transaction-only-positions`
+
+Decisions taken with the user before implementing: **Fix A + Fix B**, `extra="forbid"`
+on `Transaction`, and both nice-to-haves (N/A warning + engine tests). Option A
+precedence kept as recommended in §2.
+
+| Step | Status | Notes |
+|---|---|---|
+| GitHub issue created, bug label | ✅ #86 | Project-board status "In progress" could not be set: the `gh` token lacks the `project` scope (`gh auth refresh -h github.com --scopes project` needs an interactive browser login). Issue comment posted instead. |
+| Branch created | ✅ `bug/86-custom-groups-transaction-only-positions` | follows `bug/<issue>-...` convention |
+| Plan reviewed | ✅ | Consumers confirmed: all UI group usage reads the engine-injected `group` column (`01_Overview.py`, `views/overview.py`); no `src/app/**` changes needed. No code constructs `Transaction(...)` directly, so the new field is backwards compatible. Current YAML configs have no unknown transaction keys, so `extra="forbid"` breaks nothing today. |
+| `Transaction.group` field + `extra="forbid"` | ✅ `src/core/domain_models.py` | §3 Fix A step 1+3 |
+| Engine ticker→group map from positions **and** transactions | ✅ `src/analysis/portfolio.py` (`_ticker_group_map`) | Option A precedence: position group wins, else first transaction group; conflicts → `logger.warning`; transactional tickers with no group → warning (they land in `"N/A"`) |
+| Fix B: skip `shares=None` positions in `_transaction_events` | ✅ `src/analysis/portfolio.py` | group-only positions emit no phantom event |
+| Load-time conflict warning in `Portfolio.model_post_init` | ✅ `src/config/models.py` | warns when a transaction group conflicts with the position group |
+| Document `group:` on transactions | ✅ `config/portfolios_example.yaml` | new `transactional_example` portfolio incl. commented group-only position |
+| Tests | ✅ `tests/test_portfolio_engine.py` (new, 8 tests) | tx-only ticker gets group; position group wins; conflicting tx groups → first wins + warning; ungrouped ticker → warning + `"N/A"`; group-only position → group set, no event; unknown tx key → `ValidationError`; config keeps `group`; load-time conflict warning |
+| Quality gate | ✅ | `just test`: 39/39 passed; `just check`: ruff check/format + mypy strict green |
+| Smoke test on real config | ✅ | `load_portfolios_config()` on `config/`: `qc_transact` — all 20 tickers resolve to a group (MC.PA→Luxury, RO.SW→Defensive, 8001.T→Industrial, AI.PA→Industrial, SPGI→Finance, V→Finance, NOVO-B.CO→Defensive, OR.PA→Luxury, MBGL→Tech, …), no ungrouped tickers; `group` now parses on transactions (was silently dropped before) |
+
+Not done (out of scope, as in §4): `src/app/**` changes, Admin UI group editing.

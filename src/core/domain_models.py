@@ -433,7 +433,8 @@ class Transaction(BaseModel):
     Represents a single execution (buy/sell) in the ledger.
     """
 
-    model_config = ConfigDict(frozen=True)
+    # forbid unknown keys so YAML typos fail loudly instead of being silently dropped
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     date: date
     ticker: str
@@ -446,3 +447,8 @@ class Transaction(BaseModel):
     )
     # This really is optional
     fee: float = Field(default=0.0, ge=0, description="Broker fees in Euro")
+    group: str | None = Field(
+        default=None,
+        description="Optional group/category for this transaction's ticker "
+        "(used when the ticker is not listed under positions)",
+    )

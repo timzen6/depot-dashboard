@@ -39,3 +39,33 @@ portfolios:
         shares: 1
       - ticker: TSLA
         shares: 1
+
+
+  transactional_example:
+    display_name: "Transactional Example (buy/sell ledger)"
+    type: transactional
+    start_date: "2025-01-01"
+    positions:
+      - ticker: MSFT
+        shares: 5
+        group: Tech
+      # In transactional portfolios a position without `shares` is a pure
+      # group assignment (no initial shares are booked):
+      # - ticker: MC.PA
+      #   group: Luxury
+    transactions:
+      # `group` on a transaction sets the custom group for tickers that only
+      # enter via the ledger. If the ticker is also listed under `positions`,
+      # the position's group wins; conflicting groups across transactions are
+      # ignored with a warning (first transaction wins).
+      - date: "2025-06-02"
+        type: buy
+        ticker: MC.PA
+        shares: 5
+        price: 500    # optional execution price per share in EUR
+        group: Luxury
+      - date: "2025-09-15"
+        type: sell
+        ticker: MC.PA
+        shares: 2
+        group: Luxury
