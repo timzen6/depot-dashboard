@@ -45,6 +45,14 @@ METRIC_DESCRIPTIONS = {
         "net_debt_to_ebitda": (
             "Leverage ratio. Higher values indicate higher debt relative to earnings."
         ),
+        "cash_conversion_ratio": (
+            "Free Cash Flow / Net Income. Higher indicates stronger earnings quality "
+            "(cash backing of accounting profit). Null when net income <= 0."
+        ),
+        "total_payout_ratio": (
+            "Total shareholder payout (dividends + buybacks) as a fraction of Free Cash Flow. "
+            ">1.0 means returning more cash than FCF generated. Null when FCF <= 0."
+        ),
     },
     "sources": {
         "ttm_vs_annual": (
@@ -178,6 +186,7 @@ class ContextBuilder:
                 "gross_margin",
                 "ebit_margin",
                 "cash_conversion_ratio",
+                "total_payout_ratio",
                 "revenue_growth",
                 "net_income_growth",
             )

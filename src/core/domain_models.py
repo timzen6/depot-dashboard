@@ -125,6 +125,10 @@ class FinancialReport(BaseModel):
     free_cash_flow: float | None = None  # Often provided directly, but verify with OCF - Capex
 
     cash_dividends_paid: float | None = None
+    # Note: Yahoo reports buybacks as NEGATIVE outflows (kept raw like Capex/Dividends).
+    repurchase_of_capital_stock: float | None = None
+    # Negative = net buyback; Positive = net dilution / share issuance.
+    net_common_stock_issuance: float | None = None
 
     # Shares
     # We need this to calculate market-cap based metrics

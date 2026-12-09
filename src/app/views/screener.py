@@ -145,6 +145,24 @@ def color_data_lag_warning(val: float) -> str:
     return f"background-color: {COLOR_SCALE_GREEN_RED[3]}; color: black"
 
 
+def color_total_payout_warning(val: float) -> str:
+    """Warn when total payout exceeds 100% of FCF (returning more cash than generated)."""
+    if pd.isna(val) or val <= 100.0:
+        return ""
+    return f"background-color: {Colors.light_red}; color: white"
+
+
+def color_cash_conversion_warning(val: float) -> str:
+    """Warn on weak cash conversion (<80%), highlight strong earnings quality (>=100%)."""
+    if pd.isna(val):
+        return ""
+    if val < 80.0:
+        return f"background-color: {Colors.light_red}; color: white"
+    if val >= 100.0:
+        return f"background-color: {Colors.light_green}; color: black"
+    return ""
+
+
 def key_to_selected_tickers(
     key_name: str, filtered_metadata: pl.DataFrame, return_all_if_none: bool = True
 ) -> list[str]:
@@ -203,6 +221,8 @@ def render_stats_table(df_prices_latest: pl.DataFrame) -> list[str]:
         (pl.col("fcf_yield") * 100).round(2).alias("fcf_yield"),
         (pl.col("ebit_margin") * 100).round(2).alias("ebit_margin"),
         (pl.col("roce") * 100).round(2).alias("roce"),
+        (pl.col("total_payout_ratio") * 100).round(1).alias("total_payout_ratio"),
+        (pl.col("cash_conversion_ratio") * 100).round(1).alias("cash_conversion_ratio"),
     ).to_pandas()
     styler = (
         df_prices_pandas.style.apply(
@@ -220,6 +240,14 @@ def render_stats_table(df_prices_latest: pl.DataFrame) -> list[str]:
         .apply(
             lambda _: df_prices_pandas["data_lag_days"].map(color_data_lag_warning),
             subset=["data_lag_days"],
+        )
+        .apply(
+            lambda _: df_prices_pandas["total_payout_ratio"].map(color_total_payout_warning),
+            subset=["total_payout_ratio"],
+        )
+        .apply(
+            lambda _: df_prices_pandas["cash_conversion_ratio"].map(color_cash_conversion_warning),
+            subset=["cash_conversion_ratio"],
         )
     )
 
@@ -239,6 +267,8 @@ def render_stats_table(df_prices_latest: pl.DataFrame) -> list[str]:
             "fcf_yield",
             "roce",
             "ebit_margin",
+            "total_payout_ratio",
+            "cash_conversion_ratio",
             "net_debt_to_ebit",
             "revenue_growth",
             "close_30d",
@@ -275,6 +305,16 @@ def render_stats_table(df_prices_latest: pl.DataFrame) -> list[str]:
                 width="small",
             ),
             "fcf_yield": st.column_config.NumberColumn("💰 FCF Yield", format="%.1f%%"),
+            "total_payout_ratio": st.column_config.NumberColumn(
+                "💸 Total Payout",
+                format="%.0f%%",
+                help="Total shareholder payout (Dividends + Buybacks) as % of Free Cash Flow.",
+            ),
+            "cash_conversion_ratio": st.column_config.NumberColumn(
+                "💧 Cash Conv.",
+                format="%.0f%%",
+                help="Free Cash Flow / Net Income. Higher indicates stronger earnings quality.",
+            ),
             "net_debt_to_ebit": st.column_config.NumberColumn("🏥 Debt/EBIT", format="%.1f"),
             "pe_ratio": st.column_config.NumberColumn("💰 P/E Ratio", format="%.1f"),
             "pegy_ratio": st.column_config.NumberColumn("💰 PEGY Ratio", format="%.1f"),

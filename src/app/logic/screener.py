@@ -27,6 +27,10 @@ def prepare_screener_snapshot(
             pl.last("ebit_margin").alias("ebit_margin"),
             pl.last("net_debt_to_ebit").alias("net_debt_to_ebit"),
             pl.last("revenue_growth").alias("revenue_growth"),
+            # pl.last (not drop_nulls().last()) so a negative-FCF / negative-NI latest
+            # year shows blank instead of silently carrying a stale ratio forward.
+            pl.last("total_payout_ratio").alias("total_payout_ratio"),
+            pl.last("cash_conversion_ratio").alias("cash_conversion_ratio"),
         )
     )
 

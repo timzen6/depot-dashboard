@@ -62,6 +62,9 @@ class MetricsEngine:
                 - free_cash_flow
                 - net_debt
                 - interest_coverage (if interest_expense exists)
+                - cash_conversion_ratio (null when net_income <= 0)
+                - dividend_payout_ratio / buyback_payout_ratio / total_payout_ratio
+                  (null when free_cash_flow <= 0)
         """
         if df_fund.is_empty():
             logger.warning("Fundamentals DataFrame is empty, skipping fundamental metrics")
@@ -88,6 +91,10 @@ class MetricsEngine:
             "operating_cash_flow",
             "capital_expenditure",
             "free_cash_flow",
+            # Capital Allocation (Payouts)
+            "cash_dividends_paid",
+            "repurchase_of_capital_stock",
+            "net_common_stock_issuance",
             # Profitability / Margins
             "revenue",
             "gross_profit",
@@ -182,15 +189,84 @@ class MetricsEngine:
         exprs.append((pl.col("gross_profit") / pl.col("revenue")).alias("gross_margin"))
         exprs.append((pl.col("ebit") / pl.col("revenue")).alias("ebit_margin"))
 
-        df_fund = (
-            df_fund.with_columns(exprs)
-            .with_columns(pl.col("free_cash_flow_final").alias("free_cash_flow"))
-            .with_columns(
-                # Cash Conversion Ratio
-                (pl.col("free_cash_flow") / pl.col("net_income")).alias("cash_conversion_ratio")
-            )
-            .drop("free_cash_flow_final")
+        df_fund = df_fund.with_columns(exprs).with_columns(
+            pl.col("free_cash_flow_final").alias("free_cash_flow")
         )
+
+        # --- Capital Allocation & Cash Conversion ---
+        # Cast to Float64 so all-null (Null dtype) columns can be negated safely.
+        df_fund = df_fund.with_columns(
+            pl.col("cash_dividends_paid").cast(pl.Float64),
+            pl.col("repurchase_of_capital_stock").cast(pl.Float64),
+            pl.col("net_common_stock_issuance").cast(pl.Float64),
+        )
+        # Outflows are stored as negative in yfinance; take abs() for positive payout magnitude.
+        # Null is preserved so we can distinguish "not reported" from a real zero payout.
+        dividend_outflow_expr = (
+            pl.when(pl.col("cash_dividends_paid").is_null())
+            .then(None)
+            .when(pl.col("cash_dividends_paid") <= 0)
+            .then(pl.col("cash_dividends_paid").abs())
+            .otherwise(0.0)  # guard against anomalous positive inflow rows
+        )
+        # Prefer gross repurchase_of_capital_stock (always <= 0).
+        # Fallback to -net_common_stock_issuance when gross is missing (e.g. 8001.T).
+        # Positive net_common_stock_issuance = net dilution -> 0.0 buyback outflow.
+        net_buyback_fallback_expr = (
+            pl.when(pl.col("net_common_stock_issuance").is_null())
+            .then(None)
+            .when(pl.col("net_common_stock_issuance") < 0)
+            .then(-pl.col("net_common_stock_issuance"))
+            .otherwise(0.0)
+        )
+        buyback_outflow_expr = pl.coalesce(
+            pl.when(pl.col("repurchase_of_capital_stock") <= 0)
+            .then(pl.col("repurchase_of_capital_stock").abs())
+            .otherwise(None),
+            net_buyback_fallback_expr,
+        )
+
+        # Payout ratios are only meaningful when FCF > 0 (null otherwise, never inf/negative).
+        fcf_positive = pl.col("free_cash_flow").gt(0)
+
+        dividend_payout_expr = (
+            pl.when(fcf_positive)
+            .then(dividend_outflow_expr / pl.col("free_cash_flow"))
+            .otherwise(None)
+        )
+        buyback_payout_expr = (
+            pl.when(fcf_positive)
+            .then(buyback_outflow_expr / pl.col("free_cash_flow"))
+            .otherwise(None)
+        )
+        # Total payout is null when FCF <= 0 OR when neither dividend nor buyback is reported.
+        # When one component is present and the other is null (dividend-only / buyback-only),
+        # treat the absent component as 0.0 so Total Payout still computes accurately.
+        total_payout_expr = (
+            pl.when(
+                fcf_positive
+                & (dividend_outflow_expr.is_not_null() | buyback_outflow_expr.is_not_null())
+            )
+            .then(
+                (dividend_outflow_expr.fill_null(0.0) + buyback_outflow_expr.fill_null(0.0))
+                / pl.col("free_cash_flow")
+            )
+            .otherwise(None)
+        )
+        # Cash conversion is only meaningful when net income > 0.
+        # Negative FCF with positive NI still yields a (valid, negative) ratio.
+        cash_conversion_expr = (
+            pl.when(pl.col("net_income").gt(0))
+            .then(pl.col("free_cash_flow") / pl.col("net_income"))
+            .otherwise(None)
+        )
+
+        df_fund = df_fund.with_columns(
+            dividend_payout_expr.alias("dividend_payout_ratio"),
+            buyback_payout_expr.alias("buyback_payout_ratio"),
+            total_payout_expr.alias("total_payout_ratio"),
+            cash_conversion_expr.alias("cash_conversion_ratio"),
+        ).drop("free_cash_flow_final")
         return df_fund
 
     def _pound_fix(self, df: pl.DataFrame, value_cols: list[str] | None = None) -> pl.DataFrame:

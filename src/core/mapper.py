@@ -356,8 +356,24 @@ def map_fundamentals_to_domain(
                     row_data,
                     [
                         "cash dividends paid",
+                        "common stock dividend paid",
                         "dividends paid",
                         "common stock dividends paid",
+                    ],
+                ),
+                # Note: Yahoo reports buybacks as NEGATIVE outflows (kept raw like Capex/Dividends).
+                repurchase_of_capital_stock=_get_float(
+                    row_data,
+                    [
+                        "repurchase of capital stock",
+                        "common stock payments",
+                    ],
+                ),
+                # Negative = net buyback; Positive = net dilution / share issuance.
+                net_common_stock_issuance=_get_float(
+                    row_data,
+                    [
+                        "net common stock issuance",
                     ],
                 ),
                 # Shares

@@ -174,7 +174,9 @@ def _render_json_export(
     """Render selected columns as JSON inside an expander."""
     with st.expander(label):
         st.json(
-            df.select(columns).with_columns([pl.col(c).round(2) for c in round_columns]).to_dicts()
+            df.select(columns)
+            .with_columns([pl.col(c).round(2) for c in round_columns if c in columns])
+            .to_dicts()
         )
 
 
@@ -220,43 +222,68 @@ def render_positions_table(df_latest: pl.DataFrame, portfolio_name: str) -> None
     st.caption("Grouped by Custom Group")
     _render_positions_dataframe(gr_group, ["group"])
 
-    _render_json_export(
-        df_display,
-        "JSON Export Allocation",
-        columns=[
-            "ticker",
-            "short_name",
-            "asset_type",
-            "group",
-            "weight_pct",
-            "yoy_return_pct",
-        ],
-        round_columns=["weight_pct", "yoy_return_pct"],
+    st.divider()
+    st.caption("Full Depot")
+    col1, col2 = st.columns(2)
+    basic_cols = [
+        "ticker",
+        "short_name",
+        "asset_type",
+        "group",
+        "weight_pct",
+        "yoy_return_pct",
+    ]
+    additional_cols = [
+        "shares",
+        "position_value",
+        "currency",
+        "position_value_EUR",
+        "position_dividend_yoy_EUR",
+        "yoy_absolute_pnl_EUR",
+    ]
+    round_cols = [
+        "weight_pct",
+        "position_value",
+        "position_value_EUR",
+        "yoy_return_pct",
+    ]
+    with col1:
+        _render_json_export(
+            df_display,
+            "JSON Export Allocation",
+            columns=basic_cols,
+            round_columns=round_cols,
+        )
+    with col2:
+        _render_json_export(
+            df_display,
+            "JSON Export Details",
+            columns=basic_cols + additional_cols,
+            round_columns=round_cols,
+        )
+
+    df_display_stocks = df_display.filter(pl.col("asset_type") == AssetType.STOCK).with_columns(
+        (pl.col("position_value_EUR") / pl.col("position_value_EUR").sum()).alias("weight_pct")
     )
-    _render_json_export(
-        df_display,
-        "JSON Export Details",
-        columns=[
-            "ticker",
-            "short_name",
-            "asset_type",
-            "group",
-            "shares",
-            "position_value",
-            "currency",
-            "weight_pct",
-            "position_value_EUR",
-            "position_dividend_yoy_EUR",
-            "yoy_return_pct",
-        ],
-        round_columns=[
-            "weight_pct",
-            "position_value",
-            "position_value_EUR",
-            "position_dividend_yoy_EUR",
-            "yoy_return_pct",
-        ],
-    )
+    share_sum = df_display_stocks.select(pl.col("shares").sum()).item()
+
+    if share_sum > 0:
+        st.caption("Stock Positions Only")
+        col1, col2 = st.columns(2)
+        with col1:
+            _render_json_export(
+                df_display_stocks,
+                "JSON Export Stock Allocation",
+                columns=basic_cols,
+                round_columns=round_cols,
+            )
+        with col2:
+            _render_json_export(
+                df_display_stocks,
+                "JSON Export Stock Details",
+                columns=basic_cols + additional_cols,
+                round_columns=round_cols,
+            )
 
 
 def render_stock_composition_chart(
