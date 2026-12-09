@@ -86,7 +86,7 @@ COMPANY_EMOJIS = {
     "NOVO-B.CO": "💉",
     "ATCO-A.ST": "🛠️",
     "LISP.SW": "🍫",
-    "ROG.SW": "💊",
+    "RO.SW": "💊",
     "SY1.DE": "🌸",
     "UNA.AS": "🧴",
     "MUV2.DE": "☂️",

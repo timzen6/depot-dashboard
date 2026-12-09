@@ -22,7 +22,7 @@ TEST_TICKERS = [
     "SY1.DE",
     "UNA.AS",
     "ASML.AS",
-    "ROG.SW",
+    "RO.SW",
     "NOVO-B.CO",
     "ATCO-A.ST",
     "SU.PA",

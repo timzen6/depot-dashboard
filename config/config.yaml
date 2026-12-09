@@ -88,7 +88,6 @@ universe:
     - TJX
     - MDLZ
     - GILD
-    - MMC
     - ADP
     - ADI
     - VRTX
@@ -206,13 +205,12 @@ universe:
     - STAN.L    # Standard Chartered
     - NWG.L     # NatWest
     - III.L     # 3i Group
-    - AHT.L     # Ashtead
     - FLTR.L    # Flutter Entertainment
     - RR.L      # Rolls-Royce
 
     # 🇨🇭 Switzerland (SMI Selection)
     - NESN.SW   # Nestlé
-    - ROG.SW    # Roche
+    - RO.SW    # Roche
     - NOVN.SW   # Novartis
     - CFR.SW    # Richemont
     - UBSG.SW   # UBS
