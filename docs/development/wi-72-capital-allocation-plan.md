@@ -1,6 +1,7 @@
 # Implementation Plan: WI-72 — Capital Allocation & Cash Conversion Metrics
 
 **GitHub Issue:** [#72 — `[DATA] Capital Allocation & Cash Conversion Metrics`](https://github.com/timzen6/depot-dashboard/issues/72)
+**Pull Request:** [#85 — WI-72: Capital Allocation & Cash Conversion Metrics](https://github.com/timzen6/depot-dashboard/pull/85)
 **Date:** 2026-12-09
 **Status:** ✅ Implemented & Verified (2026-12-09) — all phases done; full-universe ETL backfilled; 31/31 tests, pre-commit and mypy green. Only the manual `just app` visual walkthrough (Checkpoints 3/4) remains for the user.
 **Total Estimated Effort:** **~4.0 – 5.5 hours** (excluding full-universe ETL runtime of ~5–10 min for 358 tickers)
