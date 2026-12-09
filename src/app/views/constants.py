@@ -86,19 +86,21 @@ COMPANY_EMOJIS = {
     "NOVO-B.CO": "💉",
     "ATCO-A.ST": "🛠️",
     "LISP.SW": "🍫",
-    "ROG.SW": "💊",
+    "RO.SW": "💊",
     "SY1.DE": "🌸",
     "UNA.AS": "🧴",
     "MUV2.DE": "☂️",
     "EL.PA": "🕶️",
 }
 
-DEFAULT_DEPOT_SELECTION = ["Quality Core Transactional"]
 
+def get_valid_portfolios(portfolio_dict: dict[str, list[str]], names: list[str]) -> list[str]:
+    """Filter names down to those that actually exist as portfolios.
 
-def get_default_depot_selection(portfolio_dic: dict[str, list[str]]) -> list[str]:
-    selection = [d for d in DEFAULT_DEPOT_SELECTION if d in portfolio_dic]
-    return selection
+    Used to sanitize configured default selections (e.g. default_portfolio_filter)
+    so Streamlit widgets never receive defaults outside their options.
+    """
+    return [name for name in names if name in portfolio_dict]
 
 
 def assign_info_emojis(

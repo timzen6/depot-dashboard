@@ -38,6 +38,9 @@ class MetricDisplayInfo:
     scale: float
     unit: str
     display_name: str
+    # Show "N/A" instead of hiding the metric when the latest value is None
+    # (e.g. payout ratios with negative FCF) so the widget doesn't silently disappear.
+    show_na: bool = False
 
 
 def render_factor_profile_chart(
@@ -569,12 +572,13 @@ def render_quality_chart(df_fund: pl.DataFrame) -> None:
         return
 
     # Create tabs for different metric categories
-    tab1, tab2, tab3, tab4, tab5 = st.tabs(
+    tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(
         [
             "Capital Efficiency",
             "Margins",
             "Cash Flow",
             "Cash Conversion Ratio",
+            "Capital Allocation",
             "M&A Indicators",
         ]
     )
@@ -681,25 +685,106 @@ def render_quality_chart(df_fund: pl.DataFrame) -> None:
             st.info("Free Cash Flow data not available")
     with tab4:
         if "cash_conversion_ratio" in df_fund.columns:
+            df_ccr = (
+                df_fund.select(["date", "cash_conversion_ratio"])
+                .filter(pl.col("cash_conversion_ratio").is_not_null())
+                .with_columns((pl.col("cash_conversion_ratio") * 100).alias("ccr_pct"))
+            )
             fig_ccr = px.bar(
-                df_fund,
+                df_ccr,
                 x="date",
-                y="cash_conversion_ratio",
+                y="ccr_pct",
                 labels={
-                    "cash_conversion_ratio": "Cash Conversion Ratio",
+                    "ccr_pct": "Cash Conversion Ratio (%)",
                     "date": "Date",
                 },
-                title=f"{ticker} Cash Conversion Ratio",
+                title=f"{ticker} Cash Conversion Ratio (FCF / Net Income)",
                 color_discrete_sequence=COLOR_SCALE_CONTRAST,
+            )
+            fig_ccr.add_hline(
+                y=100, line_dash="dash", line_color=Colors.amber, annotation_text="100%"
             )
             fig_ccr.update_layout(
                 template="plotly_white",
                 height=400,
             )
             st.plotly_chart(fig_ccr, use_container_width=True)
+            n_neg_ni = df_fund.filter(
+                pl.col("net_income").is_not_null() & (pl.col("net_income") <= 0)
+            ).height
+            if n_neg_ni > 0:
+                st.caption(
+                    f"{n_neg_ni} period(s) with zero/negative net income are omitted "
+                    "(cash conversion ratio undefined)."
+                )
         else:
             st.info("Cash Conversion Ratio data not available")
     with tab5:
+        # Capital Allocation: stacked Dividend vs. Buyback payout as % of FCF
+        if "dividend_payout_ratio" in df_fund.columns and "buyback_payout_ratio" in df_fund.columns:
+            df_payout = (
+                df_fund.filter(pl.col("total_payout_ratio").is_not_null())
+                .select(["date", "dividend_payout_ratio", "buyback_payout_ratio"])
+                .with_columns(
+                    (pl.col("dividend_payout_ratio").fill_null(0.0) * 100).alias(
+                        "dividend_payout_ratio"
+                    ),
+                    (pl.col("buyback_payout_ratio").fill_null(0.0) * 100).alias(
+                        "buyback_payout_ratio"
+                    ),
+                )
+                .unpivot(
+                    index="date",
+                    on=["dividend_payout_ratio", "buyback_payout_ratio"],
+                    variable_name="component",
+                    value_name="payout_pct",
+                )
+                .with_columns(
+                    pl.col("component").replace(
+                        {
+                            "dividend_payout_ratio": "Dividend Payout (%)",
+                            "buyback_payout_ratio": "Buyback Payout (%)",
+                        }
+                    )
+                )
+            )
+            if df_payout.is_empty():
+                st.info("Capital allocation data not available (no positive FCF or payout data).")
+            else:
+                fig_payout = px.bar(
+                    df_payout,
+                    x="date",
+                    y="payout_pct",
+                    color="component",
+                    barmode="stack",
+                    labels={"payout_pct": "Payout (% of FCF)", "date": "Date"},
+                    title=f"{ticker} Capital Allocation (Payout as % of Free Cash Flow)",
+                    color_discrete_map={
+                        "Dividend Payout (%)": Colors.blue,
+                        "Buyback Payout (%)": Colors.teal,
+                    },
+                )
+                fig_payout.add_hline(
+                    y=100,
+                    line_dash="dash",
+                    line_color=Colors.amber,
+                    annotation_text="100% FCF",
+                )
+                fig_payout.update_layout(
+                    template="plotly_white",
+                    height=400,
+                    legend_title_text="",
+                )
+                st.plotly_chart(fig_payout, use_container_width=True)
+                n_neg_fcf = df_fund.filter(pl.col("free_cash_flow") <= 0).height
+                if n_neg_fcf > 0:
+                    st.caption(
+                        f"{n_neg_fcf} period(s) with zero/negative FCF are omitted "
+                        "from payout ratios."
+                    )
+        else:
+            st.info("Capital allocation data not available (no payout data).")
+    with tab6:
         df_gw_tmp = (
             df_fund.select(
                 [
@@ -1020,7 +1105,8 @@ def render_quality_data(stock_data: StockData, fx_engine: FXEngine) -> None:
     metrics_col2 = [
         MetricDisplayInfo("rotce", 100, "%", "ROTCE"),
         MetricDisplayInfo("ebit_margin", 100, "%", "EBIT Margin"),
-        MetricDisplayInfo("cash_conversion_ratio", 100, "%", "Cash Conversion Ratio"),
+        MetricDisplayInfo("cash_conversion_ratio", 100, "%", "Cash Conversion Ratio", show_na=True),
+        MetricDisplayInfo("total_payout_ratio", 100, "%", "Total Payout Ratio (FCF)", show_na=True),
     ]
     df_fund = stock_data.fundamentals.pipe(
         fx_engine.convert_multiple_to_target,
@@ -1055,6 +1141,8 @@ def render_quality_metrics(df_fund: pl.DataFrame, metrics: list[MetricDisplayInf
                 else:
                     display_value = f"{value * scale:.2f}{unit} {symbol}"
                 st.metric(label, display_value)
+            elif metric.show_na:
+                st.metric(label, "N/A")
 
 
 def render_growth_data(stock_data: StockData) -> None:
@@ -1352,6 +1440,8 @@ def render_fundamentals_reference(df_fund: pl.DataFrame) -> None:
             "capital_expenditure",
             "free_cash_flow",
             "cash_dividends_paid",
+            "repurchase_of_capital_stock",
+            "net_common_stock_issuance",
             "basic_average_shares",
             "diluted_average_shares",
             "share_issued",
@@ -1380,6 +1470,9 @@ def render_fundamentals_reference(df_fund: pl.DataFrame) -> None:
             "net_profit_margin",
             "free_cash_flow",
             "cash_conversion_ratio",
+            "dividend_payout_ratio",
+            "buyback_payout_ratio",
+            "total_payout_ratio",
             "net_debt",
             "net_debt_to_ebit",
             "net_debt_to_ebitda",

@@ -2,7 +2,7 @@ import polars as pl
 import streamlit as st
 
 from src.app.logic.common import get_sorted_occurrences
-from src.app.logic.data_loader import DashboardData, load_all_stock_data
+from src.app.logic.data_loader import DashboardData, get_app_config, load_all_stock_data
 from src.app.logic.screener import prepare_screener_snapshot
 from src.app.views.constants import assign_info_emojis
 from src.app.views.screener import (
@@ -35,7 +35,11 @@ all_countries = get_sorted_occurrences(all_stock_metadata, "country")
 strategy_engine = StrategyEngine()
 
 
-portfolio_filter, sector_filter = render_sidebar_selection(portfolio_dict, all_sectors)
+portfolio_filter, sector_filter = render_sidebar_selection(
+    portfolio_dict,
+    all_sectors,
+    default_portfolios=get_app_config().settings.default_portfolio_filter,
+)
 
 # Apply filters
 filtered_metadata = all_stock_metadata

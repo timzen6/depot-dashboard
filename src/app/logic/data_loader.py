@@ -13,9 +13,16 @@ from loguru import logger
 
 from src.analysis.fx import FXEngine
 from src.analysis.metrics import MetricsEngine
+from src.analysis.portfolio import PortfolioEngine
 from src.config.models import Portfolio
-from src.config.settings import load_config
+from src.config.settings import Config, load_config
 from src.core.admin_engine import AdminEngine
+
+
+@st.cache_resource
+def get_app_config() -> Config:
+    """Cached app config, so pages don't need a full GlobalDataLoader just for settings."""
+    return load_config()
 
 
 @dataclass
@@ -222,7 +229,13 @@ def load_all_stock_data() -> tuple[DashboardData, dict[str, list[str]], FXEngine
         raise (Exception("No price data available"))
 
     portfolio_dict_raw = loader.load_portfolios()
-    portfolio_dict = {p.display_name or name: p.tickers for name, p in portfolio_dict_raw.items()}
+    # Selectable tickers per portfolio: only currently open positions (split-aware).
+    # The overview keeps the full historical `portfolio.tickers` for performance/PnL.
+    portfolio_engine = PortfolioEngine()
+    portfolio_dict = {
+        p.display_name or name: portfolio_engine.get_open_tickers(p, dashboard_data.prices)
+        for name, p in portfolio_dict_raw.items()
+    }
     fx_engine = FXEngine(dashboard_data.prices, target_currency="EUR")
 
     return dashboard_data, portfolio_dict, fx_engine

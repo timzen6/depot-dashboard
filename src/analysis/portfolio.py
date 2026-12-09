@@ -1,5 +1,6 @@
 """Portfolio valuation engine for historical performance tracking."""
 
+from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
 
@@ -157,19 +158,19 @@ class PortfolioEngine:
 
         return fractional_sells
 
-    def _calculate_transactional(
-        self,
-        portfolio: Portfolio,
-        df_prices: pl.DataFrame,
-    ) -> pl.DataFrame:
-        transactions = portfolio.transactions
-        transaction_events = []
-        # start date: either portfolio start_date or earliest transaction date, whichever is earlier
+    def _transaction_events(
+        self, portfolio: Portfolio, df_prices: pl.DataFrame
+    ) -> tuple[list[dict[str, Any]], date]:
+        """Build split-adjusted events: initial positions + transactions + fractional sells.
+
+        Returns the events and the effective start date (portfolio start_date or
+        earliest transaction date, whichever is earlier).
+        """
         start_date = None
         if portfolio.start_date:
             start_date = date.fromisoformat(portfolio.start_date)
-        if transactions:
-            earliest_tx_date = min(tx.date for tx in transactions)
+        if portfolio.transactions:
+            earliest_tx_date = min(tx.date for tx in portfolio.transactions)
             if start_date is None:
                 start_date = earliest_tx_date
             else:
@@ -183,31 +184,44 @@ class PortfolioEngine:
         relevant_splits = self._get_relevant_splits(df_prices, portfolio, start_date)
 
         # initial portfolio
-        for pos in portfolio.positions:
-            transaction_events.append(
-                dict(
-                    date=start_date,
-                    ticker=pos.ticker,
-                    delta=pos.shares,
-                    price=None,
-                )
+        events: list[dict[str, Any]] = [
+            {"date": start_date, "ticker": pos.ticker, "delta": pos.shares, "price": None}
+            for pos in portfolio.positions
+        ]
+        for tx in portfolio.transactions:
+            events.append(
+                {
+                    "date": tx.date,
+                    "ticker": tx.ticker,
+                    "delta": (tx.shares if tx.type == TransactionType.BUY else -tx.shares),
+                    "price": tx.price,
+                }
             )
-        if transactions:
-            for tx in transactions:
-                transaction_events.append(
-                    dict(
-                        date=tx.date,
-                        ticker=tx.ticker,
-                        delta=(tx.shares if tx.type == TransactionType.BUY else -tx.shares),
-                        price=tx.price,
-                    )
-                )
-        fractional_sells = self._add_fractional_share_sales(
-            transaction_events,
-            relevant_splits,
-        )
-        transaction_events.extend(fractional_sells)
-        transaction_events = self._apply_splits(transaction_events, relevant_splits)
+        events.extend(self._add_fractional_share_sales(events, relevant_splits))
+        events = self._apply_splits(events, relevant_splits)
+        return events, start_date
+
+    def get_open_tickers(self, portfolio: Portfolio, df_prices: pl.DataFrame) -> list[str]:
+        """Tickers with a currently open position (net shares > 0), split-aware.
+
+        A ticker that was bought and then completely sold (including split-induced
+        fractional sell-offs) is excluded. For non-transactional portfolios,
+        returns `portfolio.tickers`.
+        """
+        if portfolio.type != PortfolioType.TRANSACTIONAL:
+            return portfolio.tickers
+        events, _ = self._transaction_events(portfolio, df_prices)
+        net_shares: defaultdict[str, float] = defaultdict(float)
+        for event in events:
+            net_shares[event["ticker"]] += event["delta"]
+        return sorted(ticker for ticker, shares in net_shares.items() if shares > 1e-6)
+
+    def _calculate_transactional(
+        self,
+        portfolio: Portfolio,
+        df_prices: pl.DataFrame,
+    ) -> pl.DataFrame:
+        transaction_events, start_date = self._transaction_events(portfolio, df_prices)
 
         trading_days = (
             df_prices.select(pl.col("date").alias("mapped_date")).unique().sort("mapped_date")

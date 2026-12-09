@@ -106,7 +106,7 @@ VEUR.AS:
     - { name: "HSBC Holdings Plc", ticker: "HSBA.L", weight: 1.82 }
     - { name: "Nestlé SA", ticker: "NESN.SW", weight: 1.82 }
     - { name: "Novartis AG", ticker: "NOVN.SW", weight: 1.73 }
-    - { name: "Roche Holding AG", ticker: "ROG.SW", weight: 1.70 }
+    - { name: "Roche Holding AG", ticker: "RO.SW", weight: 1.70 }
     - { name: "Shell Plc", ticker: "SHEL.L", weight: 1.65 }
     - { name: "Siemens AG", ticker: "SIE.DE", weight: 1.56 }
     - { name: "LVMH Moët Hennessy Louis Vuitton SE", ticker: "MC.PA", weight: 1.35 }

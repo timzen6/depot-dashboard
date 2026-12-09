@@ -24,6 +24,8 @@ class TTMEngine:
             "free_cash_flow",
             "interest_expense",
             "cash_dividends_paid",
+            "repurchase_of_capital_stock",
+            "net_common_stock_issuance",
             "diluted_eps",
         ]
 

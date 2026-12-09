@@ -24,7 +24,7 @@ TEST_TICKERS = [
     "SY1.DE",  # Germany: Symrise
     "UNA.AS",  # Netherlands: Unilever
     "ASML.AS",  # Netherlands: ASML
-    "ROG.SW",  # Switzerland: Roche
+    "RO.SW",  # Switzerland: Roche
     "NOVO-B.CO",  # Denmark: Novo Nordisk (B shares)
     "ATCO-A.ST",  # Sweden: Atlas Copco (A shares)
     "SU.PA",  # France: Schneider Electric

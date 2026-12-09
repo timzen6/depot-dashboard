@@ -17,6 +17,31 @@ def get_sorted_occurrences(df: pl.DataFrame, column: str, descending: bool = Tru
     )
 
 
+def pct_return_expr(
+    pnl_column: str | pl.Expr,
+    value_column: str | pl.Expr = "position_value_EUR",
+    alias: str | None = None,
+) -> pl.Expr:
+    """Compute percentage return from absolute PnL and current position value."""
+    pnl = (pl.col(pnl_column) if isinstance(pnl_column, str) else pnl_column).fill_null(0.0)
+    value = pl.col(value_column) if isinstance(value_column, str) else value_column
+    start_value = value - pnl
+
+    if alias is None:
+        base_name = pnl_column.removesuffix("_EUR") if isinstance(pnl_column, str) else "return"
+        alias = f"{base_name}_pct"
+
+    # Only meaningful while the position is open (value > 0). For a closed position
+    # value == 0, so start_value = -pnl and any losing exit would report -100%.
+    # Closed positions keep their absolute PnL; the percentage return is None.
+    return (
+        pl.when((value > 0) & (start_value > 0.0))
+        .then((pnl / start_value) * 100.0)
+        .otherwise(None)
+        .alias(alias)
+    )
+
+
 def get_strategy_factor_profiles(
     metadata: pl.DataFrame,
     strategy_engine: StrategyEngine,

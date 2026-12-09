@@ -69,7 +69,10 @@ if not portfolios:
     st.stop()
 
 selected_portfolio = portfolio_selection(
-    portfolios=list(portfolios.values()), on_sidebar=True, default_index=0
+    portfolios=list(portfolios.values()),
+    on_sidebar=True,
+    default_index=0,
+    default_portfolio=loader.config.settings.default_portfolio,
 )
 if selected_portfolio is None:
     st.error("No portfolio selected")
@@ -165,8 +168,10 @@ try:
     st.divider()
 
     render_positions_table(df_latest, selected_portfolio.display_name or selected_portfolio.name)
-    # Market snapshot
-    snapshot = get_market_snapshot(data, fx_engine, selected_portfolio.tickers)
+    # Market snapshot & factor profiles: open positions only (charts above keep the
+    # full history incl. closed positions for performance/PnL)
+    open_tickers = portfolio_engine.get_open_tickers(selected_portfolio, df_prices)
+    snapshot = get_market_snapshot(data, fx_engine, open_tickers)
 
     st.subheader("📋 Market Fundamentals")
     render_market_snapshot_tables(snapshot)

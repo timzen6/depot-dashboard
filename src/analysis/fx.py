@@ -19,6 +19,8 @@ class FXEngine:
         "JPY": "EURJPY=X",
         "DKK": "EURDKK=X",
         "SEK": "EURSEK=X",
+        "CAD": "EURCAD=X",
+        "NOK": "EURNOK=X",
     }
 
     def __init__(self, df_prices: pl.DataFrame, target_currency: str = "EUR"):

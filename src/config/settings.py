@@ -34,6 +34,15 @@ class AppSettings(BaseModel):
 
     etf_config_dir: Path = Field(default=Path("config/etfs"))
 
+    default_portfolio_filter: list[str] = Field(
+        default_factory=list,
+        description="Portfolios pre-selected in multi-select portfolio filters",
+    )
+    default_portfolio: str | None = Field(
+        default=None,
+        description="Portfolio pre-selected in single-select portfolio dropdowns",
+    )
+
     @property
     def prices_dir(self) -> Path:
         """Directory for price data."""
@@ -94,6 +103,79 @@ class Config(BaseModel):
         return sorted(self.portfolios.all_tickers)
 
 
+def load_portfolios_config(
+    config_path: Path = Path("config/config.yaml"),
+) -> PortfoliosConfig | None:
+    """Load portfolio definitions from all YAML sources, merged into one config.
+
+    Sources, merged in this order (later duplicates are skipped):
+    1. Legacy single file ``<config_dir>/portfolios.yaml`` (if present).
+    2. All ``*.yaml`` / ``*.yml`` files under ``<config_dir>/portfolios/``
+       (recursive, sorted by path for determinism).
+
+    Every file must use the same ``portfolios:`` root key as ``portfolios.yaml``.
+
+    Args:
+        config_path: Path to the main config.yaml; portfolio sources are resolved
+            relative to its directory.
+
+    Returns:
+        Merged PortfoliosConfig, or None if no portfolio definitions were found.
+    """
+    config_dir = config_path.parent
+    sources: list[Path] = []
+
+    legacy_path = config_dir / "portfolios.yaml"
+    if legacy_path.exists():
+        sources.append(legacy_path)
+
+    portfolios_dir = config_dir / "portfolios"
+    if portfolios_dir.is_dir():
+        sources.extend(
+            sorted(
+                p
+                for p in portfolios_dir.rglob("*")
+                if p.is_file() and p.suffix in {".yaml", ".yml"}
+            )
+        )
+
+    if not sources:
+        return None
+
+    merged: dict[str, Any] = {}
+    loaded_files = 0
+    for source in sources:
+        logger.info(f"Loading portfolios from {source}")
+        with source.open("r") as f:
+            raw_data = yaml.safe_load(f)
+        if not isinstance(raw_data, dict):
+            logger.error(f"File {source} has a non-mapping YAML root. Skipping.")
+            continue
+        portfolios_raw = raw_data.get("portfolios", {})
+        if not isinstance(portfolios_raw, dict):
+            logger.error(f"File {source} has no valid 'portfolios:' mapping. Skipping.")
+            continue
+        loaded_files += 1
+        for name, portfolio_data in portfolios_raw.items():
+            if name in merged:
+                logger.error(
+                    f"Duplicate portfolio name '{name}' in {source}; already defined in an"
+                    " earlier file. Skipping."
+                )
+                continue
+            merged[name] = portfolio_data
+
+    if not merged:
+        logger.warning("No portfolio definitions found in any source file.")
+        return None
+
+    portfolios_config = PortfoliosConfig(portfolios=merged)
+    logger.debug(
+        f"Loaded {len(portfolios_config.portfolios)} portfolios from {loaded_files} file(s)"
+    )
+    return portfolios_config
+
+
 def load_config(config_path: Path = Path("config/config.yaml")) -> Config:
     """Load configuration from YAML file.
 
@@ -115,16 +197,8 @@ def load_config(config_path: Path = Path("config/config.yaml")) -> Config:
     with config_path.open("r") as f:
         raw_config: dict[str, Any] = yaml.safe_load(f)
 
-    # Load portfolios config if it exists
-    portfolios_path = Path("config/portfolios.yaml")
-    portfolios_config = None
-
-    if portfolios_path.exists():
-        logger.info(f"Loading portfolios from {portfolios_path}")
-        with portfolios_path.open("r") as f:
-            portfolios_raw: dict[str, Any] = yaml.safe_load(f)
-            portfolios_config = PortfoliosConfig(**portfolios_raw)
-            logger.debug(f"Loaded {len(portfolios_config.portfolios)} portfolios")
+    # Load portfolios config from <config_dir>/portfolios/ and legacy portfolios.yaml
+    portfolios_config = load_portfolios_config(config_path)
 
     # Merge into main config
     raw_config["portfolios"] = portfolios_config

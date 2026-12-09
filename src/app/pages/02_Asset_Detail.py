@@ -14,9 +14,6 @@ from loguru import logger
 import src.app.views.stock_detail as view
 from src.app.logic.common import get_sorted_occurrences
 from src.app.logic.data_loader import GlobalDataLoader, load_all_stock_data
-from src.app.logic.stock_detail import (
-    get_all_tickers,
-)
 from src.app.views.common import (
     portfolio_selection,
     render_empty_state,
@@ -41,11 +38,15 @@ config = loader.config
 
 portfolios = loader.load_portfolios()
 
-dashboard_data, _, fx_engine = load_all_stock_data()
+dashboard_data, portfolio_dict, fx_engine = load_all_stock_data()
 
 if dashboard_data.prices.is_empty():
     render_empty_state("No price data available")
     st.stop()
+
+# Selectable tickers: only currently open positions (closed positions stay in the
+# overview, where they matter for performance/PnL)
+all_active_tickers = sorted({t for tickers in portfolio_dict.values() for t in tickers})
 
 all_sectors = get_sorted_occurrences(dashboard_data.metadata, "sector")
 selection_mode = st.sidebar.pills(
@@ -60,8 +61,13 @@ if selection_mode == "Portfolio":  # Portfolio mode
         (list(portfolios.values()) if portfolios else []),
         allow_none=True,
         on_sidebar=True,
+        default_portfolio=config.settings.default_portfolio,
     )
-    tickers = selected_portfolio.tickers if selected_portfolio else get_all_tickers()
+    tickers = (
+        portfolio_dict.get(selected_portfolio.ui_name, [])
+        if selected_portfolio
+        else all_active_tickers
+    )
 else:  # Sector mode
     selected_sector = st.sidebar.selectbox(
         "Select Sector",
@@ -69,7 +75,7 @@ else:  # Sector mode
         index=0,
     )
     if selected_sector == "All Sectors":
-        tickers = get_all_tickers()
+        tickers = all_active_tickers
     else:
         df_filtered = dashboard_data.metadata.filter(pl.col("sector") == selected_sector)
         tickers = df_filtered.select("ticker").to_series().to_list()

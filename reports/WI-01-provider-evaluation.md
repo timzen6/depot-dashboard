@@ -19,7 +19,7 @@ Evaluated data quality for financial statements and stock prices across multiple
   - 🇺🇸 US: 5 stocks (MSFT, SPGI, GOOG, TMO, V)
   - 🇩🇪 Germany: 2 stocks (MUV2.DE, SY1.DE)
   - 🇳🇱 Netherlands: 2 stocks (UNA.AS, ASML.AS)
-  - 🇨🇭 Switzerland: 1 stock (ROG.SW)
+  - 🇨🇭 Switzerland: 1 stock (RO.SW)
   - 🇩🇰 Denmark: 1 stock (NOVO-B.CO)
   - 🇸🇪 Sweden: 1 stock (ATCO-A.ST)
   - 🇫🇷 France: 3 stocks (SU.PA, MC.PA, AI.PA)
@@ -65,7 +65,7 @@ Evaluated data quality for financial statements and stock prices across multiple
 | SY1.DE | 🇩🇪 Germany | Symrise | ✅ 80% complete |
 | UNA.AS | 🇳🇱 Netherlands | Unilever | ✅ 80% complete |
 | ASML.AS | 🇳🇱 Netherlands | ASML | ✅ 80% complete |
-| ROG.SW | 🇨🇭 Switzerland | Roche | ✅ 80% complete |
+| RO.SW | 🇨🇭 Switzerland | Roche | ✅ 80% complete |
 | NOVO-B.CO | 🇩🇰 Denmark | Novo Nordisk | ✅ 90% complete |
 | ATCO-A.ST | 🇸🇪 Sweden | Atlas Copco | ✅ 80% complete |
 | SU.PA | 🇫🇷 France | Schneider Electric | ✅ 80% complete |

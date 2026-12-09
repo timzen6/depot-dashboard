@@ -21,7 +21,7 @@ overrides:
   MSFT:    {tech: 5, stab: 4, real: 1}
 
   # Roche: Diagnostics (Lock-in) + Pharma (Patent) + Demand (Stab)
-  ROG.SW:  {stab: 6, tech: 4}
+  RO.SW:  {stab: 6, tech: 4}
 
   # LVMH: Massive Brand, but backed by Real Estate/Manufacture
   MC.PA:   {price: 8, real: 2}
