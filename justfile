@@ -53,8 +53,3 @@ project-export:
 # Run pre-commit, then generate a PR diff report against the base branch
 pr-diff branch=base_branch: pc
     uv run qc dev pr-diff --base {{branch}}
-
-# Start Aider with Mistral for token-efficient pair programming (.env is loaded by just)
-aider:
-    aider --config .aider.conf.yaml
-    # uvx --from aider-chat --with "scipy>=1.17.1" aider --config .aider.conf.yaml

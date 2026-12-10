@@ -399,7 +399,7 @@ def main() -> None:
         default=DEFAULT_CONTEXT_DOCS,
         help=(
             "Docs to include, relative to repo root "
-            "(default: README.md docs/STRUCTURE.md docs/ARCH_DECISIONS.md)"
+            "(default: README.md docs/structure.md docs/adr/decisions.md)"
         ),
     )
     parser_dev_context.add_argument(
