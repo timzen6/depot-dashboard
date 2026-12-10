@@ -122,7 +122,6 @@ just app             # launch the Streamlit dashboard
 just get-context     # bundle project docs into a Markdown payload (qc dev context)
 just project-export  # export GitHub Project items to llm_inputs/project_items.json
 just pr-diff         # pre-commit, then PR diff report against the base branch
-just aider           # Aider chat with Mistral (.env is loaded by just)
 ```
 
 ## 🛠 Quality Assurance

@@ -22,6 +22,8 @@ Reusable conventions for Python data projects. Copy this file into new projects 
 ### 5. Documentation
 - Keep the project overview, architecture, and setup instructions in **README.md**. Reference it from instruction files instead of duplicating the content.
 
+---
+
 ## Best Practices
 
 - **Don't overengineer:** These are private projects. Avoid excessive try/catch blocks and defensive checks — let errors surface. Strive for readability over precautions.
@@ -29,10 +31,15 @@ Reusable conventions for Python data projects. Copy this file into new projects 
 - **Docstrings:** Document functions with short docstrings — only explain the *why* and complicated parts. Do not redundantly document input and return types if type hints are clear.
 - **Style:** Keep functions pure where possible. Prefer a functional style.
 
+---
+
 ## AI Collaboration & Tooling
 
 - **Directness:** Skip pleasantries and apologies. Jump straight into the solution. Do not explain basic Python concepts.
-- **Context Management Caveat:** When using tools like Aider that specifically need adding files to the context manually:
-  - Distinguish strictly between context and edits.
-  - If you only need to inspect a file to understand an interface, schema, or configuration, ask me to add it as read-only (e.g., via `/read <file>`).
-  - Only request editable access (e.g., via `/add <file>`) for files you actively intend to modify.
+- **Read-First Strategy:** Gather full context using read-only tools (`read`, `glob`, `grep`, `ls`, `cat`, `git status/diff/log`) before proposing or executing any file edits or write commands. Exhaust read-only investigation before asking for write permissions.
+- **Fail-Fast on Tools & Auth:** If an external CLI, login, or platform command (e.g., `gh`, git remote, cloud auth) fails or hangs, retry at most **once**. If it still fails, stop immediately and ask the user for help instead of looping.
+- **Git Hygiene:**
+  - Always use **Conventional Commits** (`feat:`, `fix:`, `chore:`, `docs:`, `refactor:`, `test:`).
+  - Never commit code changes directly to `main` without explicit user approval.
+  - Never run blind `git add .` or `git add -A`. Stage modified files explicitly.
+  - **Never stage or modify** files inside `docs/work/ideas/` unless the user explicitly asks you to.

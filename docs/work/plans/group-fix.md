@@ -69,7 +69,7 @@ is ignored" rather than a missing position.
   `path=["group", "asset_type", "ticker"]`), sunburst (`names="group"`)
 
 So fixing the mapping in the engine fixes **all** consumers at once.
-Documented in `docs/overview_grouped_positions_table.md:20` (group comes from
+Documented in `docs/work/plans/verdict-grouped-positions-table.md:20` (group comes from
 `Position.group` via the engine).
 
 ### 1.4 The plausible workaround is not a real workaround
@@ -190,13 +190,13 @@ alternative to setting the group on a transaction.
 | `src/config/models.py` | Optional guard in `Portfolio.model_post_init`: warn when a transaction group conflicts with the position group of the same ticker | A |
 | `config/portfolios_example.yaml` | Document `group:` on transaction entries with a comment | A |
 | `tests/test_portfolio_engine.py` (new) | Engine tests listed in section 3 (Nice-to-haves) | A + B |
-| `docs/development/group-fix.md` | This document | — |
+| `docs/work/plans/group-fix.md` | This document | — |
 
 **Explicitly not touched:** `src/app/**` — the engine fix propagates through the
 existing `group` column, no view/page changes needed. `src/core/admin_engine.py` /
 `src/app/pages/09_Admin.py` — the Admin editor still edits shares only; editing
 `group` from the UI stays out of scope (already noted in
-`docs/overview_grouped_positions_table.md:124-126`).
+`docs/work/plans/verdict-grouped-positions-table.md:124-126`).
 
 ---
 

@@ -15,7 +15,7 @@ from typing import Any
 
 from loguru import logger
 
-DEFAULT_CONTEXT_DOCS = ["README.md", "docs/STRUCTURE.md", "docs/ARCH_DECISIONS.md"]
+DEFAULT_CONTEXT_DOCS = ["README.md", "docs/structure.md", "docs/adr/decisions.md"]
 DEFAULT_PROJECT_EXPORT_OUTPUT = Path("llm_inputs/project_items.json")
 DEFAULT_PR_DIFF_OUTPUT = Path("llm_inputs/pr_context_report.txt")
 DEFAULT_PROJECT_OWNER = "timzen6"
