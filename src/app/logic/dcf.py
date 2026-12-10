@@ -75,6 +75,23 @@ class DCFInputs:
     projected_cc_10y: float = 1.0
 
 
+# Guardrail thresholds (calibrated for 10y Quality compounder DCFs)
+G_IMPLIED_GREEN_MAX = 0.035  # g_implied <= 3.5%: conservative, ~long-term nominal GDP
+G_IMPLIED_YELLOW_MAX = 0.05  # <= 5.0%: quality buffer for wide-moat compounders
+TERMINAL_PE_HARD_CAP = 28.0
+TV_SHARE_GREEN_MAX = 0.65
+TV_SHARE_YELLOW_MAX = 0.75
+CC_SOFT_CAP = 1.05
+
+
+@dataclass
+class TerminalPECheck:
+    status: Literal["ok", "warn", "error"]
+    implied_g: float | None
+    implied_pe: float | None
+    messages: list[str]
+
+
 sector_pe_mapping = {
     Sector.TECHNOLOGY.value: 22,
     Sector.HEALTHCARE.value: 20,
@@ -216,14 +233,18 @@ def _project_cashflows(data: CurrentStockData, inputs: DCFInputs) -> pl.DataFram
     return df_dcf
 
 
-def run_dcf_simulation(data: CurrentStockData, inputs: DCFInputs) -> DCFResult:
-    df_dcf = _project_cashflows(data, inputs)
+def _compute_terminal_value(df_dcf: pl.DataFrame, inputs: DCFInputs) -> float:
     # Terminal Value stays equity-based on Net Income: TV = NI_10 * terminal_pe
-    terminal_value = (
+    return (
         df_dcf.select(pl.col("net_income").last()).item()
         * inputs.terminal_pe
         / ((1 + inputs.discount_rate) ** 10)
     )
+
+
+def run_dcf_simulation(data: CurrentStockData, inputs: DCFInputs) -> DCFResult:
+    df_dcf = _project_cashflows(data, inputs)
+    terminal_value = _compute_terminal_value(df_dcf, inputs)
 
     total_value = df_dcf.select(pl.col("discounted_fcf").sum()).item() + terminal_value
 
@@ -235,6 +256,103 @@ def run_dcf_simulation(data: CurrentStockData, inputs: DCFInputs) -> DCFResult:
         terminal_value_per_share=terminal_value / data.diluted_average_shares,
     )
     return result
+
+
+def check_terminal_pe(
+    terminal_pe: float,
+    discount_rate: float,
+    cc_10: float,
+    growth_10y: float,
+    median_pe_ttm: float,
+) -> TerminalPECheck:
+    """Reverse Gordon Growth plausibility check for the equity-based Terminal Value.
+
+    TV = NI_10 * terminal_pe and TV = FCF_11 / (r - g) with FCF_11 = NI_10 * cc_10 * (1 + g)
+    => g_implied = (terminal_pe * r - cc_10) / (terminal_pe + cc_10).
+    Because TV is equity-based, r is the Cost of Equity / hurdle rate (discount_rate).
+    """
+    messages: list[str] = [f"Reference: historical median PE (TTM) = {median_pe_ttm:.1f}x"]
+    if terminal_pe <= 0:
+        return TerminalPECheck(
+            status="error",
+            implied_g=None,
+            implied_pe=None,
+            messages=[*messages, "Terminal PE must be positive; implied growth is undefined."],
+        )
+
+    implied_g = (terminal_pe * discount_rate - cc_10) / (terminal_pe + cc_10)
+
+    if discount_rate <= growth_10y:
+        implied_pe = None
+        messages.append(
+            f"Implied terminal PE not computable: discount rate ({discount_rate:.1%}) "
+            f"must exceed the projected 10y growth ({growth_10y:.1%})."
+        )
+    else:
+        implied_pe = cc_10 * (1 + growth_10y) / (discount_rate - growth_10y)
+        messages.append(
+            f"Implied terminal PE at g_10y = {growth_10y:.1%}: {implied_pe:.1f}x "
+            f"(vs. terminal PE input {terminal_pe:.1f}x)"
+        )
+
+    status: Literal["ok", "warn", "error"]
+    if terminal_pe > TERMINAL_PE_HARD_CAP:
+        status = "error"
+        messages.append(
+            f"Terminal PE {terminal_pe:.1f}x exceeds the hard cap of "
+            f"{TERMINAL_PE_HARD_CAP:.0f}x (excessive exit-multiple optimism)."
+        )
+    elif implied_g > G_IMPLIED_YELLOW_MAX:
+        status = "error"
+        messages.append(
+            f"Implied perpetual growth g = {implied_g:.2%} > {G_IMPLIED_YELLOW_MAX:.1%}: "
+            "assumes perpetual above-GDP growth beyond Year 10."
+        )
+    elif implied_g > G_IMPLIED_GREEN_MAX:
+        status = "warn"
+        messages.append(
+            f"Implied perpetual growth g = {implied_g:.2%} in the quality buffer "
+            f"({G_IMPLIED_GREEN_MAX:.1%} < g <= {G_IMPLIED_YELLOW_MAX:.1%}); "
+            "requires conscious thesis justification."
+        )
+    else:
+        status = "ok"
+        messages.append(
+            f"Implied perpetual growth g = {implied_g:.2%} <= {G_IMPLIED_GREEN_MAX:.1%}: "
+            "conservative, aligned with long-term nominal GDP + pricing power."
+        )
+    return TerminalPECheck(
+        status=status,
+        implied_g=implied_g,
+        implied_pe=implied_pe,
+        messages=messages,
+    )
+
+
+def compute_value_distribution(data: CurrentStockData, inputs: DCFInputs) -> pl.DataFrame:
+    """11 bars: discounted FCF per share (Years 1-10) + discounted TV per share (bar 11).
+
+    The sum of `value_per_share` equals `DCFResult.total_value_per_share`;
+    `tv_share` (TV / total value per share) is attached as a constant column.
+    """
+    df_dcf = _project_cashflows(data, inputs)
+    tv_per_share = _compute_terminal_value(df_dcf, inputs) / data.diluted_average_shares
+
+    fcf_bars = df_dcf.select(
+        pl.col("year"),
+        (pl.col("discounted_fcf") / data.diluted_average_shares).alias("value_per_share"),
+    ).with_columns(
+        pl.format("Year {}", pl.col("year")).alias("label"),
+        pl.lit(False).alias("is_terminal"),
+    )
+    tv_bar = pl.DataFrame({"year": [10], "value_per_share": [tv_per_share]}).with_columns(
+        pl.lit("Terminal Value").alias("label"),
+        pl.lit(True).alias("is_terminal"),
+    )
+    distribution = pl.concat([fcf_bars, tv_bar])
+    total_per_share = distribution.select(pl.col("value_per_share").sum()).item()
+    tv_share = tv_per_share / total_per_share
+    return distribution.with_columns(pl.lit(tv_share).alias("tv_share"))
 
 
 def run_sensitivity_analysis(
