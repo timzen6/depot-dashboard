@@ -1,3 +1,5 @@
+from typing import Literal, cast
+
 import plotly.express as px
 import polars as pl
 import streamlit as st
@@ -6,7 +8,7 @@ import src.app.logic.dcf as logic
 import src.app.views.entry as view
 from src.app.logic.data_loader import DashboardData, get_app_config, load_all_stock_data
 from src.app.logic.dcf import CurrentStockData, DCFInputs, DCFResult, DCFScenario
-from src.app.views.colors import COLOR_SCALE_CONTRAST
+from src.app.views.colors import COLOR_SCALE_CONTRAST, Colors
 from src.app.views.common import portfolio_filter_multiselect
 from src.app.views.constants import CURRENCY_SYMBOLS, assign_info_emojis
 
@@ -84,7 +86,7 @@ def display_relevant_data(ticker: str, data: DashboardData, current_data: Curren
         st.plotly_chart(fig)
 
 
-def display_dcf_result(result: DCFResult, data: CurrentStockData) -> None:
+def display_dcf_result(result: DCFResult, data: CurrentStockData, inputs: DCFInputs) -> None:
     currency_symbol = CURRENCY_SYMBOLS.get(data.currency, data.currency)
     st.subheader("DCF Simulation Result")
     st.metric("Value per Share", f"{result.total_value_per_share:.2f} {currency_symbol}")
@@ -93,13 +95,35 @@ def display_dcf_result(result: DCFResult, data: CurrentStockData) -> None:
         "Terminal Value per Share",
         f"{result.terminal_value_per_share:.2f} {currency_symbol}",
     )
-    st.caption(
-        f"""
-        Relative Terminal Value:
-        {result.terminal_value_per_share / result.total_value_per_share:.2%}
-        """
-    )
     st.metric("Total Company Value", f"{result.total_value / 1e9:.2f}B {currency_symbol}")
+
+    # Annual Value Distribution (11 bars) + calibrated Terminal Value Share badge
+    distribution = logic.compute_value_distribution(data, inputs)
+    tv_share = distribution.select("tv_share").item()
+    if tv_share > logic.TV_SHARE_YELLOW_MAX:
+        tv_color, badge_color = Colors.red, "red"
+        badge_label = "High TV dominance — stress test recommended"
+    elif tv_share >= logic.TV_SHARE_GREEN_MAX:
+        tv_color, badge_color, badge_label = Colors.yellow, "orange", "Elevated TV sensitivity"
+    else:
+        tv_color, badge_color, badge_label = Colors.green, "green", "Robust"
+    st.markdown(f":{badge_color}[**Terminal Value Share: {tv_share:.1%}** — {badge_label}]")
+
+    fig = px.bar(
+        distribution,
+        x="label",
+        y="value_per_share",
+        color="is_terminal",
+        color_discrete_map={False: Colors.blue, True: tv_color},
+        category_orders={"label": distribution["label"].to_list()},
+        labels={
+            "label": "",
+            "value_per_share": f"Discounted Value per Share ({data.currency})",
+            "is_terminal": "",
+        },
+    )
+    fig.update_layout(showlegend=False)
+    st.plotly_chart(fig)
 
 
 input_prettify_mapping = {
@@ -109,7 +133,14 @@ input_prettify_mapping = {
     "projected_growth_10y": "10y Growth",
     "discount_rate": "Discount Rate",
     "terminal_pe": "Terminal PE",
+    "constant_cc": "Constant CC",
+    "projected_cc_5y": "5y CC",
+    "projected_cc_10y": "10y CC",
 }
+
+# Numeric CC variables are selectable in the sensitivity matrix;
+# cc_mode itself is controlled only in the main input form.
+CC_INPUT_VARS = ["constant_cc", "projected_cc_5y", "projected_cc_10y"]
 
 
 def display_dcf_matrix_index_element(ind_dict: dict[str, float], order: str = "vertical") -> None:
@@ -199,13 +230,99 @@ def display_input_form(data: CurrentStockData) -> DCFInputs:
         value=10.0,
         step=0.5,
     )
-    terminal_pe = st.slider(
-        "Terminal PE Ratio",
-        min_value=5,
-        max_value=50,
-        value=data.sector_pe or data.median_pe or 15,
-        step=1,
+
+    # --- Cash Conversion guardrail (FCF = Net Income * CC) ---
+    cc_mode = cast(
+        Literal["constant", "linear"],
+        st.segmented_control(
+            "Cash Conversion Mode",
+            options=["constant", "linear"],
+            default="constant",
+            format_func=lambda mode: (
+                "Constant CC (all years)"
+                if mode == "constant"
+                else "Linear CC (current → 5y → 10y)"
+            ),
+        ),
     )
+    default_cc_pct = min(data.mean_cash_conversion_ratio, 1.0) * 100
+    if cc_mode == "constant":
+        constant_cc = (
+            st.slider(
+                "Constant Cash Conversion (Years 1–10)",
+                format="%.1f%%",
+                min_value=0.0,
+                max_value=120.0,
+                value=float(round(default_cc_pct)),
+                step=1.0,
+            )
+            / 100
+        )
+        projected_cc_5y = constant_cc
+        projected_cc_10y = constant_cc
+    else:
+        st.caption(
+            f"Current cash conversion: {data.cash_conversion_ratio:.1%} "
+            f"(mean: {data.mean_cash_conversion_ratio:.1%}) — "
+            "Years 1–5 interpolate from the current CC"
+        )
+        projected_cc_5y = (
+            st.slider(
+                "Projected Cash Conversion in 5 Years",
+                format="%.1f%%",
+                min_value=0.0,
+                max_value=120.0,
+                value=float(round(default_cc_pct)),
+                step=1.0,
+            )
+            / 100
+        )
+        projected_cc_10y = (
+            st.slider(
+                "Projected Cash Conversion in 10 Years",
+                format="%.1f%%",
+                min_value=0.0,
+                max_value=120.0,
+                value=float(round(default_cc_pct)),
+                step=1.0,
+            )
+            / 100
+        )
+        constant_cc = projected_cc_10y  # unused in linear mode
+    if max(constant_cc, projected_cc_5y, projected_cc_10y) > logic.CC_SOFT_CAP:
+        st.warning(
+            "Cash conversion above 105% implies FCF > Net Income — only plausible for "
+            "negative-working-capital business models. Please double-check."
+        )
+
+    # --- Terminal PE slider + Reverse Gordon Growth plausibility guardrail ---
+    pe_col, guard_col = st.columns([2, 1])
+    with pe_col:
+        terminal_pe = st.slider(
+            "Terminal PE Ratio",
+            min_value=5,
+            max_value=50,
+            value=data.sector_pe or data.median_pe or 15,
+            step=1,
+        )
+    cc_10 = constant_cc if cc_mode == "constant" else projected_cc_10y
+    pe_check = logic.check_terminal_pe(
+        terminal_pe=float(terminal_pe),
+        discount_rate=discount_rate / 100,
+        cc_10=cc_10,
+        growth_10y=projected_growth_10y / 100,
+        median_pe_ttm=data.median_pe,
+    )
+    with guard_col:
+        icons = {"ok": "🟢", "warn": "🟡", "error": "🔴"}
+        st.markdown(f"#### {icons[pe_check.status]} Terminal PE Check")
+        if pe_check.implied_g is not None:
+            st.caption(f"g_implied (perpetual growth): {pe_check.implied_g:.2%}")
+        if pe_check.implied_pe is not None:
+            st.caption(f"Implied terminal PE @ g₁₀: {pe_check.implied_pe:.1f}x")
+        st.caption(f"Historical median PE (TTM): {data.median_pe:.1f}x")
+        status_box = {"ok": st.success, "warn": st.warning, "error": st.error}[pe_check.status]
+        status_box("\n\n".join(m for m in pe_check.messages if not m.startswith("Reference:")))
 
     return DCFInputs(
         projected_margin_5y=projected_margin_5y / 100,
@@ -214,6 +331,10 @@ def display_input_form(data: CurrentStockData) -> DCFInputs:
         projected_growth_10y=projected_growth_10y / 100,
         discount_rate=discount_rate / 100,
         terminal_pe=terminal_pe,
+        cc_mode=cc_mode,
+        constant_cc=constant_cc,
+        projected_cc_5y=projected_cc_5y,
+        projected_cc_10y=projected_cc_10y,
     )
 
 
@@ -223,11 +344,11 @@ def prettify_label(var_name: str) -> str:
 
 def get_default_input_value(var_name: str, data: CurrentStockData) -> tuple[float, float, str]:
     # TODO: We can make this more elaborate later
-    is_pe = var_name == "terminal_pe"
-    step_size = 1.0 if is_pe else 0.01
-    default_val = 20.0 if is_pe else 0.10
-    fmt = "%.1f" if is_pe else "%.3f"
-    return default_val, step_size, fmt
+    if var_name == "terminal_pe":
+        return 20.0, 1.0, "%.1f"
+    if var_name in CC_INPUT_VARS:
+        return min(data.mean_cash_conversion_ratio, 1.0), 0.05, "%.2f"
+    return 0.10, 0.01, "%.3f"
 
 
 def display_sensitivity_analysis_input(
@@ -241,6 +362,7 @@ def display_sensitivity_analysis_input(
         "projected_growth_10y",
         "discount_rate",
         "terminal_pe",
+        *CC_INPUT_VARS,
     ]
 
     col1, col2 = st.columns(2)
@@ -368,7 +490,7 @@ if selected_tickers:
             inputs = display_input_form(data)
         result = logic.run_dcf_simulation(data, inputs)
         with col2:
-            display_dcf_result(result, data)
+            display_dcf_result(result, data, inputs)
         with st.expander("LLM ready data (for debugging and export)"):
             json_data_dict = dict(
                 current_stock_data=data.__dict__,

@@ -1,6 +1,6 @@
 from collections.abc import Generator
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 import polars as pl
 
@@ -235,7 +235,7 @@ def _project_cashflows(data: CurrentStockData, inputs: DCFInputs) -> pl.DataFram
 
 def _compute_terminal_value(df_dcf: pl.DataFrame, inputs: DCFInputs) -> float:
     # Terminal Value stays equity-based on Net Income: TV = NI_10 * terminal_pe
-    return (
+    return float(
         df_dcf.select(pl.col("net_income").last()).item()
         * inputs.terminal_pe
         / ((1 + inputs.discount_rate) ** 10)
@@ -364,7 +364,7 @@ def run_sensitivity_analysis(
     scenarios = []
     for i in range(len(s1)):
         for j in range(len(s2)):
-            input_dict = {
+            input_dict: dict[str, Any] = {
                 **s1.get_input(i),
                 **s2.get_input(j),
                 **base_inputs,
