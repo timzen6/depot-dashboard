@@ -1,5 +1,6 @@
 from collections.abc import Generator
 from dataclasses import dataclass
+from typing import Literal
 
 import polars as pl
 
@@ -66,6 +67,12 @@ class DCFInputs:
     projected_growth_10y: float
     discount_rate: float
     terminal_pe: float
+    # Cash conversion guardrails (defaults guarantee backward compatibility:
+    # legacy payloads without CC fields behave as FCF = Net Income, CC = 100%)
+    cc_mode: Literal["constant", "linear"] = "constant"
+    constant_cc: float = 1.0
+    projected_cc_5y: float = 1.0
+    projected_cc_10y: float = 1.0
 
 
 sector_pe_mapping = {
@@ -156,7 +163,13 @@ def extract_data(ticker: str, data: DashboardData) -> CurrentStockData:
     return return_data
 
 
-def run_dcf_simulation(data: CurrentStockData, inputs: DCFInputs) -> DCFResult:
+def _project_cashflows(data: CurrentStockData, inputs: DCFInputs) -> pl.DataFrame:
+    """Project Years 1-10. FCF_t = Net_Income_t * CC_t (CC branched on cc_mode).
+
+    - "constant": a single constant_cc applies to all years.
+    - "linear": Years 1-5 interpolate current_cc -> projected_cc_5y,
+      Years 6-10 interpolate projected_cc_5y -> projected_cc_10y (mirrors `margin`).
+    """
     df_init = pl.DataFrame(
         {
             "year": list(range(1, 11)),
@@ -177,23 +190,42 @@ def run_dcf_simulation(data: CurrentStockData, inputs: DCFInputs) -> DCFResult:
             (inputs.projected_margin_10y - inputs.projected_margin_5y) / 5 * (pl.col("year") - 5)
             + inputs.projected_margin_5y
         ),
+        cc=pl.when(inputs.cc_mode == "constant")
+        .then(pl.lit(inputs.constant_cc))
+        .when(pl.col("year") <= 5)
+        .then(
+            (inputs.projected_cc_5y - data.cash_conversion_ratio) / 5 * pl.col("year")
+            + data.cash_conversion_ratio
+        )
+        .otherwise(
+            (inputs.projected_cc_10y - inputs.projected_cc_5y) / 5 * (pl.col("year") - 5)
+            + inputs.projected_cc_5y
+        ),
     )
 
     revenue = (1 + pl.col("rate")).cum_prod() * data.revenue
-    profit = revenue * pl.col("margin")
+    net_income = revenue * pl.col("margin")
+    fcf = net_income * pl.col("cc")
     df_dcf = df_init.with_columns(
         revenue.alias("revenue"),
-        profit.alias("net_income"),
-        # discounted profit
-        (profit / ((1 + inputs.discount_rate) ** pl.col("year"))).alias("discounted_net_income"),
+        net_income.alias("net_income"),
+        fcf.alias("fcf"),
+        # discounted free cash flow
+        (fcf / ((1 + inputs.discount_rate) ** pl.col("year"))).alias("discounted_fcf"),
     )
+    return df_dcf
+
+
+def run_dcf_simulation(data: CurrentStockData, inputs: DCFInputs) -> DCFResult:
+    df_dcf = _project_cashflows(data, inputs)
+    # Terminal Value stays equity-based on Net Income: TV = NI_10 * terminal_pe
     terminal_value = (
         df_dcf.select(pl.col("net_income").last()).item()
         * inputs.terminal_pe
         / ((1 + inputs.discount_rate) ** 10)
     )
 
-    total_value = df_dcf.select(pl.col("discounted_net_income").sum()).item() + terminal_value
+    total_value = df_dcf.select(pl.col("discounted_fcf").sum()).item() + terminal_value
 
     result = DCFResult(
         n_year=10,
