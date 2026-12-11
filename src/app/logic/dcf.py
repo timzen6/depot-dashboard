@@ -1,5 +1,5 @@
 from collections.abc import Generator
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from typing import Any, Literal
 
 import polars as pl
@@ -31,6 +31,15 @@ class DCFScenario:
 
 
 @dataclass
+class TerminalPECheck:
+    status: Literal["ok", "warn", "error"]
+    summary: str
+    implied_g: float | None
+    implied_pe: float | None
+    messages: list[str]
+
+
+@dataclass
 class DCFResult:
     # Legacy fields (kept first, unchanged — backward compatible for downstream readers)
     n_year: int
@@ -42,8 +51,7 @@ class DCFResult:
     pv_fcf_total: float  # sum of discounted FCFs, years 1-10
     pv_fcf_per_share: float  # pv_fcf_total / diluted_average_shares
     tv_share: float  # terminal_value / total_value (0.0 if total_value == 0)
-    # serialized TerminalPECheck: status, summary, implied_g, implied_pe, messages
-    terminal_pe_check: dict[str, Any]
+    terminal_pe_check: TerminalPECheck
 
 
 @dataclass
@@ -89,15 +97,6 @@ TERMINAL_PE_HARD_CAP = 28.0
 TV_SHARE_GREEN_MAX = 0.65
 TV_SHARE_YELLOW_MAX = 0.75
 CC_SOFT_CAP = 1.05
-
-
-@dataclass
-class TerminalPECheck:
-    status: Literal["ok", "warn", "error"]
-    summary: str
-    implied_g: float | None
-    implied_pe: float | None
-    messages: list[str]
 
 
 sector_pe_mapping = {
@@ -195,11 +194,21 @@ def _project_cashflows(data: CurrentStockData, inputs: DCFInputs) -> pl.DataFram
     - "linear": Years 1-5 interpolate current_cc -> projected_cc_5y,
       Years 6-10 interpolate projected_cc_5y -> projected_cc_10y (mirrors `margin`).
     """
-    df_init = pl.DataFrame(
-        {
-            "year": list(range(1, 11)),
-        }
-    ).with_columns(
+    if inputs.cc_mode == "constant":
+        cc = pl.lit(inputs.constant_cc)
+    else:
+        cc = (
+            pl.when(pl.col("year") <= 5)
+            .then(
+                (inputs.projected_cc_5y - data.cash_conversion_ratio) / 5 * pl.col("year")
+                + data.cash_conversion_ratio
+            )
+            .otherwise(
+                (inputs.projected_cc_10y - inputs.projected_cc_5y) / 5 * (pl.col("year") - 5)
+                + inputs.projected_cc_5y
+            )
+        )
+    df_init = pl.DataFrame({"year": list(range(1, 11))}).with_columns(
         rate=pl.when(pl.col("year") <= 5)
         .then(inputs.projected_growth_5y)
         .otherwise(
@@ -215,17 +224,7 @@ def _project_cashflows(data: CurrentStockData, inputs: DCFInputs) -> pl.DataFram
             (inputs.projected_margin_10y - inputs.projected_margin_5y) / 5 * (pl.col("year") - 5)
             + inputs.projected_margin_5y
         ),
-        cc=pl.when(inputs.cc_mode == "constant")
-        .then(pl.lit(inputs.constant_cc))
-        .when(pl.col("year") <= 5)
-        .then(
-            (inputs.projected_cc_5y - data.cash_conversion_ratio) / 5 * pl.col("year")
-            + data.cash_conversion_ratio
-        )
-        .otherwise(
-            (inputs.projected_cc_10y - inputs.projected_cc_5y) / 5 * (pl.col("year") - 5)
-            + inputs.projected_cc_5y
-        ),
+        cc=cc,
     )
 
     revenue = (1 + pl.col("rate")).cum_prod() * data.revenue
@@ -276,7 +275,7 @@ def run_dcf_simulation(data: CurrentStockData, inputs: DCFInputs) -> DCFResult:
         pv_fcf_total=pv_fcf_total,
         pv_fcf_per_share=pv_fcf_total / data.diluted_average_shares,
         tv_share=tv_share,
-        terminal_pe_check=asdict(pe_check),
+        terminal_pe_check=pe_check,
     )
     return result
 
@@ -413,8 +412,7 @@ def cc_soft_cap_warning(inputs: DCFInputs) -> str | None:
 def compute_value_distribution(data: CurrentStockData, inputs: DCFInputs) -> pl.DataFrame:
     """11 bars: discounted FCF per share (Years 1-10) + discounted TV per share (bar 11).
 
-    The sum of `value_per_share` equals `DCFResult.total_value_per_share`;
-    `tv_share` (TV / total value per share) is attached as a constant column.
+    The sum of `value_per_share` equals `DCFResult.total_value_per_share`.
     """
     df_dcf = _project_cashflows(data, inputs)
     tv_per_share = _compute_terminal_value(df_dcf, inputs) / data.diluted_average_shares
@@ -430,10 +428,7 @@ def compute_value_distribution(data: CurrentStockData, inputs: DCFInputs) -> pl.
         pl.lit("Terminal Value").alias("label"),
         pl.lit(True).alias("is_terminal"),
     )
-    distribution = pl.concat([fcf_bars, tv_bar])
-    total_per_share = distribution.select(pl.col("value_per_share").sum()).item()
-    tv_share = tv_per_share / total_per_share
-    return distribution.with_columns(pl.lit(tv_share).alias("tv_share"))
+    return pl.concat([fcf_bars, tv_bar])
 
 
 def stack_value_distribution(distribution: pl.DataFrame) -> pl.DataFrame:

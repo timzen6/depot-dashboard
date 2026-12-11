@@ -188,24 +188,6 @@ def _render_json_export(
         st.json(json.dumps(_json_rows(df, columns, round_columns), default=str))
 
 
-def _render_combined_json_export(
-    df_display: pl.DataFrame,
-    gr_type: pl.DataFrame,
-    gr_group: pl.DataFrame,
-    depot_detail_columns: list[str],
-    round_columns: list[str],
-) -> None:
-    """Combined export: asset-type + custom-group + detailed full depot as one JSON."""
-    agg_columns = POSITIONS_TABLE_VALUE_COLUMNS
-    payload = {
-        "asset_type": _json_rows(gr_type, ["asset_type", *agg_columns], agg_columns),
-        "custom_group": _json_rows(gr_group, ["group", *agg_columns], agg_columns),
-        "full_depot_details": _json_rows(df_display, depot_detail_columns, round_columns),
-    }
-    with st.expander("JSON Export Combined (Asset Type + Custom Group + Full Depot)"):
-        st.json(json.dumps(payload, default=str))
-
-
 def render_positions_table(df_latest: pl.DataFrame, portfolio_name: str) -> None:
     """Render current portfolio positions as an interactive table.
 
@@ -303,14 +285,6 @@ def render_positions_table(df_latest: pl.DataFrame, portfolio_name: str) -> None
             columns=basic_cols + additional_cols,
             round_columns=round_cols,
         )
-
-    _render_combined_json_export(
-        df_display,
-        gr_type,
-        gr_group,
-        depot_detail_columns=basic_cols + additional_cols,
-        round_columns=round_cols,
-    )
 
     df_display_stocks = df_display.filter(pl.col("asset_type") == AssetType.STOCK).with_columns(
         (pl.col("position_value_EUR") / pl.col("position_value_EUR").sum()).alias("weight_pct")
