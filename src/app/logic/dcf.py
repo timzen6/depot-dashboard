@@ -1,5 +1,5 @@
 from collections.abc import Generator
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
 import polars as pl
@@ -32,11 +32,18 @@ class DCFScenario:
 
 @dataclass
 class DCFResult:
+    # Legacy fields (kept first, unchanged — backward compatible for downstream readers)
     n_year: int
     total_value: float
     total_value_per_share: float
     terminal_value: float
     terminal_value_per_share: float
+    # Enriched guardrail payload (Issue #84)
+    pv_fcf_total: float  # sum of discounted FCFs, years 1-10
+    pv_fcf_per_share: float  # pv_fcf_total / diluted_average_shares
+    tv_share: float  # terminal_value / total_value (0.0 if total_value == 0)
+    # serialized TerminalPECheck: status, summary, implied_g, implied_pe, messages
+    terminal_pe_check: dict[str, Any]
 
 
 @dataclass
@@ -87,6 +94,7 @@ CC_SOFT_CAP = 1.05
 @dataclass
 class TerminalPECheck:
     status: Literal["ok", "warn", "error"]
+    summary: str
     implied_g: float | None
     implied_pe: float | None
     messages: list[str]
@@ -244,9 +252,20 @@ def _compute_terminal_value(df_dcf: pl.DataFrame, inputs: DCFInputs) -> float:
 
 def run_dcf_simulation(data: CurrentStockData, inputs: DCFInputs) -> DCFResult:
     df_dcf = _project_cashflows(data, inputs)
+    pv_fcf_total = df_dcf.select(pl.col("discounted_fcf").sum()).item()
     terminal_value = _compute_terminal_value(df_dcf, inputs)
 
-    total_value = df_dcf.select(pl.col("discounted_fcf").sum()).item() + terminal_value
+    total_value = pv_fcf_total + terminal_value
+    tv_share = terminal_value / total_value if total_value != 0 else 0.0
+
+    cc_10 = inputs.constant_cc if inputs.cc_mode == "constant" else inputs.projected_cc_10y
+    pe_check = check_terminal_pe(
+        terminal_pe=inputs.terminal_pe,
+        discount_rate=inputs.discount_rate,
+        cc_10=cc_10,
+        growth_10y=inputs.projected_growth_10y,
+        median_pe_ttm=data.median_pe,
+    )
 
     result = DCFResult(
         n_year=10,
@@ -254,6 +273,10 @@ def run_dcf_simulation(data: CurrentStockData, inputs: DCFInputs) -> DCFResult:
         total_value_per_share=total_value / data.diluted_average_shares,
         terminal_value=terminal_value,
         terminal_value_per_share=terminal_value / data.diluted_average_shares,
+        pv_fcf_total=pv_fcf_total,
+        pv_fcf_per_share=pv_fcf_total / data.diluted_average_shares,
+        tv_share=tv_share,
+        terminal_pe_check=asdict(pe_check),
     )
     return result
 
@@ -271,13 +294,18 @@ def check_terminal_pe(
     => g_implied = (terminal_pe * r - cc_10) / (terminal_pe + cc_10).
     Because TV is equity-based, r is the Cost of Equity / hurdle rate (discount_rate).
     """
-    messages: list[str] = [f"Reference: historical median PE (TTM) = {median_pe_ttm:.1f}x"]
+    messages: list[str] = [
+        f"For reference: this company's historical median PE (TTM) is {median_pe_ttm:.1f}x. "
+        "Note: a high median PE reflects past growth — a terminal PE must be justifiable by "
+        "growth that can persist forever."
+    ]
     if terminal_pe <= 0:
         return TerminalPECheck(
             status="error",
+            summary="Invalid terminal PE",
             implied_g=None,
             implied_pe=None,
-            messages=[*messages, "Terminal PE must be positive; implied growth is undefined."],
+            messages=[*messages, "Terminal PE must be positive — implied growth is undefined."],
         )
 
     implied_g = (terminal_pe * discount_rate - cc_10) / (terminal_pe + cc_10)
@@ -285,48 +313,101 @@ def check_terminal_pe(
     if discount_rate <= growth_10y:
         implied_pe = None
         messages.append(
-            f"Implied terminal PE not computable: discount rate ({discount_rate:.1%}) "
-            f"must exceed the projected 10y growth ({growth_10y:.1%})."
+            "A fair terminal PE is not computable here: the discount rate "
+            f"({discount_rate:.1%}) must be above the projected 10y growth ({growth_10y:.1%})."
         )
     else:
         implied_pe = cc_10 * (1 + growth_10y) / (discount_rate - growth_10y)
+        if growth_10y <= G_IMPLIED_YELLOW_MAX:
+            messages.append(
+                f"At your projected 10y growth of {growth_10y:.1%}, a fair terminal PE would be "
+                f"{implied_pe:.1f}x — you entered {terminal_pe:.1f}x."
+            )
+        else:
+            messages.append(
+                f"Your projected Year-10 growth ({growth_10y:.1%}) exceeds the "
+                f"{G_IMPLIED_YELLOW_MAX:.1%} perpetual ceiling (plugging it into Gordon Growth "
+                f"yields an unrealistic {implied_pe:.1f}x). Perpetual growth must fade below "
+                f"{G_IMPLIED_YELLOW_MAX:.1%} after Year 10."
+            )
+
+    # Concrete anchor: the terminal PE that corresponds to the yellow ceiling at this
+    # discount rate (reverse Gordon growth), so users see why e.g. 25x is flagged at r=10%.
+    if implied_g > G_IMPLIED_GREEN_MAX and discount_rate > G_IMPLIED_YELLOW_MAX:
+        pe_at_ceiling = cc_10 * (1 + G_IMPLIED_YELLOW_MAX) / (discount_rate - G_IMPLIED_YELLOW_MAX)
         messages.append(
-            f"Implied terminal PE at g_10y = {growth_10y:.1%}: {implied_pe:.1f}x "
-            f"(vs. terminal PE input {terminal_pe:.1f}x)"
+            f"Rule of thumb at your {discount_rate:.1%} discount rate: any terminal PE above "
+            f"~{pe_at_ceiling:.1f}x already implies more than {G_IMPLIED_YELLOW_MAX:.1%} "
+            f"perpetual growth (you entered {terminal_pe:.1f}x)."
         )
 
     status: Literal["ok", "warn", "error"]
+    summary: str
     if terminal_pe > TERMINAL_PE_HARD_CAP:
         status = "error"
+        summary = "Above the hard cap"
         messages.append(
             f"Terminal PE {terminal_pe:.1f}x exceeds the hard cap of "
-            f"{TERMINAL_PE_HARD_CAP:.0f}x (excessive exit-multiple optimism)."
+            f"{TERMINAL_PE_HARD_CAP:.0f}x — that much exit-multiple optimism is rarely justified."
         )
     elif implied_g > G_IMPLIED_YELLOW_MAX:
         status = "error"
+        summary = "Implies too much perpetual growth"
         messages.append(
-            f"Implied perpetual growth g = {implied_g:.2%} > {G_IMPLIED_YELLOW_MAX:.1%}: "
-            "assumes perpetual above-GDP growth beyond Year 10."
+            f"Your terminal PE of {terminal_pe:.1f}x at a {discount_rate:.1%} discount rate is "
+            f"equivalent to assuming {implied_g:.2%} growth every year, forever, after year 10 "
+            f"— above the {G_IMPLIED_YELLOW_MAX:.1%} ceiling (roughly long-term nominal GDP). "
+            "Only defensible for exceptional moats; stress-test the thesis."
         )
     elif implied_g > G_IMPLIED_GREEN_MAX:
         status = "warn"
+        summary = "Needs a moat justification"
         messages.append(
-            f"Implied perpetual growth g = {implied_g:.2%} in the quality buffer "
-            f"({G_IMPLIED_GREEN_MAX:.1%} < g <= {G_IMPLIED_YELLOW_MAX:.1%}); "
-            "requires conscious thesis justification."
+            f"Your terminal PE of {terminal_pe:.1f}x at a {discount_rate:.1%} discount rate "
+            f"implies {implied_g:.2%} perpetual growth after year 10 — inside the "
+            f"{G_IMPLIED_GREEN_MAX:.1%}–{G_IMPLIED_YELLOW_MAX:.1%} buffer zone. Acceptable for "
+            "wide-moat compounders, but be ready to justify it."
+        )
+    elif implied_g < 0:
+        status = "ok"
+        summary = "Ultra-conservative terminal assumption"
+        messages.append(
+            f"Implied perpetual growth of {implied_g:.2%} (< 0%) — ultra-conservative; "
+            "prices in a slow nominal (and real) decline after Year 10."
         )
     else:
         status = "ok"
+        summary = "Conservative terminal assumption"
         messages.append(
-            f"Implied perpetual growth g = {implied_g:.2%} <= {G_IMPLIED_GREEN_MAX:.1%}: "
-            "conservative, aligned with long-term nominal GDP + pricing power."
+            f"Implied perpetual growth of {implied_g:.2%} (≤ {G_IMPLIED_GREEN_MAX:.1%}) — "
+            "conservative, in line with long-term nominal GDP plus pricing power."
         )
     return TerminalPECheck(
         status=status,
+        summary=summary,
         implied_g=implied_g,
         implied_pe=implied_pe,
         messages=messages,
     )
+
+
+def cc_soft_cap_warning(inputs: DCFInputs) -> str | None:
+    """Soft-cap safeguard: warning text when an *active* CC input exceeds CC_SOFT_CAP.
+
+    Active inputs depend on the mode: only `constant_cc` in "constant" mode,
+    only `projected_cc_5y` / `projected_cc_10y` in "linear" mode. Returns None otherwise.
+    """
+    active = (
+        [inputs.constant_cc]
+        if inputs.cc_mode == "constant"
+        else [inputs.projected_cc_5y, inputs.projected_cc_10y]
+    )
+    if max(active) > CC_SOFT_CAP:
+        return (
+            f"Cash conversion above {CC_SOFT_CAP:.0%} implies FCF > Net Income — only plausible "
+            "for negative-working-capital business models. Please double-check."
+        )
+    return None
 
 
 def compute_value_distribution(data: CurrentStockData, inputs: DCFInputs) -> pl.DataFrame:
@@ -353,6 +434,33 @@ def compute_value_distribution(data: CurrentStockData, inputs: DCFInputs) -> pl.
     total_per_share = distribution.select(pl.col("value_per_share").sum()).item()
     tv_share = tv_per_share / total_per_share
     return distribution.with_columns(pl.lit(tv_share).alias("tv_share"))
+
+
+def stack_value_distribution(distribution: pl.DataFrame) -> pl.DataFrame:
+    """Long format for a stacked 5-year-bucket chart: one row per (bucket, year segment).
+
+    Buckets: "Years 1-5" and "Years 6-10" (each stacked from its 5 per-year segments,
+    so yearly nuances stay visible) plus "Terminal Value" (single segment).
+    Column sums equal the 11-bar distribution.
+    """
+    fcf_segments = (
+        distribution.filter(~pl.col("is_terminal"))
+        .with_columns(
+            pl.when(pl.col("year") <= 5)
+            .then(pl.lit("Years 1-5"))
+            .otherwise(pl.lit("Years 6-10"))
+            .alias("bucket"),
+            pl.format("Year {}", pl.col("year")).alias("segment"),
+        )
+        .select("bucket", "segment", "value_per_share", "is_terminal")
+    )
+    tv_segment = distribution.filter(pl.col("is_terminal")).select(
+        pl.lit("Terminal Value").alias("bucket"),
+        pl.lit("Terminal Value").alias("segment"),
+        "value_per_share",
+        "is_terminal",
+    )
+    return pl.concat([fcf_segments, tv_segment])
 
 
 def run_sensitivity_analysis(

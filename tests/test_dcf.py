@@ -4,7 +4,10 @@ Covers the three guardrails added to the Reverse DCF tool:
 - Cash conversion (constant / linear modes, backward compatibility)
 - Terminal PE plausibility check (Reverse Gordon Growth + edge cases)
 - Annual value distribution (11 bars, tv_share)
+- Enriched DCFResult payload (pv_fcf, tv_share, terminal_pe_check) + JSON export
 """
+
+import json
 
 import polars as pl
 import pytest
@@ -13,9 +16,11 @@ from src.app.logic.dcf import (
     CurrentStockData,
     DCFInputs,
     _project_cashflows,
+    cc_soft_cap_warning,
     check_terminal_pe,
     compute_value_distribution,
     run_dcf_simulation,
+    stack_value_distribution,
 )
 
 # ---------------------------------------------------------------------------
@@ -257,3 +262,201 @@ def test_value_distribution_default_cc_matches_legacy_result() -> None:
     dist = compute_value_distribution(data, inputs)
     expected = legacy_total_value(data, inputs) / data.diluted_average_shares
     assert dist["value_per_share"].sum() == pytest.approx(expected)
+
+
+def test_stack_value_distribution_keeps_year_segments_in_buckets() -> None:
+    data = make_stock_data()
+    inputs = make_inputs(cc_mode="constant", constant_cc=0.83)
+    dist = compute_value_distribution(data, inputs)
+    stacked = stack_value_distribution(dist)
+
+    assert len(stacked) == 11
+    expected_buckets = ["Years 1-5"] * 5 + ["Years 6-10"] * 5 + ["Terminal Value"]
+    assert stacked["bucket"].to_list() == expected_buckets
+    assert stacked["segment"].to_list() == [f"Year {y}" for y in range(1, 11)] + ["Terminal Value"]
+    assert stacked["is_terminal"].to_list() == [False] * 10 + [True]
+    # Sums are preserved: stacked total == 11-bar total
+    assert stacked["value_per_share"].sum() == pytest.approx(dist["value_per_share"].sum())
+    # Each segment keeps its original per-year value
+    fcf_only = dist.filter(~pl.col("is_terminal")).sort("year")
+    assert stacked.filter(~pl.col("is_terminal"))["value_per_share"].to_list() == pytest.approx(
+        fcf_only["value_per_share"].to_list()
+    )
+
+
+def test_check_terminal_pe_explains_ceiling_with_concrete_pe_anchor() -> None:
+    """V-like case: PE 25 at r=10%, CC=100% -> g_implied = 5.77% -> red.
+
+    The 5% ceiling at r=10% corresponds to PE = 1.05/0.05 = 21x, so the messages
+    must contain that anchor to make the red flag understandable.
+    """
+    check = check_terminal_pe(25.0, 0.10, 1.0, 0.07, 31.5)
+    assert check.status == "error"
+    assert check.implied_g == pytest.approx((25.0 * 0.10 - 1.0) / 26.0)
+    assert check.implied_g == pytest.approx(0.0577, abs=0.0005)
+    assert any("21.0x" in m for m in check.messages)
+    assert any("31.5" in m for m in check.messages)  # median PE reference
+
+
+def test_check_terminal_pe_edge_discount_rate_equals_growth() -> None:
+    """r == g exactly: no ZeroDivisionError, implied_pe is None with a clear message."""
+    check = check_terminal_pe(20.0, 0.05, 1.0, 0.05, 18.0)
+    assert check.implied_pe is None
+    assert any("not computable" in m for m in check.messages)
+    assert check.implied_g == pytest.approx(0.0)
+
+
+def test_check_terminal_pe_growth_above_5pct_warns_instead_of_fair_pe() -> None:
+    """growth_10y > 5% with r > g: Gordon PE is unrealistic, so the message must NOT
+    call it 'fair' but warn that perpetual growth must fade below 5.0%."""
+    check = check_terminal_pe(20.0, 0.10, 1.0, 0.07, 20.0)  # implied_pe = 1.07/0.03 = 35.7x
+    assert check.implied_pe == pytest.approx(1.07 / 0.03)
+    assert not any("fair terminal PE" in m for m in check.messages)
+    assert any("fade below 5.0%" in m and "unrealistic 35.7x" in m for m in check.messages)
+
+
+def test_check_terminal_pe_growth_at_or_below_5pct_keeps_fair_pe_wording() -> None:
+    """growth_10y <= 5% with r > g: the 'fair terminal PE' wording is kept."""
+    check = check_terminal_pe(20.0, 0.10, 1.0, 0.05, 20.0)
+    assert check.implied_pe == pytest.approx(1.05 / 0.05)
+    assert any("fair terminal PE would be 21.0x" in m for m in check.messages)
+
+
+def test_check_terminal_pe_negative_implied_g_is_ok_but_ultra_conservative() -> None:
+    """implied_g < 0 (e.g. INGR at terminal_pe=8, r=10%, cc=100% -> g = -2.22%):
+    still green, but with the ultra-conservative message instead of the GDP one."""
+    check = check_terminal_pe(8.0, 0.10, 1.0, 0.05, 20.0)
+    assert check.implied_g == pytest.approx((8.0 * 0.10 - 1.0) / 9.0)
+    assert check.implied_g < 0
+    assert check.status == "ok"
+    assert any("ultra-conservative" in m and "decline" in m for m in check.messages)
+    assert not any("long-term nominal GDP plus pricing power" in m for m in check.messages)
+
+
+# ---------------------------------------------------------------------------
+# D. cc_mode isolation
+# ---------------------------------------------------------------------------
+
+
+def test_linear_mode_ignores_constant_cc() -> None:
+    """In linear mode, changing constant_cc must have zero effect on the result."""
+    data = make_stock_data()
+    base = run_dcf_simulation(
+        data,
+        make_inputs(
+            cc_mode="linear", constant_cc=0.50, projected_cc_5y=0.80, projected_cc_10y=0.90
+        ),
+    )
+    other = run_dcf_simulation(
+        data,
+        make_inputs(
+            cc_mode="linear", constant_cc=1.00, projected_cc_5y=0.80, projected_cc_10y=0.90
+        ),
+    )
+    assert base.total_value == pytest.approx(other.total_value)
+    assert base.pv_fcf_total == pytest.approx(other.pv_fcf_total)
+
+
+def test_constant_mode_ignores_projected_cc() -> None:
+    """In constant mode, changing projected_cc_5y/10y must have zero effect on the result."""
+    data = make_stock_data()
+    base = run_dcf_simulation(
+        data,
+        make_inputs(
+            cc_mode="constant", constant_cc=0.83, projected_cc_5y=0.10, projected_cc_10y=0.20
+        ),
+    )
+    other = run_dcf_simulation(
+        data,
+        make_inputs(
+            cc_mode="constant", constant_cc=0.83, projected_cc_5y=1.00, projected_cc_10y=1.10
+        ),
+    )
+    assert base.total_value == pytest.approx(other.total_value)
+    assert base.pv_fcf_total == pytest.approx(other.pv_fcf_total)
+
+
+# ---------------------------------------------------------------------------
+# E. CC soft-cap safeguard (CC > 1.05) in both modes
+# ---------------------------------------------------------------------------
+
+
+def test_cc_soft_cap_warning_constant_mode() -> None:
+    assert cc_soft_cap_warning(make_inputs(cc_mode="constant", constant_cc=1.10)) is not None
+    assert cc_soft_cap_warning(make_inputs(cc_mode="constant", constant_cc=1.05)) is None
+    # inactive linear fields must not trigger in constant mode
+    assert (
+        cc_soft_cap_warning(
+            make_inputs(
+                cc_mode="constant", constant_cc=0.90, projected_cc_5y=1.20, projected_cc_10y=1.20
+            )
+        )
+        is None
+    )
+
+
+def test_cc_soft_cap_warning_linear_mode() -> None:
+    assert (
+        cc_soft_cap_warning(
+            make_inputs(cc_mode="linear", projected_cc_5y=0.90, projected_cc_10y=1.10)
+        )
+        is not None
+    )
+    assert (
+        cc_soft_cap_warning(
+            make_inputs(cc_mode="linear", projected_cc_5y=1.05, projected_cc_10y=1.05)
+        )
+        is None
+    )
+    # inactive constant_cc must not trigger in linear mode
+    assert (
+        cc_soft_cap_warning(
+            make_inputs(
+                cc_mode="linear", constant_cc=1.50, projected_cc_5y=0.90, projected_cc_10y=0.90
+            )
+        )
+        is None
+    )
+
+
+# ---------------------------------------------------------------------------
+# F. Enriched DCFResult payload + backward compatibility + JSON export
+# ---------------------------------------------------------------------------
+
+
+def test_dcf_result_enriched_fields_and_backward_compatibility() -> None:
+    data = make_stock_data()
+    inputs = make_inputs(cc_mode="constant", constant_cc=0.83)
+    result = run_dcf_simulation(data, inputs)
+
+    # legacy fields still present and consistent
+    assert result.n_year == 10
+    assert result.total_value == pytest.approx(result.pv_fcf_total + result.terminal_value)
+    assert result.total_value_per_share == pytest.approx(
+        result.total_value / data.diluted_average_shares
+    )
+    assert result.terminal_value_per_share == pytest.approx(
+        result.terminal_value / data.diluted_average_shares
+    )
+
+    # new fields
+    assert result.pv_fcf_total == pytest.approx(result.total_value - result.terminal_value)
+    assert result.pv_fcf_per_share == pytest.approx(
+        result.pv_fcf_total / data.diluted_average_shares
+    )
+    assert result.tv_share == pytest.approx(result.terminal_value / result.total_value)
+    assert set(result.terminal_pe_check) >= {"status", "implied_g", "implied_pe", "messages"}
+    assert result.terminal_pe_check["status"] in {"ok", "warn", "error"}
+
+    # whole payload (as used by the page's JSON export via result.__dict__) is serializable
+    json.dumps(result.__dict__)
+
+
+def test_dcf_result_tv_share_safe_when_total_value_zero() -> None:
+    """All-zero margins -> total_value == 0: tv_share must be 0.0, not ZeroDivisionError."""
+    data = make_stock_data(profit_margin=0.0)
+    inputs = make_inputs(projected_margin_5y=0.0, projected_margin_10y=0.0)
+    result = run_dcf_simulation(data, inputs)
+    assert result.total_value == 0.0
+    assert result.tv_share == 0.0
+    json.dumps(result.__dict__)

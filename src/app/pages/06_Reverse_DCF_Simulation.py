@@ -86,44 +86,173 @@ def display_relevant_data(ticker: str, data: DashboardData, current_data: Curren
         st.plotly_chart(fig)
 
 
-def display_dcf_result(result: DCFResult, data: CurrentStockData, inputs: DCFInputs) -> None:
+def tv_share_status(tv_share: float) -> tuple[str, str]:
+    """Calibrated traffic-light label for the terminal value share of total value."""
+    if tv_share > logic.TV_SHARE_YELLOW_MAX:
+        return "red", "High TV dominance — stress test recommended"
+    if tv_share >= logic.TV_SHARE_GREEN_MAX:
+        return "orange", "Elevated TV sensitivity"
+    return "green", "Robust"
+
+
+def display_dcf_result(result: DCFResult, data: CurrentStockData) -> None:
     currency_symbol = CURRENCY_SYMBOLS.get(data.currency, data.currency)
     st.subheader("DCF Simulation Result")
-    st.metric("Value per Share", f"{result.total_value_per_share:.2f} {currency_symbol}")
-    st.caption(f"Implied PE Ratio: {result.total_value_per_share / data.earnings_per_share:.1f}")
+    upside = result.total_value_per_share / data.current_price - 1
     st.metric(
-        "Terminal Value per Share",
-        f"{result.terminal_value_per_share:.2f} {currency_symbol}",
+        "Value per Share",
+        f"{result.total_value_per_share:.2f} {currency_symbol}",
+        delta=f"{upside:+.1%} vs. current {data.current_price:.2f} {currency_symbol}",
     )
-    st.metric("Total Company Value", f"{result.total_value / 1e9:.2f}B {currency_symbol}")
+    st.caption(f"Implied PE Ratio: {result.total_value_per_share / data.earnings_per_share:.1f}x")
 
-    # Annual Value Distribution (11 bars) + calibrated Terminal Value Share badge
-    distribution = logic.compute_value_distribution(data, inputs)
-    tv_share = distribution.select("tv_share").item()
-    if tv_share > logic.TV_SHARE_YELLOW_MAX:
-        tv_color, badge_color = Colors.red, "red"
-        badge_label = "High TV dominance — stress test recommended"
-    elif tv_share >= logic.TV_SHARE_GREEN_MAX:
-        tv_color, badge_color, badge_label = Colors.yellow, "orange", "Elevated TV sensitivity"
+    # FCF PV + Terminal Value = Value per Share
+    metric_col1, metric_col2, metric_col3 = st.columns(3)
+    with metric_col1:
+        st.metric("FCF PV per Share", f"{result.pv_fcf_per_share:.2f} {currency_symbol}")
+    with metric_col2:
+        st.metric(
+            "Terminal Value per Share",
+            f"{result.terminal_value_per_share:.2f} {currency_symbol}",
+        )
+    with metric_col3:
+        st.metric("Total Company Value", f"{result.total_value / 1e9:.2f}B {currency_symbol}")
+
+    # Percentage of the total value that sits in the terminal value
+    tv_share = result.tv_share
+    badge_color, badge_label = tv_share_status(tv_share)
+    st.metric("Terminal Value Share", f"{tv_share:.1%}")
+    st.markdown(f":{badge_color}[**{badge_label}**]")
+
+
+def display_terminal_pe_check(result: DCFResult, data: CurrentStockData) -> None:
+    """Reverse Gordon Growth plausibility guardrail for the terminal PE (traffic light).
+
+    Reads the serialized check from the DCFResult payload (same data as the JSON export).
+    """
+    pe_check = result.terminal_pe_check
+    st.divider()
+    icons = {"ok": "🟢", "warn": "🟡", "error": "🔴"}
+    st.markdown(f"#### {icons[pe_check['status']]} Terminal PE Check — {pe_check['summary']}")
+    implied_g = pe_check["implied_g"]
+    implied_pe = pe_check["implied_pe"]
+    check_cols = st.columns(3)
+    with check_cols[0]:
+        st.metric(
+            "Implied g (∞)",
+            f"{implied_g:.2%}" if implied_g is not None else "n/a",
+            help="Perpetual growth rate implied by the terminal PE (reverse Gordon Growth): "
+            "g = (PE × discount rate − CC₁₀) / (PE + CC₁₀).",
+        )
+    with check_cols[1]:
+        st.metric(
+            "Fair PE (at 10y g)",
+            f"{implied_pe:.1f}x" if implied_pe is not None else "n/a",
+            help="Terminal PE Gordon Growth would justify if the projected 10y growth "
+            "persisted forever: PE = CC₁₀ × (1 + g₁₀) / (r − g₁₀).",
+        )
+    with check_cols[2]:
+        st.metric(
+            "Median PE (TTM)",
+            f"{data.median_pe:.1f}x",
+            help="The company's own historical median PE (TTM) as reference — it reflects "
+            "past growth, not perpetual growth.",
+        )
+    status_box = {"ok": st.success, "warn": st.warning, "error": st.error}[pe_check["status"]]
+    if implied_g is not None:
+        status_box(
+            f"Implied perpetual growth {implied_g:.2%} "
+            f"(ceiling {logic.G_IMPLIED_YELLOW_MAX:.1%}) — {pe_check['summary']}."
+        )
     else:
-        tv_color, badge_color, badge_label = Colors.green, "green", "Robust"
-    st.markdown(f":{badge_color}[**Terminal Value Share: {tv_share:.1%}** — {badge_label}]")
+        status_box(str(pe_check["summary"]))
+    with st.expander("Show details"):
+        st.markdown("\n\n".join(pe_check["messages"]))
 
-    fig = px.bar(
-        distribution,
-        x="label",
-        y="value_per_share",
-        color="is_terminal",
-        color_discrete_map={False: Colors.blue, True: tv_color},
-        category_orders={"label": distribution["label"].to_list()},
-        labels={
-            "label": "",
-            "value_per_share": f"Discounted Value per Share ({data.currency})",
-            "is_terminal": "",
-        },
+
+GRANULARITY_OPTIONS = ["per_year", "buckets", "per_year_no_tv"]
+
+
+def display_value_distribution(data: CurrentStockData, inputs: DCFInputs) -> None:
+    """Value distribution chart: discounted FCF per share + discounted terminal value.
+
+    The terminal bar usually dwarfs the 10 yearly bars, so the granularity selector
+    offers stacked 5-year buckets (per-year segments stay visible) or a terminal-free
+    per-year view where the yearly nuances get the full y-axis.
+    """
+    distribution = logic.compute_value_distribution(data, inputs)
+    tv_share = distribution.item(0, "tv_share")
+    badge_color, _ = tv_share_status(tv_share)
+    tv_color = {"red": Colors.red, "orange": Colors.yellow, "green": Colors.green}[badge_color]
+
+    st.subheader("Annual Value Distribution")
+    granularity = st.segmented_control(
+        "Granularity",
+        options=GRANULARITY_OPTIONS,
+        default="per_year",
+        format_func=lambda g: {
+            "per_year": "Per year (11 bars)",
+            "buckets": "5-year buckets (stacked years, 3 bars)",
+            "per_year_no_tv": "Per year, excl. terminal (10 bars)",
+        }[g],
     )
-    fig.update_layout(showlegend=False)
-    st.plotly_chart(fig)
+
+    caption = (
+        "Discounted free cash flow per share vs. the discounted terminal value. "
+        f":{badge_color}[**{tv_share:.1%}** of the total value comes from the terminal value.]"
+    )
+    if granularity == "per_year_no_tv":
+        caption += " (terminal bar hidden)"
+    st.caption(caption)
+
+    value_label = f"Discounted value per share ({data.currency})"
+    if granularity == "buckets":
+        chart_df = logic.stack_value_distribution(distribution)
+        year_colors = px.colors.sample_colorscale(
+            px.colors.sequential.Blues, [i / 9 for i in range(10)]
+        )
+        color_map = {f"Year {y}": year_colors[y - 1] for y in range(1, 11)}
+        color_map["Terminal Value"] = tv_color
+        fig = px.bar(
+            chart_df,
+            x="bucket",
+            y="value_per_share",
+            color="segment",
+            barmode="stack",
+            color_discrete_map=color_map,
+            category_orders={
+                "bucket": ["Years 1-5", "Years 6-10", "Terminal Value"],
+                "segment": [f"Year {y}" for y in range(1, 11)] + ["Terminal Value"],
+            },
+            labels={"bucket": "", "segment": "", "value_per_share": value_label},
+        )
+        # %{data.name} = the year segment (trace name) inside each stacked bucket
+        hovertemplate = (
+            f"%{{x}} — %{{data.name}}<br>Discounted value: %{{y:.2f}} {data.currency}"
+            "<extra></extra>"
+        )
+    else:
+        chart_df = distribution
+        if granularity == "per_year_no_tv":
+            chart_df = chart_df.filter(~pl.col("is_terminal"))
+        fig = px.bar(
+            chart_df,
+            x="label",
+            y="value_per_share",
+            color="is_terminal",
+            color_discrete_map={False: Colors.light_blue, True: tv_color},
+            category_orders={"label": chart_df["label"].to_list()},
+            labels={"label": "", "value_per_share": value_label, "is_terminal": ""},
+        )
+        hovertemplate = f"%{{x}}<br>Discounted value: %{{y:.2f}} {data.currency}<extra></extra>"
+    fig.update_traces(hovertemplate=hovertemplate)
+    fig.update_layout(
+        showlegend=False,
+        height=400,
+        margin={"t": 20, "b": 20, "l": 40, "r": 20},
+        bargap=0.25,
+    )
+    st.plotly_chart(fig, use_container_width=True)
 
 
 input_prettify_mapping = {
@@ -190,38 +319,74 @@ def display_input_form(data: CurrentStockData) -> DCFInputs:
 
     growth_step = 0.5
 
-    projected_margin_5y = st.slider(
-        "Projected Profit Margin in 5 Years",
-        format="%.1f%%",
-        min_value=0.0,
-        max_value=margin_max,
-        value=float(round(data.profit_margin * 100 + 5)),
-        step=margin_step,
+    # Flat default: the margin starts at the current level (no assumed expansion)
+    default_margin_pct = float(round(data.profit_margin * 100))
+    # Margin mode mirrors the cash conversion mode below: one slider (constant)
+    # vs. two sliders (5y & 10y) shown side by side.
+    margin_mode = cast(
+        Literal["constant", "linear"],
+        st.segmented_control(
+            "Profit Margin Mode",
+            options=["constant", "linear"],
+            default="constant",
+            format_func=lambda mode: (
+                "Constant margin (one slider)"
+                if mode == "constant"
+                else "5y & 10y margin (two sliders)"
+            ),
+        ),
     )
-    projected_margin_10y = st.slider(
-        "Projected Profit Margin in 10 Years",
-        format="%.1f%%",
-        min_value=0.0,
-        max_value=margin_max,
-        value=float(round(data.profit_margin * 100)),
-        step=margin_step,
-    )
-    projected_growth_5y = st.slider(
-        "Projected Revenue Growth Rate in 5 Years",
-        format="%.1f%%",
-        min_value=-10.0,
-        max_value=30.0,
-        value=float(max(round(data.mean_revenue_growth * 100), 0)),
-        step=growth_step,
-    )
-    projected_growth_10y = st.slider(
-        "Projected Revenue Growth Rate in 10 Years",
-        format="%.1f%%",
-        min_value=-10.0,
-        max_value=30.0,
-        value=float(max(round(data.mean_revenue_growth * 100), 0)),
-        step=growth_step,
-    )
+    if margin_mode == "constant":
+        # One slider: margin reached by Year 5, then constant through Year 10
+        margin_constant = st.slider(
+            "Profit Margin (constant from Year 5)",
+            format="%.1f%%",
+            min_value=0.0,
+            max_value=margin_max,
+            value=default_margin_pct,
+            step=margin_step,
+        )
+        projected_margin_5y = margin_constant
+        projected_margin_10y = margin_constant
+    else:
+        margin_col1, margin_col2 = st.columns(2)
+        with margin_col1:
+            projected_margin_5y = st.slider(
+                "Projected Profit Margin in 5 Years",
+                format="%.1f%%",
+                min_value=0.0,
+                max_value=margin_max,
+                value=default_margin_pct,
+                step=margin_step,
+            )
+        with margin_col2:
+            projected_margin_10y = st.slider(
+                "Projected Profit Margin in 10 Years",
+                format="%.1f%%",
+                min_value=0.0,
+                max_value=margin_max,
+                value=default_margin_pct,
+                step=margin_step,
+            )
+    growth_col1, growth_col2 = st.columns(2)
+    with growth_col1:
+        projected_growth_5y = st.slider(
+            "Projected Revenue Growth Rate in 5 Years",
+            format="%.1f%%",
+            min_value=-10.0,
+            max_value=30.0,
+            value=float(max(round(data.mean_revenue_growth * 100), 0)),
+            step=growth_step,
+        )
+    with growth_col2:
+        projected_growth_10y = st.slider(
+            "Projected Revenue Growth Rate in 10 Years",
+            format="%.1f%%",
+            min_value=-10.0,
+            max_value=30.0,
+            value=float(max(round(data.mean_revenue_growth * 100), 0)),
+            step=growth_step,
+        )
     discount_rate = st.slider(
         "Discount Rate",
         format="%.1f%%",
@@ -266,65 +431,44 @@ def display_input_form(data: CurrentStockData) -> DCFInputs:
             f"(mean: {data.mean_cash_conversion_ratio:.1%}) — "
             "Years 1–5 interpolate from the current CC"
         )
-        projected_cc_5y = (
-            st.slider(
-                "Projected Cash Conversion in 5 Years",
-                format="%.1f%%",
-                min_value=0.0,
-                max_value=120.0,
-                value=float(round(default_cc_pct)),
-                step=1.0,
+        cc_col1, cc_col2 = st.columns(2)
+        with cc_col1:
+            projected_cc_5y = (
+                st.slider(
+                    "Projected Cash Conversion in 5 Years",
+                    format="%.1f%%",
+                    min_value=0.0,
+                    max_value=120.0,
+                    value=float(round(default_cc_pct)),
+                    step=1.0,
+                )
+                / 100
             )
-            / 100
-        )
-        projected_cc_10y = (
-            st.slider(
-                "Projected Cash Conversion in 10 Years",
-                format="%.1f%%",
-                min_value=0.0,
-                max_value=120.0,
-                value=float(round(default_cc_pct)),
-                step=1.0,
+        with cc_col2:
+            projected_cc_10y = (
+                st.slider(
+                    "Projected Cash Conversion in 10 Years",
+                    format="%.1f%%",
+                    min_value=0.0,
+                    max_value=120.0,
+                    value=float(round(default_cc_pct)),
+                    step=1.0,
+                )
+                / 100
             )
-            / 100
-        )
         constant_cc = projected_cc_10y  # unused in linear mode
-    if max(constant_cc, projected_cc_5y, projected_cc_10y) > logic.CC_SOFT_CAP:
-        st.warning(
-            "Cash conversion above 105% implies FCF > Net Income — only plausible for "
-            "negative-working-capital business models. Please double-check."
-        )
 
-    # --- Terminal PE slider + Reverse Gordon Growth plausibility guardrail ---
-    pe_col, guard_col = st.columns([2, 1])
-    with pe_col:
-        terminal_pe = st.slider(
-            "Terminal PE Ratio",
-            min_value=5,
-            max_value=50,
-            value=data.sector_pe or data.median_pe or 15,
-            step=1,
-        )
-    cc_10 = constant_cc if cc_mode == "constant" else projected_cc_10y
-    pe_check = logic.check_terminal_pe(
-        terminal_pe=float(terminal_pe),
-        discount_rate=discount_rate / 100,
-        cc_10=cc_10,
-        growth_10y=projected_growth_10y / 100,
-        median_pe_ttm=data.median_pe,
+    # --- Terminal PE slider (plausibility check is rendered next to the results) ---
+    terminal_pe = st.slider(
+        "Terminal PE Ratio",
+        min_value=5,
+        max_value=50,
+        value=data.sector_pe or data.median_pe or 15,
+        step=1,
     )
-    with guard_col:
-        icons = {"ok": "🟢", "warn": "🟡", "error": "🔴"}
-        st.markdown(f"#### {icons[pe_check.status]} Terminal PE Check")
-        if pe_check.implied_g is not None:
-            st.caption(f"g_implied (perpetual growth): {pe_check.implied_g:.2%}")
-        if pe_check.implied_pe is not None:
-            st.caption(f"Implied terminal PE @ g₁₀: {pe_check.implied_pe:.1f}x")
-        st.caption(f"Historical median PE (TTM): {data.median_pe:.1f}x")
-        status_box = {"ok": st.success, "warn": st.warning, "error": st.error}[pe_check.status]
-        status_box("\n\n".join(m for m in pe_check.messages if not m.startswith("Reference:")))
+    st.caption("The terminal PE plausibility check (traffic light) is shown below the results →")
 
-    return DCFInputs(
+    inputs = DCFInputs(
         projected_margin_5y=projected_margin_5y / 100,
         projected_margin_10y=projected_margin_10y / 100,
         projected_growth_5y=projected_growth_5y / 100,
@@ -336,6 +480,10 @@ def display_input_form(data: CurrentStockData) -> DCFInputs:
         projected_cc_5y=projected_cc_5y,
         projected_cc_10y=projected_cc_10y,
     )
+    cc_warning = logic.cc_soft_cap_warning(inputs)
+    if cc_warning is not None:
+        st.warning(cc_warning)
+    return inputs
 
 
 def prettify_label(var_name: str) -> str:
@@ -485,12 +633,14 @@ if selected_tickers:
 
     tab1, tab2 = st.tabs(["Single Scenario", "Multiple Scenarios"])
     with tab1:
-        col1, col2 = st.columns([2, 1])
-        with col1:
+        input_col, result_col = st.columns([3, 2])
+        with input_col:
             inputs = display_input_form(data)
         result = logic.run_dcf_simulation(data, inputs)
-        with col2:
-            display_dcf_result(result, data, inputs)
+        with result_col:
+            display_dcf_result(result, data)
+            display_terminal_pe_check(result, data)
+        display_value_distribution(data, inputs)
         with st.expander("LLM ready data (for debugging and export)"):
             json_data_dict = dict(
                 current_stock_data=data.__dict__,
