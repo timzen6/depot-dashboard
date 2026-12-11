@@ -3,7 +3,6 @@
 Renders portfolio performance charts and position tables.
 """
 
-import io
 import json
 from typing import Any
 
@@ -178,55 +177,15 @@ def _json_rows(
     )
 
 
-def _json_buffer(payload: Any) -> io.StringIO:
-    """Serialize a payload (rows or dict of row-lists) into a JSON text buffer."""
-    return io.StringIO(json.dumps(payload, indent=2, default=str))
-
-
-def _render_json_buffer(label: str, buf: io.StringIO, file_name: str) -> None:
-    """Render a JSON buffer with the download button on top and a copyable code block."""
-    with st.expander(label):
-        buf.seek(0)
-        st.download_button(
-            label=f"⬇️ Download {file_name}",
-            data=buf,
-            file_name=file_name,
-            mime="application/json",
-        )
-        st.code(buf.getvalue(), language="json")
-
-
 def _render_json_export(
     df: pl.DataFrame,
     label: str,
     columns: list[str],
     round_columns: list[str],
 ) -> None:
-    """Render selected columns as JSON: buffer -> code block (copy) + download."""
-    buf = _json_buffer(_json_rows(df, columns, round_columns))
-    _render_json_buffer(label, buf, file_name=label.lower().replace(" ", "_") + ".json")
-
-
-def _render_combined_json_export(
-    df_display: pl.DataFrame,
-    gr_type: pl.DataFrame,
-    gr_group: pl.DataFrame,
-    depot_detail_columns: list[str],
-    round_columns: list[str],
-) -> None:
-    """Combined export: asset-type + custom-group JSON + detailed full depot."""
-    agg_columns = POSITIONS_TABLE_VALUE_COLUMNS
-    payload = {
-        "asset_type": _json_rows(gr_type, ["asset_type", *agg_columns], agg_columns),
-        "custom_group": _json_rows(gr_group, ["group", *agg_columns], agg_columns),
-        "full_depot_details": _json_rows(df_display, depot_detail_columns, round_columns),
-    }
-    buf = _json_buffer(payload)
-    _render_json_buffer(
-        "JSON Export Combined (Asset Type + Custom Group + Full Depot)",
-        buf,
-        file_name="portfolio_export_combined.json",
-    )
+    """Render selected columns as JSON inside a collapsed expander."""
+    with st.expander(label):
+        st.json(json.dumps(_json_rows(df, columns, round_columns), default=str))
 
 
 def render_positions_table(df_latest: pl.DataFrame, portfolio_name: str) -> None:
@@ -288,7 +247,6 @@ def render_positions_table(df_latest: pl.DataFrame, portfolio_name: str) -> None
             round_columns=POSITIONS_TABLE_VALUE_COLUMNS,
         )
 
-    st.divider()
     st.caption("Full Depot")
     col1, col2 = st.columns(2)
     basic_cols = [
@@ -328,14 +286,6 @@ def render_positions_table(df_latest: pl.DataFrame, portfolio_name: str) -> None
             round_columns=round_cols,
         )
 
-    _render_combined_json_export(
-        df_display,
-        gr_type,
-        gr_group,
-        depot_detail_columns=basic_cols + additional_cols,
-        round_columns=round_cols,
-    )
-
     df_display_stocks = df_display.filter(pl.col("asset_type") == AssetType.STOCK).with_columns(
         (pl.col("position_value_EUR") / pl.col("position_value_EUR").sum()).alias("weight_pct")
     )
@@ -358,6 +308,19 @@ def render_positions_table(df_latest: pl.DataFrame, portfolio_name: str) -> None
                 columns=basic_cols + additional_cols,
                 round_columns=round_cols,
             )
+
+    with st.expander("LLM ready data (for debugging and export)"):
+        st.json(
+            json.dumps(
+                {
+                    "positions": df_display.to_dicts(),
+                    "by_asset_type": gr_type.to_dicts(),
+                    "by_custom_group": gr_group.to_dicts(),
+                    "stock_positions": df_display_stocks.to_dicts(),
+                },
+                default=str,
+            )
+        )
 
 
 def render_stock_composition_chart(

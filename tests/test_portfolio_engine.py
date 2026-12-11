@@ -1,6 +1,6 @@
 """Tests for PortfolioEngine group resolution and the Transaction.group schema field.
 
-Covers the bug from docs/work/plans/group-fix.md (issue #86): custom groups were
+Covers the bug from issue #86: custom groups were
 lost for tickers that enter a transactional portfolio only via `transactions:`.
 """
 
