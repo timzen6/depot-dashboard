@@ -42,14 +42,14 @@ test *args:
 app:
     uv run streamlit run src/app/00_Startpage.py
 
-# Bundle project docs into a Markdown payload and copy to clipboard
+# Bundle project docs into a Markdown payload and copy to clipboard (global devkit CLI)
 get-context:
-    uv run qc dev context
+    devkit context
 
-# Export GitHub Project items to llm_inputs/project_items.json
+# Export GitHub Project items to llm_inputs/project_items.json (global devkit CLI)
 project-export:
-    uv run qc dev project-export
+    devkit project-export 1
 
-# Run pre-commit, then generate a PR diff report against the base branch
+# Run pre-commit, then generate a PR diff report against the base branch (global devkit CLI)
 pr-diff branch=base_branch: pc
-    uv run qc dev pr-diff --base {{branch}}
+    devkit pr-diff --base {{branch}}

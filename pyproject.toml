@@ -33,7 +33,6 @@ dev = [
     "types-PyYAML>=6.0.0",
     "types-python-dateutil>=2.9.0.20251115",
     "rust-just>=1.36.0",
-    "pyperclip>=1.8.2",
 ]
 
 [build-system]
@@ -69,7 +68,6 @@ module = [
     "pandas.*",
     "tqdm.*",
     "openbb.*",
-    "pyperclip.*",
 ]
 ignore_missing_imports = true
 
@@ -77,6 +75,12 @@ ignore_missing_imports = true
 testpaths = ["tests"]
 python_files = "test_*.py"
 python_functions = "test_*"
+
+[tool.devkit]
+context_docs = ["README.md", "docs/domain-model.md", "docs/structure.md", "docs/adr/decisions.md"]
+output_dir = "llm_inputs"
+pr_diff_excludes = ["uv.lock", "data/*", "llm_inputs/*"]
+base_branch = "origin/main"
 
 [project.scripts]
 qc = "src.main:main"

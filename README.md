@@ -119,9 +119,9 @@ just etl --full      # metadata + prices + fundamentals ETL
 just snapshot        # create compressed data snapshots
 just test            # run pytest
 just app             # launch the Streamlit dashboard
-just get-context     # bundle project docs into a Markdown payload (qc dev context)
-just project-export  # export GitHub Project items to llm_inputs/project_items.json
-just pr-diff         # pre-commit, then PR diff report against the base branch
+just get-context     # bundle project docs into a Markdown payload (devkit context)
+just project-export  # export GitHub Project items to llm_inputs/project_items.json (devkit project-export)
+just pr-diff         # pre-commit, then PR diff report against the base branch (devkit pr-diff)
 ```
 
 ## 🛠 Quality Assurance
