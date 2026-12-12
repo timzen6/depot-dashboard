@@ -1,8 +1,9 @@
 {
   "$schema": "https://opencode.ai/config.json",
+  "model": "mistral/mistral-large-4",
+  "small_model": "mistral/mistral-small-2603",
   "instructions": [
-    ".github/copilot-instructions.general.md",
-    ".github/copilot-instructions.md"
+    "AGENTS.md"
   ],
   "permission": {
     "read": {
@@ -46,7 +47,14 @@
       "gh pr status*": "allow",
       "gh pr list*": "allow",
       "gh pr view *": "allow",
-      "gh pr diff *": "allow"
+      "gh pr diff *": "allow",
+      "gh api repos/timzen6/py-project-template/*": "allow",
+      "uv run just check": "allow",
+      "uv run just test*": "allow",
+      "uv run pytest*": "allow",
+      "uv run ruff check*": "allow",
+      "uv run ruff format --check*": "allow",
+      "uv run mypy*": "allow"
     }
   }
 }
