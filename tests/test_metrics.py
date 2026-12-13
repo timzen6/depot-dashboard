@@ -18,34 +18,6 @@ from src.analysis.ttm import TTMEngine
 # Synthetic DataFrame builders
 # ---------------------------------------------------------------------------
 
-FUNDAMENTAL_FLOAT_COLS = [
-    "total_assets",
-    "total_current_liabilities",
-    "total_equity",
-    "total_debt",
-    "long_term_debt",
-    "short_term_debt",
-    "cash_and_equivalents",
-    "goodwill",
-    "intangible_assets",
-    "goodwill_and_intangible_assets",
-    "operating_cash_flow",
-    "capital_expenditure",
-    "free_cash_flow",
-    "cash_dividends_paid",
-    "repurchase_of_capital_stock",
-    "net_common_stock_issuance",
-    "revenue",
-    "gross_profit",
-    "ebit",
-    "net_income",
-    "interest_expense",
-    "basic_eps",
-    "diluted_eps",
-    "basic_average_shares",
-    "diluted_average_shares",
-]
-
 
 def make_fundamentals_df(**overrides: Any) -> pl.DataFrame:
     """One annual report with known values: EBIT=20, capital employed=100."""
@@ -79,7 +51,8 @@ def make_fundamentals_df(**overrides: Any) -> pl.DataFrame:
         "diluted_average_shares": 11.0,
     }
     row.update(overrides)
-    return pl.DataFrame([row], schema_overrides={c: pl.Float64 for c in FUNDAMENTAL_FLOAT_COLS})
+    # ebit override may be None (missing-value test) -> keep Float64, not Null
+    return pl.DataFrame([row], schema_overrides={"ebit": pl.Float64})
 
 
 def make_prices_df(**overrides: Any) -> pl.DataFrame:
@@ -97,13 +70,7 @@ def make_prices_df(**overrides: Any) -> pl.DataFrame:
         "stock_splits": 0.0,
     }
     row.update(overrides)
-    return pl.DataFrame(
-        [row],
-        schema_overrides={
-            c: pl.Float64
-            for c in ["open", "high", "low", "close", "adj_close", "dividend", "stock_splits"]
-        },
-    )
+    return pl.DataFrame([row])
 
 
 def make_metadata_df() -> pl.DataFrame:
@@ -132,20 +99,8 @@ def make_annual_df(**overrides: Any) -> pl.DataFrame:
         "cash_dividends_paid": -10.0,
     }
     row.update(overrides)
-    return pl.DataFrame(
-        [row],
-        schema_overrides={
-            c: pl.Float64
-            for c in [
-                "diluted_eps",
-                "diluted_average_shares",
-                "revenue",
-                "free_cash_flow",
-                "basic_average_shares",
-                "cash_dividends_paid",
-            ]
-        },
-    )
+    # free_cash_flow override may be None (missing-value test) -> keep Float64, not Null
+    return pl.DataFrame([row], schema_overrides={"free_cash_flow": pl.Float64})
 
 
 def make_quarterly_df(

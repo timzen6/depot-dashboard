@@ -5,8 +5,10 @@ anti-corruption layer of the ETL process, and that the final Parquet schema
 is validated against the expected types before saving.
 """
 
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import polars as pl
@@ -27,20 +29,22 @@ from src.core.mapper import map_fundamentals_to_domain, map_prices_to_df
 # ---------------------------------------------------------------------------
 
 
-def test_financial_report_rejects_invalid_types() -> None:
+@pytest.mark.parametrize(
+    "invalid_field",
+    [
+        {"period_type": "monthly"},  # not a valid ReportType
+        {"revenue": "not-a-number"},
+    ],
+)
+def test_financial_report_rejects_invalid_types(invalid_field: dict[str, Any]) -> None:
+    kwargs: dict[str, Any] = {
+        "ticker": "TEST",
+        "report_date": date(2025, 12, 31),
+        "period_type": ReportType.ANNUAL,
+    }
+    kwargs.update(invalid_field)
     with pytest.raises(ValidationError):
-        FinancialReport(
-            ticker="TEST",
-            report_date=date(2025, 12, 31),
-            period_type="monthly",  # type: ignore[arg-type]  # not a valid ReportType
-        )
-    with pytest.raises(ValidationError):
-        FinancialReport(
-            ticker="TEST",
-            report_date=date(2025, 12, 31),
-            period_type=ReportType.ANNUAL,
-            revenue="not-a-number",  # type: ignore[arg-type]
-        )
+        FinancialReport(**kwargs)
 
 
 def test_map_fundamentals_to_domain_returns_domain_models() -> None:
@@ -113,19 +117,21 @@ def test_map_prices_to_df_matches_price_schema() -> None:
 
 def make_price_df() -> pl.DataFrame:
     return pl.DataFrame(
-        {
-            "ticker": ["TEST"],
-            "date": [date(2026, 1, 2)],
-            "currency": ["USD"],
-            "open": [25.0],
-            "high": [26.0],
-            "low": [24.0],
-            "close": [25.0],
-            "adj_close": [25.0],
-            "volume": [1000],
-            "dividend": [0.0],
-            "stock_splits": [0.0],
-        }
+        [
+            {
+                "ticker": "TEST",
+                "date": date(2026, 1, 2),
+                "currency": "USD",
+                "open": 25.0,
+                "high": 26.0,
+                "low": 24.0,
+                "close": 25.0,
+                "adj_close": 25.0,
+                "volume": 1000,
+                "dividend": 0.0,
+                "stock_splits": 0.0,
+            }
+        ]
     )
 
 
@@ -136,22 +142,24 @@ def test_atomic_write_with_valid_schema_succeeds(tmp_path: Path) -> None:
     assert dict(df.schema) == dict(STOCK_PRICE_SCHEMA)
 
 
-def test_atomic_write_rejects_wrong_dtype(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "mutate, match",
+    [
+        (lambda df: df.with_columns(pl.col("volume").cast(pl.Float64)), "volume"),
+        (lambda df: df.drop("adj_close"), "adj_close"),
+    ],
+)
+def test_atomic_write_rejects_invalid_schema(
+    tmp_path: Path, mutate: Callable[[pl.DataFrame], pl.DataFrame], match: str
+) -> None:
     storage = ParquetStorage(tmp_path)
-    df = make_price_df().with_columns(pl.col("volume").cast(pl.Float64))
-    with pytest.raises(ValueError, match="volume"):
-        storage.atomic_write(df, "prices_TEST", expected_schema=STOCK_PRICE_SCHEMA)
+    with pytest.raises(ValueError, match=match):
+        storage.atomic_write(
+            mutate(make_price_df()), "prices_TEST", expected_schema=STOCK_PRICE_SCHEMA
+        )
     # Nothing must be written on validation failure
     assert not (tmp_path / "prices_TEST.parquet").exists()
     assert not (tmp_path / "prices_TEST.parquet.tmp").exists()
-
-
-def test_atomic_write_rejects_missing_column(tmp_path: Path) -> None:
-    storage = ParquetStorage(tmp_path)
-    df = make_price_df().drop("adj_close")
-    with pytest.raises(ValueError, match="adj_close"):
-        storage.atomic_write(df, "prices_TEST", expected_schema=STOCK_PRICE_SCHEMA)
-    assert not (tmp_path / "prices_TEST.parquet").exists()
 
 
 def test_atomic_write_allows_extra_columns(tmp_path: Path) -> None:

@@ -214,15 +214,10 @@ class ETLPipeline:
                         logger.warning(f"[{ticker}] Mapping produced no reports")
                         continue
 
-                    # Convert to Polars DataFrame for storage, cast to the schema
-                    # derived from the FinancialReport domain model
+                    # Convert to Polars DataFrame for storage, constructed directly
+                    # with the schema derived from the FinancialReport domain model
                     records = [report.model_dump() for report in reports]
-                    fundamentals_df = pl.DataFrame(records).select(
-                        [
-                            pl.col(name).cast(dtype)
-                            for name, dtype in FINANCIAL_REPORT_SCHEMA.items()
-                        ]
-                    )
+                    fundamentals_df = pl.DataFrame(records, schema=FINANCIAL_REPORT_SCHEMA)
 
                     # Atomic overwrite of existing data (validated against the schema)
                     filename = f"{report_type.value.lower()}/fundamentals_{ticker}"
