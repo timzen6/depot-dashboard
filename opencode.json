@@ -58,7 +58,7 @@
       "gh pr view *": "allow",
       "gh pr diff *": "allow",
       "gh api repos/timzen6/py-project-template/*": "allow",
-      "uv run just check": "allow",
+      "uv run just check*": "allow",
       "uv run just test*": "allow",
       "uv run pytest*": "allow",
       "uv run ruff check*": "allow",

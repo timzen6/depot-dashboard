@@ -22,6 +22,6 @@
 - **Default LLM Context:** `README.md`, `domain-model.md`, `structure.md`, and `adr/decisions.md` are loaded by `devkit context` (configured via `context_docs` under `[tool.devkit]` in `pyproject.toml`).
 - **Naming:** All Markdown files use `kebab-case` (e.g., `my-feature-plan.md`).
 - **Plan lifecycle:** Feature plans in `work/plans/` are created via `/plan-feature` and executed via `/implement-plan`, which runs straight through to the PR. Plans are temporary: `/implement-plan` deletes the plan file before opening the PR (embedding the full plan in the PR body), so an approved PR can be squash-merged immediately. Promote lasting architectural decisions to `adr/decisions.md`.
-- **Template drift reports:** `/sync-template` writes its Step 1 scan report to `work/reviews/template-drift-<YYYY-MM-DD>.md`; it is committed on the `chore/sync-template` branch together with the applied updates.
+- **Template drift reports:** `/sync-template` presents the Step 1 scan report in the conversation, not as a committed file. Before opening the sync PR, it deletes any existing `work/reviews/template-drift-*.md` file and embeds the full report in the PR body inside a collapsible section.
 - **Ideas:** `work/ideas/` is a manual-only scratchpad — AI agents never stage or modify files there unless explicitly asked.
 - **Single doc source:** Setup, stack, and layout are documented once in the root `README.md`; reference it instead of duplicating content here.
