@@ -4,10 +4,31 @@ Handles all file I/O operations using Polars DataFrames.
 Atomic writes prevent data corruption by writing to temporary files first.
 """
 
+from collections.abc import Mapping
 from pathlib import Path
 
 import polars as pl
 from loguru import logger
+from polars.datatypes import DataTypeClass
+
+
+def validate_schema(df: pl.DataFrame, expected_schema: Mapping[str, DataTypeClass]) -> None:
+    """Validate that a DataFrame matches an expected schema before saving.
+
+    All expected columns must be present with exactly the expected dtype.
+    Additional columns are allowed (e.g. the ``is_outdated`` flag on merged prices).
+
+    Raises:
+        ValueError: If columns are missing or dtypes mismatch.
+    """
+    errors = []
+    for col, dtype in expected_schema.items():
+        if col not in df.columns:
+            errors.append(f"missing column '{col}'")
+        elif df.schema[col] != dtype:
+            errors.append(f"column '{col}' has dtype {df.schema[col]}, expected {dtype}")
+    if errors:
+        raise ValueError(f"Schema validation failed: {'; '.join(errors)}")
 
 
 class ParquetStorage:
@@ -33,6 +54,7 @@ class ParquetStorage:
         df: pl.DataFrame,
         filename: str,
         unique_keys: list[str] | None = None,
+        expected_schema: Mapping[str, DataTypeClass] | None = None,
     ) -> None:
         """Update existing parquet file atomically.
 
@@ -42,6 +64,9 @@ class ParquetStorage:
         Args:
             df: New data to merge
             filename: Target parquet filename
+            unique_keys: Columns to deduplicate on
+            expected_schema: If given, validate the merged DataFrame against this
+                schema before writing (see `validate_schema`)
         """
         if not filename.endswith(".parquet"):
             filename += ".parquet"
@@ -63,14 +88,28 @@ class ParquetStorage:
             combined_df = df.sort(unique_keys)
 
         # Write combined data atomically
-        self.atomic_write(combined_df, filename)
+        self.atomic_write(combined_df, filename, expected_schema=expected_schema)
 
-    def atomic_write(self, df: pl.DataFrame, filename: str) -> None:
+    def atomic_write(
+        self,
+        df: pl.DataFrame,
+        filename: str,
+        expected_schema: Mapping[str, DataTypeClass] | None = None,
+    ) -> None:
         """Write DataFrame to parquet with atomic guarantees.
 
         Writes to a temporary file first, then renames to the target filename.
         This ensures the target file is never left in a partially written state.
+
+        Args:
+            df: DataFrame to write
+            filename: Target parquet filename
+            expected_schema: If given, validate the DataFrame against this schema
+                before writing and raise ValueError on mismatch
         """
+        if expected_schema is not None:
+            validate_schema(df, expected_schema)
+
         if not filename.endswith(".parquet"):
             filename += ".parquet"
 

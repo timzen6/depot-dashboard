@@ -10,7 +10,11 @@ import polars as pl
 from loguru import logger
 from tqdm import tqdm
 
-from src.core.domain_models import ReportType
+from src.core.domain_models import (
+    FINANCIAL_REPORT_SCHEMA,
+    STOCK_PRICE_SCHEMA,
+    ReportType,
+)
 from src.core.file_manager import ParquetStorage
 from src.core.mapper import (
     map_fundamentals_to_domain,
@@ -166,8 +170,8 @@ class ETLPipeline:
                     has_stock_splits,
                 )
 
-                # Atomic write back to storage
-                self.storage.atomic_write(merged_df, filename)
+                # Atomic write back to storage (validated against the price schema)
+                self.storage.atomic_write(merged_df, filename, expected_schema=STOCK_PRICE_SCHEMA)
 
                 logger.success(f"[{ticker}] Price update complete ({len(merged_df)} total rows)")
 
@@ -210,16 +214,18 @@ class ETLPipeline:
                         logger.warning(f"[{ticker}] Mapping produced no reports")
                         continue
 
-                    # Convert to Polars DataFrame for storage
+                    # Convert to Polars DataFrame for storage, constructed directly
+                    # with the schema derived from the FinancialReport domain model
                     records = [report.model_dump() for report in reports]
-                    fundamentals_df = pl.DataFrame(records)
+                    fundamentals_df = pl.DataFrame(records, schema=FINANCIAL_REPORT_SCHEMA)
 
-                    # Atomic overwrite of existing data
+                    # Atomic overwrite of existing data (validated against the schema)
                     filename = f"{report_type.value.lower()}/fundamentals_{ticker}"
                     self.storage.atomic_update(
                         fundamentals_df,
                         filename,
                         unique_keys=["ticker", "report_date", "period_type"],
+                        expected_schema=FINANCIAL_REPORT_SCHEMA,
                     )
 
                     logger.success(
