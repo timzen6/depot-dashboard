@@ -1,9 +1,10 @@
 from datetime import date
 from enum import StrEnum
-from typing import Any
+from typing import Any, get_args
 
 import polars as pl
 from loguru import logger
+from polars.datatypes import DataTypeClass
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 # --- Constants & Schemas ---
@@ -193,6 +194,38 @@ class FinancialReport(BaseModel):
             intangible_assets = self.intangible_assets or 0.0
             intangibles = goodwill + intangible_assets
         return self.total_equity - intangibles
+
+
+_PYDANTIC_TO_POLARS: dict[type, DataTypeClass] = {
+    str: pl.Utf8,
+    bool: pl.Boolean,
+    int: pl.Int64,
+    float: pl.Float64,
+    date: pl.Date,
+}
+
+
+def _annotation_to_polars(annotation: Any) -> DataTypeClass:
+    """Map a Pydantic field annotation to its Polars dtype (unwrapping Optional)."""
+    args = get_args(annotation)
+    if args:  # Union / Optional[X]
+        non_none = [arg for arg in args if arg is not type(None)]
+        if len(non_none) == 1:
+            annotation = non_none[0]
+    if isinstance(annotation, type):
+        if issubclass(annotation, str):  # plain str and StrEnum members
+            return pl.Utf8
+        if annotation in _PYDANTIC_TO_POLARS:
+            return _PYDANTIC_TO_POLARS[annotation]
+    raise TypeError(f"Cannot map annotation {annotation!r} to a Polars dtype")
+
+
+# Polars schema for fundamentals parquet files, derived from the Pydantic domain
+# model so the two can never drift apart. Used to validate data before saving.
+FINANCIAL_REPORT_SCHEMA: dict[str, DataTypeClass] = {
+    name: _annotation_to_polars(field.annotation)
+    for name, field in FinancialReport.model_fields.items()
+}
 
 
 class AssetMetadata(BaseModel):
