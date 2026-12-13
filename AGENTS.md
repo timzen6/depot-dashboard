@@ -17,6 +17,8 @@ duplicate that content here.
 - **Git hygiene:**
   - Always use **Conventional Commits** (`feat:`, `fix:`, `chore:`, `docs:`, `refactor:`, `test:`).
   - **Never commit directly to `main`.** All work happens on a feature branch (`feat/<issue>-<slug>`, `fix/<issue>-<slug>`, `chore/<slug>`) and lands via a Pull Request — this includes plan files in `docs/work/plans/`; there is no exception for committing plans to `main`.
+  - **Always branch from fresh `origin/main`:** run `git fetch origin main`, then create branches via `git checkout -b <type>/<nr>-<slug> origin/main` — never from a stale local `main` or another feature branch.
+  - **Stay on the existing branch for follow-ups:** PR review feedback and follow-up fixes for an open PR/issue go on the existing feature branch and are pushed there — never open a second branch for them.
   - Never run blind `git add .` or `git add -A`. Stage modified files explicitly (`git add <file>`).
   - **Never stage or modify** files inside `docs/work/ideas/` unless the user explicitly asks you to.
 - **Verify before finishing:** Always run `uv run just check && uv run just test` after code changes and fix any failures before handing over or opening a PR.
