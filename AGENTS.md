@@ -14,6 +14,7 @@ duplicate that content here.
 - **Directness:** Skip pleasantries and apologies. Jump straight into the solution. Do not explain basic Python concepts.
 - **Read-first strategy:** Gather full context using read-only tools (`read`, `glob`, `grep`, `ls`, `cat`, `git status/diff/log`) before proposing or executing any file edits or write commands. Exhaust read-only investigation before asking for write permissions.
 - **Fail-fast on tools & auth:** If an external CLI, login, or platform command (e.g., `gh`, git remote, cloud auth) fails or hangs, retry at most **once**. If it still fails, stop immediately and ask the user for help instead of looping.
+- **Clean bash commands:** The bash tool already runs in the repository root — never prepend `cd <path> &&` to commands. Run allowlisted commands directly (e.g. `uv run just check`, `uv run just test`) without chaining (`&&`, `;`) or piping through `tail`/`head`.
 - **Git hygiene:**
   - Always use **Conventional Commits** (`feat:`, `fix:`, `chore:`, `docs:`, `refactor:`, `test:`).
   - **Never commit directly to `main`.** All work happens on a feature branch (`feat/<issue>-<slug>`, `fix/<issue>-<slug>`, `chore/<slug>`) and lands via a Pull Request — this includes plan files in `docs/work/plans/`; there is no exception for committing plans to `main`.
