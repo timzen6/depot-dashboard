@@ -1,11 +1,14 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "model": "mistral/mistral-large-4",
-  "small_model": "mistral/mistral-small-2603",
+  // Default model for the build agent; small_model handles lightweight tasks (titles, summaries)
+  "model": "mistral/mistral-5-flash",
+  "small_model": "mistral/mistral-5-nano",
+  // Always-on instruction files — repo invariants live here (AGENTS.md), not in skills
   "instructions": [
     "AGENTS.md"
   ],
   "agent": {
+    // Default build agent may edit/write without asking; the plan agent stays read-only
     "build": {
       "permission": {
         "edit": "allow",
@@ -16,16 +19,20 @@
   "permission": {
     "read": {
       "*": "allow",
+      // Never auto-read secrets
       "*.env": "ask",
       "*.env.*": "ask",
       "*.env.example": "allow"
     },
     "glob": "allow",
     "grep": "allow",
+    // File edits outside the build agent require approval
     "edit": "ask",
     "list": "allow",
     "bash": {
+      // Default: ask. Only the allowlisted read-only / verification commands below run freely
       "*": "ask",
+      // Read-only file inspection
       "ls": "allow",
       "ls *": "allow",
       "find *": "allow",
@@ -38,6 +45,7 @@
       "echo *": "allow",
       "pwd": "allow",
       "which *": "allow",
+      // Read-only git inspection
       "git status": "allow",
       "git status *": "allow",
       "git diff": "allow",
@@ -51,13 +59,17 @@
       "git branch -r*": "allow",
       "git remote -v": "allow",
       "git fetch origin main": "allow",
+      // Read-only gh commands (issues, PRs, CI runs — /fix-ci uses gh run*)
       "gh issue list*": "allow",
       "gh issue view *": "allow",
       "gh pr status*": "allow",
       "gh pr list*": "allow",
       "gh pr view *": "allow",
       "gh pr diff *": "allow",
+      "gh run list*": "allow",
+      "gh run view*": "allow",
       "gh api repos/timzen6/py-project-template/*": "allow",
+      // Local verification commands
       "uv run just check*": "allow",
       "uv run just test*": "allow",
       "uv run pytest*": "allow",

@@ -8,7 +8,7 @@
 | `adr/decisions.md` | Architecture Decision Records (single file) | ✅ Yes |
 | `knowledge/` | Learnings & technical deep dives | ✅ Yes |
 | `work/plans/` | Active & backlog feature plans / WI specs | ✅ Yes (deleted before the implementing PR is opened) |
-| `work/reviews/` | Temporary branch review notes | ✅ Yes |
+| `work/reviews/` | Temporary branch review notes; template sync reports are PR-only | ⚠️ Manual only |
 | `work/ideas/` | Raw ideas & scratchpad | ⚠️ Manual only (never auto-staged) |
 | `assets/` | Screenshots referenced by root `README.md` | ✅ Yes |
 
