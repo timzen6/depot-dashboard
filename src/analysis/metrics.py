@@ -8,6 +8,7 @@ from typing import Any
 import polars as pl
 from loguru import logger
 
+from src.analysis.split_normalization import normalize_fundamentals_for_splits
 from src.analysis.ttm import TTMEngine
 
 
@@ -345,6 +346,8 @@ class MetricsEngine:
                     # fmt: on
                 ],
             )
+            # Align EPS/share counts with the split-adjusted close (raw data stays untouched)
+            df_annual = normalize_fundamentals_for_splits(df_annual, df_prices, metadata)
             q_annual = df_annual.select(
                 [
                     pl.col("ticker"),
@@ -378,6 +381,8 @@ class MetricsEngine:
                     # fmt: on
                 ],
             )
+            # Must run per quarter, before TTM sums EPS across a split boundary
+            df_quarterly = normalize_fundamentals_for_splits(df_quarterly, df_prices, metadata)
             ttm_tmp = self.ttm_engine.calculate_ttm_history(df_quarterly)
             q_ttm = (
                 ttm_tmp.select(
@@ -464,6 +469,7 @@ class MetricsEngine:
                 # --- Valuation Ratios ---
                 (pl.col("close") / eps_expr).alias("pe_ratio"),
                 (pl.col("close") / rps_expr).alias("ps_ratio"),
+                (pl.col("close") * shares_expr).alias("market_cap"),
                 (fcfps_expr / pl.col("close")).alias("fcf_yield"),
                 # Dividend Yield (Using Annual Dividend for safety)
                 (pl.col("dividend_annual") / shares_expr / pl.col("close")).alias("div_yield_calc"),
@@ -524,8 +530,8 @@ class MetricsEngine:
             )
             .rename({"revenue_growth": "revenue_growth_meta"})
             .with_columns(
-                # trailing eps
-                pl.coalesce("trailing_eps", eps_expr).alias("trailing_eps"),
+                # trailing eps: the split-normalized calculation wins over the yfinance value
+                pl.coalesce(eps_expr, pl.col("trailing_eps")).alias("trailing_eps"),
             )
             .with_columns(
                 # implied growth

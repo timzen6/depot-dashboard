@@ -163,6 +163,7 @@ def map_ticker_info_to_asset_metadata(
         trailing_pe=_get_float(info, ["trailingPE"]),
         trailing_eps=_get_float(info, ["trailingEps"]),
         trailing_peg_ratio=_get_float(info, ["trailingPegRatio"]),
+        shares_outstanding=_get_float(info, ["sharesOutstanding"]),
         earnings_growth=_get_float(info, ["earningsGrowth"]),
         revenue_growth=_get_float(info, ["revenueGrowth"]),
         ebitda_margin=_get_float(info, ["ebitdaMargins"]),
@@ -219,11 +220,12 @@ def map_prices_to_df(pdf: pd.DataFrame, ticker: str, currency: str) -> pl.DataFr
     if "date" not in prices.columns and "index" in prices.columns:
         prices = prices.rename({"index": "date"})
 
-    # Handle adj_close column name variation
+    # With auto_adjust=False, `close` stays split-only (valuation) and `adj close`
+    # (split + dividend) becomes adj_close (performance); they must remain distinct.
     if "adj close" in prices.columns and "adj_close" not in prices.columns:
         prices = prices.rename({"adj close": "adj_close"})
     if "adj_close" not in prices.columns:
-        # If adj_close is missing, close is already adjusted itself hence copy close to adj_close
+        # Fallback for sources without a separate adjusted series (e.g. FX, crypto)
         prices = prices.with_columns(pl.col("close").alias("adj_close"))
 
     # Select required columns and cast to STOCK_PRICE_SCHEMA

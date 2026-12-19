@@ -75,7 +75,8 @@ class DataExtractor:
         """
         Fetch historical price data for a ticker starting from a specific date.
 
-        Uses yfinance.download with auto_adjust=True to handle splits/dividends.
+        Uses auto_adjust=False so `Close` is split-adjusted only (valuation basis) and
+        `Adj Close` is split+dividend adjusted (total-return basis).
         Retries up to 3 times with exponential backoff for network stability.
 
         Args:
@@ -96,7 +97,7 @@ class DataExtractor:
                 ticker,
                 start=start_date,
                 progress=False,
-                auto_adjust=True,
+                auto_adjust=False,
                 actions=True,
             )
 
