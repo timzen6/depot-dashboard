@@ -149,8 +149,13 @@ class ETLPipeline:
 
                 # Splits restate OHLC and dividends restate adj_close of all earlier rows.
                 # A fresh ticker already fetched the full history, so no second reload.
-                has_stock_splits = (raw_pdf["Stock Splits"] != 0).to_numpy().any()
-                has_dividends = (raw_pdf["Dividends"] > 0).to_numpy().any()
+                # Non-equity tickers (FX, indices, crypto) may omit the action columns
+                has_stock_splits = "Stock Splits" in raw_pdf.columns and bool(
+                    (raw_pdf["Stock Splits"] != 0).to_numpy().any()
+                )
+                has_dividends = "Dividends" in raw_pdf.columns and bool(
+                    (raw_pdf["Dividends"] > 0).to_numpy().any()
+                )
                 needs_full_reload = bool(
                     (has_stock_splits or has_dividends) and start_date > self.INITIAL_START_DATE
                 )

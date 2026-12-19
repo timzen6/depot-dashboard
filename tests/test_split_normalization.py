@@ -425,3 +425,159 @@ def test_full_reload_triggers_on_dividend_or_split(
     incremental = make_raw_prices(dividend=dividend, split=split, day="2026-01-05")
     extractor = run_incremental_update(tmp_path, incremental)
     assert (ETLPipeline.INITIAL_START_DATE in extractor.calls) is expect_reload
+
+
+def test_multi_split_cumulative_factors_air_liquide_pattern() -> None:
+    """Two consecutive 1.1 splits: rows are adjusted by 1.21, 1.1 and 1.0 respectively."""
+    split_1, split_2 = date(2024, 6, 3), date(2025, 6, 2)
+    pre = [date(2023, 6, 30), date(2023, 9, 30), date(2023, 12, 31), date(2024, 3, 31)]
+    between = [date(2024, 6, 30), date(2024, 9, 30), date(2024, 12, 31), date(2025, 3, 31)]
+    post = [date(2025, 6, 30), date(2025, 9, 30)]
+    # Raw (provider) basis of each row: pre-split rows still raw, later rows on their own basis
+    basis = {**dict.fromkeys(pre, 1.0), **dict.fromkeys(between, 1.1), **dict.fromkeys(post, 1.21)}
+    reports = sorted(basis)
+    quarterly = pl.DataFrame(
+        {
+            "ticker": [TICKER] * len(reports),
+            "report_date": reports,
+            "currency": ["USD"] * len(reports),
+            "period_type": ["quarterly"] * len(reports),
+            "revenue": [10_000.0] * len(reports),
+            "net_income": [NET_INCOME_Q] * len(reports),
+            "diluted_eps": [EPS_PRE / basis[d] for d in reports],
+            "basic_eps": [EPS_PRE / basis[d] for d in reports],
+            "share_issued": [SHARES_PRE * basis[d] for d in reports],
+            "diluted_average_shares": [SHARES_PRE * basis[d] for d in reports],
+            "basic_average_shares": [SHARES_PRE * basis[d] for d in reports],
+        }
+    )
+    price_dates = [date(2024, 4, 15), split_1, date(2025, 4, 15), split_2, date(2025, 10, 15)]
+    n = len(price_dates)
+    close = ECONOMIC_PE * EPS_PRE * 4 / 1.21  # split-only close on the current basis
+    prices = pl.DataFrame(
+        {
+            "ticker": [TICKER] * n,
+            "date": price_dates,
+            "currency": ["USD"] * n,
+            "open": [close] * n,
+            "high": [close] * n,
+            "low": [close] * n,
+            "close": [close] * n,
+            "adj_close": [close * 0.9] * n,
+            "dividend": [0.0] * n,
+            "stock_splits": [1.1 if d in (split_1, split_2) else 0.0 for d in price_dates],
+        }
+    )
+    metadata = make_metadata(SHARES_PRE * 1.21)
+
+    normalized = normalize_fundamentals_for_splits(quarterly, prices, metadata)
+    applied = [
+        raw / new
+        for raw, new in zip(quarterly["diluted_eps"], normalized["diluted_eps"], strict=True)
+    ]
+    assert applied == pytest.approx([1.21] * 4 + [1.1] * 4 + [1.0] * 2)
+    share_factor = [
+        new / raw
+        for raw, new in zip(quarterly["share_issued"], normalized["share_issued"], strict=True)
+    ]
+    assert share_factor == pytest.approx([1.21] * 4 + [1.1] * 4 + [1.0] * 2)
+
+    result = MetricsEngine().calculate_valuation_metrics(
+        metadata=metadata, df_prices=prices, df_annual=pl.DataFrame(), df_quarterly=quarterly
+    )
+    assert result["pe_ratio"].to_list() == pytest.approx([ECONOMIC_PE] * n)
+
+
+@pytest.mark.parametrize(
+    ("missing_columns", "split", "expect_reload"),
+    [
+        (["Dividends", "Stock Splits"], 0.0, False),
+        (["Dividends"], 2.0, True),
+    ],
+    ids=["no_action_columns", "only_splits_column"],
+)
+def test_missing_action_columns_do_not_crash_or_force_reload(
+    tmp_path: Path, missing_columns: list[str], split: float, expect_reload: bool
+) -> None:
+    incremental = make_raw_prices(split=split, day="2026-01-05").drop(
+        columns=missing_columns, level=0
+    )
+    extractor = run_incremental_update(tmp_path, incremental)
+    assert (ETLPipeline.INITIAL_START_DATE in extractor.calls) is expect_reload
+    assert len(ParquetStorage(tmp_path).read(f"prices_{TICKER}")) >= 1
+
+
+def test_partial_provider_restatement_itochu_case(log_messages: list[str]) -> None:
+    """EPS already restated to post-split while share_issued is still pre-split."""
+    factor = 5.0
+    quarterly = make_quarterly(factor).with_columns(
+        pl.when(pl.col("report_date") <= SPLIT_DATE)
+        .then(EPS_PRE / factor)  # 5.0 -> implied shares 2500 / 5 = 500 (post-split)
+        .otherwise(pl.col("diluted_eps"))
+        .alias("diluted_eps"),
+        pl.when(pl.col("report_date") <= SPLIT_DATE)
+        .then(EPS_PRE / factor)
+        .otherwise(pl.col("basic_eps"))
+        .alias("basic_eps"),
+    )
+    metadata = make_metadata(None, factor)  # S_now = 500
+
+    normalized = normalize_fundamentals_for_splits(quarterly, make_prices(factor), metadata)
+
+    # Share counts (still 100) are multiplied by 5; EPS (already 5.0) is NOT divided again
+    assert normalized["share_issued"].to_list() == pytest.approx([SHARES_PRE * factor] * 6)
+    assert normalized["diluted_eps"].to_list() == pytest.approx([EPS_PRE / factor] * 6)
+    assert normalized["basic_eps"].to_list() == pytest.approx([EPS_PRE / factor] * 6)
+    assert normalized["net_income"].to_list() == quarterly["net_income"].to_list()
+
+    warnings = [m for m in log_messages if "disagreement" in m]
+    assert len(warnings) == 4  # the four pre-split reports
+    assert all(TICKER in m and "per-share factor 1.0" in m for m in warnings)
+
+    result = valuation(factor, quarterly, metadata)
+    assert result["pe_ratio"].to_list() == pytest.approx([ECONOMIC_PE] * len(PRICE_DATES))
+
+
+def test_ttm_flow_sums_are_null_without_four_non_null_quarters() -> None:
+    quarterly = (
+        make_quarterly(1.0)
+        .head(4)
+        .with_columns(
+            pl.lit(None, pl.Float64).alias("free_cash_flow"),
+            pl.Series("revenue", [None, 110.0, 120.0, 130.0], dtype=pl.Float64),
+        )
+    )
+    ttm = TTMEngine().calculate_ttm_history(quarterly)
+    assert ttm.height == 1
+    row = ttm.row(0, named=True)
+    assert row["free_cash_flow_ttm"] is None  # all quarters missing, never 0.0
+    assert row["revenue_ttm"] is None  # only 3 of 4 quarters present
+    assert row["net_income_ttm"] == pytest.approx(4 * NET_INCOME_Q)
+
+
+def test_all_null_quarterly_fcf_falls_back_to_annual_keyence_case() -> None:
+    quarterly = make_quarterly(1.0).with_columns(pl.lit(None, pl.Float64).alias("free_cash_flow"))
+    assert TTMEngine().calculate_ttm_history(quarterly)["free_cash_flow_ttm"].null_count() == 3
+
+    annual = pl.DataFrame(
+        {
+            "ticker": [TICKER],
+            "report_date": [date(2023, 12, 31)],
+            "diluted_eps": [EPS_PRE * 4],
+            "diluted_average_shares": [SHARES_PRE],
+            "basic_average_shares": [SHARES_PRE],
+            "revenue": [40_000.0],
+            "free_cash_flow": [8_000.0],
+            "cash_dividends_paid": [-100.0],
+        }
+    )
+    result = MetricsEngine().calculate_valuation_metrics(
+        metadata=make_metadata(None, 1.0),
+        df_prices=make_prices(1.0),
+        df_annual=annual,
+        df_quarterly=quarterly,
+    )
+    # annual FCF 8000 / 100 shares = 80 per share; close = 5000 -> 1.6 %
+    expected = 8_000.0 / SHARES_PRE / (ECONOMIC_PE * EPS_PRE * 4)
+    assert expected > 0
+    assert result["fcf_yield"].to_list() == pytest.approx([expected] * len(PRICE_DATES))

@@ -98,9 +98,17 @@ class TTMEngine:
         # if we only have 1 quarter (would look huge/tiny)
         # For strict data quality, we require 4 quarters.
         # (Relax to 3 or 2 if data is sparse, but risky for seasonality).
+        # A plain sum of nulls is 0.0 in Polars, which would beat the annual fallback in
+        # coalesce(); require 4 non-null quarters, otherwise the TTM value is null.
         for col in self.flow_metrics:
             if col in df_raw.columns:
-                aggs.append(pl.col(col).tail(4).sum().alias(f"{col}_ttm"))
+                last_four = pl.col(col).tail(4)
+                aggs.append(
+                    pl.when(last_four.count() >= 4)
+                    .then(last_four.sum())
+                    .otherwise(None)
+                    .alias(f"{col}_ttm")
+                )
 
         # B. Point Metrics: Last Value
         # Technically, the raw value IS the value at that date.
