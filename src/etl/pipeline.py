@@ -147,14 +147,17 @@ class ETLPipeline:
                 # Fetch new data from yfinance
                 raw_pdf = self.extractor.get_prices(ticker, start_date)
 
-                # check if stock splits happened
+                # Splits restate OHLC and dividends restate adj_close of all earlier rows.
+                # A fresh ticker already fetched the full history, so no second reload.
                 has_stock_splits = (raw_pdf["Stock Splits"] != 0).to_numpy().any()
-                if has_stock_splits:
+                has_dividends = (raw_pdf["Dividends"] > 0).to_numpy().any()
+                needs_full_reload = bool(
+                    (has_stock_splits or has_dividends) and start_date > self.INITIAL_START_DATE
+                )
+                if needs_full_reload:
                     logger.warning(
-                        f"""
-                        [{ticker}] Stock splits detected
-                        — reloading full history for adjusted prices.
-                        """
+                        f"[{ticker}] Stock split or dividend detected "
+                        "— reloading full history for consistent adjusted prices."
                     )
                     raw_pdf = self.extractor.get_prices(ticker, self.INITIAL_START_DATE)
 
@@ -167,7 +170,7 @@ class ETLPipeline:
                 merged_df = self._merge_price_data(
                     filename,
                     new_df,
-                    has_stock_splits,
+                    needs_full_reload,
                 )
 
                 # Atomic write back to storage (validated against the price schema)

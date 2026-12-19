@@ -255,6 +255,9 @@ class AssetMetadata(BaseModel):
     trailing_eps: float | None = None
     trailing_peg_ratio: float | None = None
 
+    # Current share count snapshot; used to detect the split basis of fundamentals
+    shares_outstanding: float | None = None
+
     ebitda_margin: float | None = None
 
     earnings_growth: float | None = None
