@@ -32,33 +32,44 @@ def _currency_conflict_frame(
     prices: pl.DataFrame, *fundamentals: pl.DataFrame | None
 ) -> pl.DataFrame:
     """Detect inconsistent currency labels without inferring numeric FX conversions."""
-    price_currencies: dict[str, set[str]] = {
-        str(ticker): set() for ticker in prices["ticker"].unique().to_list()
-    }
-    for ticker, currency in prices.select("ticker", "currency").iter_rows():
-        if isinstance(currency, str):
-            price_currencies[str(ticker)].add(currency)
+    price_currencies = (
+        prices.select("ticker", pl.col("currency").cast(pl.Utf8))
+        .group_by("ticker")
+        .agg(pl.col("currency").drop_nulls().unique().alias("price_currencies"))
+    )
+    fundamental_frames = [
+        frame.select("ticker", pl.col("currency").cast(pl.Utf8))
+        for frame in fundamentals
+        if frame is not None
+        and not frame.is_empty()
+        and {"ticker", "currency"}.issubset(frame.columns)
+    ]
+    if not fundamental_frames:
+        return price_currencies.select(
+            "ticker", pl.lit(False).alias("fundamental_currency_conflict")
+        ).sort("ticker")
 
-    fundamental_currencies: dict[str, set[str]] = {}
-    for frame in fundamentals:
-        if frame is None or frame.is_empty() or not {"ticker", "currency"}.issubset(frame.columns):
-            continue
-        for ticker, currency in frame.select("ticker", "currency").iter_rows():
-            if isinstance(currency, str):
-                fundamental_currencies.setdefault(str(ticker), set()).add(currency)
-
-    rows = []
-    for ticker, price_set in price_currencies.items():
-        fundamental_set = fundamental_currencies.get(ticker, set())
-        conflict = (
-            bool(price_set)
-            and bool(fundamental_set)
-            and (len(price_set) > 1 or fundamental_set != price_set)
+    fundamental_currencies = (
+        pl.concat(fundamental_frames, how="diagonal_relaxed")
+        .group_by("ticker")
+        .agg(pl.col("currency").drop_nulls().unique().alias("fundamental_currencies"))
+    )
+    price_set = pl.col("price_currencies")
+    fundamental_set = pl.col("fundamental_currencies")
+    return (
+        price_currencies.join(fundamental_currencies, on="ticker", how="left")
+        .with_columns(
+            pl.when(
+                fundamental_set.is_null()
+                | (fundamental_set.list.len() == 0)
+                | (price_set.list.len() == 0)
+            )
+            .then(pl.lit(False))
+            .otherwise((price_set.list.len() > 1) | (price_set != fundamental_set))
+            .alias("fundamental_currency_conflict")
         )
-        rows.append({"ticker": ticker, "fundamental_currency_conflict": conflict})
-    return pl.DataFrame(
-        rows,
-        schema={"ticker": pl.Utf8, "fundamental_currency_conflict": pl.Boolean},
+        .select("ticker", "fundamental_currency_conflict")
+        .sort("ticker")
     )
 
 

@@ -21,7 +21,8 @@ MIN_MONTHLY_OBSERVATIONS = 12
 MIN_REPORT_COUNT = 2
 MIN_PRICE_OBSERVATIONS = 30
 MAX_PRICE_AGE_DAYS = 7
-MAX_FUNDAMENTAL_AGE_DAYS = 100
+MAX_TTM_FUNDAMENTAL_AGE_DAYS = 180
+MAX_ANNUAL_FUNDAMENTAL_AGE_DAYS = 430
 EXTREME_PE_THRESHOLD = 100.0
 EXTREME_PE_MONTHS = 3
 DEPRESSED_EPS_RATIO = 0.5
@@ -99,6 +100,14 @@ def empty_baseline() -> pl.DataFrame:
     return pl.DataFrame(schema=BASELINE_SCHEMA)
 
 
+def _max_fundamental_age_days(source: str) -> int | None:
+    if source == "TTM":
+        return MAX_TTM_FUNDAMENTAL_AGE_DAYS
+    if source == "Annual":
+        return MAX_ANNUAL_FUNDAMENTAL_AGE_DAYS
+    return None
+
+
 class ValuationBaselineEngine:
     """Build one current baseline row per ticker and valuation metric."""
 
@@ -145,12 +154,17 @@ class ValuationBaselineEngine:
             )
             latest["metadata_scale_mismatch"] = _metadata_scale_mismatch(latest)
         monthly = {metric: _monthly_samples(window, metric) for metric in METRICS}
+        monthly_by_ticker = {
+            metric: samples.partition_by("ticker", as_dict=True)
+            for metric, samples in monthly.items()
+        }
+        empty_monthly = {metric: samples.head(0) for metric, samples in monthly.items()}
 
         rows = [
             self._build_row(
                 latest=latest,
                 metric=metric,
-                sample=monthly[metric].filter(pl.col("ticker") == latest["ticker"]),
+                sample=monthly_by_ticker[metric].get((latest["ticker"],), empty_monthly[metric]),
                 as_of=resolved_as_of,
                 price_observation_count=price_counts.get(latest["ticker"], 0),
                 override=curated.get(latest["ticker"], {}).get(metric),
@@ -224,6 +238,7 @@ class ValuationBaselineEngine:
             report_date=report_date,
             current_lag=current_lag,
             current_value=current_value,
+            current_source=current_source,
             currency_status=currency_status,
             close=close,
             shares=shares,
@@ -380,11 +395,12 @@ def _diagnostic_flags(
         flags.append("non_positive_model_anchors")
     if price_date is None or (as_of - price_date).days > MAX_PRICE_AGE_DAYS:
         flags.append("stale_price")
-    if report_date is None:
+    max_fundamental_age = _max_fundamental_age_days(current_source)
+    if report_date is None or max_fundamental_age is None:
         flags.append("missing_fundamentals")
     elif current_lag is None or current_lag < 0:
         flags.append("invalid_fundamental_date")
-    elif current_lag > MAX_FUNDAMENTAL_AGE_DAYS:
+    elif current_lag > max_fundamental_age:
         flags.append("stale_fundamentals")
     if currency_status == "mismatch":
         flags.append("currency_mismatch")
@@ -475,13 +491,16 @@ def _current_is_eligible(
     report_date: date | None,
     current_lag: int | None,
     current_value: float | None,
+    current_source: str,
     currency_status: str,
     close: float | None,
     shares: float | None,
     scale_mismatch: bool,
 ) -> bool:
+    max_fundamental_age = _max_fundamental_age_days(current_source)
     if (
         scale_mismatch
+        or max_fundamental_age is None
         or price_date is None
         or report_date is None
         or current_lag is None
@@ -490,7 +509,7 @@ def _current_is_eligible(
         or close is None
         or close <= 0
         or currency_status != "comparable"
-        or not 0 <= current_lag <= MAX_FUNDAMENTAL_AGE_DAYS
+        or not 0 <= current_lag <= max_fundamental_age
         or (as_of - price_date).days > MAX_PRICE_AGE_DAYS
     ):
         return False

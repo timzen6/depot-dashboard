@@ -57,7 +57,6 @@ class GlobalDataLoader:
             config_path: Path to main configuration file
         """
         self.config = load_config(config_path)
-        self.landing_page_config = load_landing_page_config()
         self.metrics_engine = MetricsEngine()
         self.valuation_baseline_engine = ValuationBaselineEngine()
         self.admin_engine = AdminEngine()
@@ -95,7 +94,7 @@ class GlobalDataLoader:
 
         valuation_baselines = self.valuation_baseline_engine.calculate(
             prices,
-            overrides=_analysis_overrides(self.landing_page_config),
+            overrides=_analysis_overrides(load_landing_page_config()),
         )
 
         return DashboardData(

@@ -11,7 +11,7 @@ from typing import Any
 import polars as pl
 import pytest
 
-from src.analysis.metrics import MetricsEngine
+from src.analysis.metrics import MetricsEngine, _currency_conflict_frame
 from src.analysis.ttm import TTMEngine
 
 # ---------------------------------------------------------------------------
@@ -386,6 +386,43 @@ def test_mixed_report_currencies_conflict_even_without_quarterly_ttm() -> None:
     assert row["fcf_currency_status"] == "mismatch"
     assert row["pe_ratio"] is None
     assert row["fcf_yield"] is None
+
+
+def test_currency_conflict_frame_preserves_set_semantics() -> None:
+    prices = pl.DataFrame(
+        {
+            "ticker": [
+                "SAME",
+                "SAME",
+                "MULTI",
+                "MULTI",
+                "FUND",
+                "PRICE",
+                "NONE",
+                "EMPTY",
+                "NO_FUND",
+            ],
+            "currency": ["USD", "USD", "USD", "GBP", "USD", "USD", None, "USD", "USD"],
+        }
+    )
+    annual = pl.DataFrame(
+        {
+            "ticker": ["SAME", "MULTI", "FUND", "PRICE", "NONE", "EMPTY"],
+            "currency": ["USD", "USD", "USD", "GBP", "USD", None],
+        }
+    )
+    quarterly = pl.DataFrame({"ticker": ["FUND"], "currency": ["GBP"]})
+
+    result = _currency_conflict_frame(prices, annual, quarterly)
+    assert dict(result.iter_rows()) == {
+        "SAME": False,
+        "MULTI": True,
+        "FUND": True,
+        "PRICE": True,
+        "NONE": False,
+        "EMPTY": False,
+        "NO_FUND": False,
+    }
 
 
 def test_unknown_fundamental_currency_withholds_valuation_ratios() -> None:

@@ -1,12 +1,18 @@
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import polars as pl
 import pytest
 from pydantic import ValidationError
 
-from src.analysis.valuation_baseline import CuratedAnchor, ValuationBaselineEngine
+import src.app.logic.data_loader as data_loader_module
+from src.analysis.valuation_baseline import (
+    CuratedAnchor,
+    ValuationBaselineEngine,
+    empty_baseline,
+)
 from src.app.logic.data_loader import _analysis_overrides
 from src.config.landing_page import LandingPageConfig, load_landing_page_config
 
@@ -117,6 +123,28 @@ def history(
         )
         rows.extend(price_row(day, pe, fcf_yield, report_date) for day in dates)
     return enriched(rows)
+
+
+def with_current_fundamentals(
+    prices: pl.DataFrame,
+    metric: str,
+    source: str,
+    age_days: int,
+    as_of: date = TWELVE_MONTHS[-1],
+) -> pl.DataFrame:
+    report_column = "metric_date" if metric == "pe_ratio" else "fcf_metric_date"
+    source_column = "valuation_source" if metric == "pe_ratio" else "fcf_source"
+    report_date = as_of - timedelta(days=age_days)
+    return prices.with_columns(
+        pl.when(pl.col("date") == as_of)
+        .then(pl.lit(report_date))
+        .otherwise(pl.col(report_column))
+        .alias(report_column),
+        pl.when(pl.col("date") == as_of)
+        .then(pl.lit(source))
+        .otherwise(pl.col(source_column))
+        .alias(source_column),
+    )
 
 
 def baseline_row(
@@ -232,6 +260,43 @@ def test_reliable_model_status_uses_metric_direction() -> None:
     assert fcf["model_good"] == pytest.approx(0.098)
     assert fcf["model_fair"] == pytest.approx(0.065)
     assert fcf["status"] == "good"
+
+
+@pytest.mark.parametrize("metric", ["pe_ratio", "fcf_yield"])
+@pytest.mark.parametrize(
+    ("source", "fresh_age", "stale_age"),
+    [("TTM", 180, 181), ("Annual", 430, 431)],
+)
+def test_source_aware_fundamental_staleness_boundaries(
+    metric: str, source: str, fresh_age: int, stale_age: int
+) -> None:
+    prices = history([float(value) for value in range(10, 33, 2)], TWELVE_MONTHS, TWELVE_REPORTS)
+
+    fresh = with_current_fundamentals(prices, metric, source, fresh_age)
+    fresh_row = baseline_row(fresh, metric)
+    assert fresh_row["current_data_lag_days"] == fresh_age
+    assert fresh_row["current_eligible"] is True
+    assert "stale_fundamentals" not in fresh_row["diagnostic_flags"]
+    if metric == "fcf_yield" and source == "Annual":
+        assert "annual_fcf_fallback" in fresh_row["diagnostic_flags"]
+
+    stale = with_current_fundamentals(prices, metric, source, stale_age)
+    stale_row = baseline_row(stale, metric)
+    assert stale_row["current_data_lag_days"] == stale_age
+    assert stale_row["current_eligible"] is False
+    assert stale_row["status"] == "neutral"
+    assert "stale_fundamentals" in stale_row["diagnostic_flags"]
+
+
+@pytest.mark.parametrize("source", ["N/A", "Unknown"])
+def test_unknown_fundamental_source_is_missing_and_ineligible(source: str) -> None:
+    prices = history([float(value) for value in range(10, 33, 2)], TWELVE_MONTHS, TWELVE_REPORTS)
+    prices = with_current_fundamentals(prices, "pe_ratio", source, 10)
+
+    row = baseline_row(prices, "pe_ratio")
+    assert row["current_eligible"] is False
+    assert row["status"] == "neutral"
+    assert "missing_fundamentals" in row["diagnostic_flags"]
 
 
 def test_fcf_source_flags_distinguish_current_fallback_from_mixed_history() -> None:
@@ -455,6 +520,25 @@ def test_override_cannot_make_ineligible_current_metric_actionable(case: str) ->
     assert row["status"] == "neutral"
 
 
+@pytest.mark.parametrize(("source", "age_days"), [("TTM", 181), ("Annual", 431)])
+def test_curated_override_is_blocked_beyond_source_specific_staleness(
+    source: str, age_days: int
+) -> None:
+    prices = history([float(value) for value in range(10, 33, 2)], TWELVE_MONTHS, TWELVE_REPORTS)
+    prices = with_current_fundamentals(prices, "pe_ratio", source, age_days)
+
+    row = baseline_row(
+        prices,
+        "pe_ratio",
+        overrides={"TEST": {"pe_ratio": curated(40.0, 50.0)}},
+    )
+    assert row["curated_active"] is True
+    assert row["current_data_lag_days"] == age_days
+    assert row["current_eligible"] is False
+    assert row["status"] == "neutral"
+    assert "stale_fundamentals" in row["diagnostic_flags"]
+
+
 def test_unenriched_raw_prices_return_an_empty_baseline() -> None:
     raw = pl.DataFrame(
         {
@@ -588,6 +672,79 @@ valuation_overrides:
     )
     with pytest.raises(ValidationError):
         load_landing_page_config(path)
+
+
+def test_load_data_reloads_landing_config_for_each_baseline_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw = data_loader_module.DashboardData(
+        prices=pl.DataFrame(),
+        fundamentals=pl.DataFrame(),
+        metadata=pl.DataFrame(),
+    )
+    monkeypatch.setattr(data_loader_module, "_load_cached_raw_data", lambda *args: raw)
+    monkeypatch.setattr(
+        data_loader_module,
+        "_calculate_metrics",
+        lambda **kwargs: (kwargs["prices"], kwargs["fundamentals"]),
+    )
+    configs = [
+        LandingPageConfig(watchlist_tickers=["TEST"]),
+        LandingPageConfig(
+            watchlist_tickers=["TEST"],
+            valuation_overrides={
+                "TEST": {
+                    "pe_ratio": {
+                        "good": 20.0,
+                        "fair": 25.0,
+                        "rationale": "Fresh review",
+                        "review_date": date(2026, 1, 31),
+                        "expiry_date": date(2027, 12, 31),
+                    }
+                }
+            },
+        ),
+    ]
+    config_calls = 0
+
+    def fake_load_config() -> LandingPageConfig:
+        nonlocal config_calls
+        config = configs[config_calls]
+        config_calls += 1
+        return config
+
+    monkeypatch.setattr(data_loader_module, "load_landing_page_config", fake_load_config)
+
+    class RecordingBaselineEngine:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, dict[str, CuratedAnchor]]] = []
+
+        def calculate(
+            self,
+            prices: pl.DataFrame,
+            overrides: dict[str, dict[str, CuratedAnchor]],
+        ) -> pl.DataFrame:
+            self.calls.append(overrides)
+            return empty_baseline()
+
+    recorder = RecordingBaselineEngine()
+    loader = object.__new__(data_loader_module.GlobalDataLoader)
+    loader.config = SimpleNamespace(
+        settings=SimpleNamespace(
+            metadata_dir=Path("metadata"),
+            prices_dir=Path("prices"),
+            fundamentals_dir=Path("fundamentals"),
+        )
+    )
+    loader.metrics_engine = object()
+    loader.valuation_baseline_engine = recorder
+
+    loader.load_data()
+    loader.load_data()
+
+    assert config_calls == 2
+    assert recorder.calls[0] == {}
+    assert recorder.calls[1]["TEST"]["pe_ratio"].good == 20.0
 
 
 def test_example_config_loads_without_active_overrides() -> None:
