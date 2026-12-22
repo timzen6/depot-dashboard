@@ -83,7 +83,7 @@ uv run just app
 
 ### Feature 1 — Shared valuation baseline (2026-12-22)
 
-**Status:** Implementation and automated/local verification complete; manual review pending. Issue: [#104](https://github.com/timzen6/depot-dashboard/issues/104). Branch: `feat/104-shared-valuation-baseline`. Feature 2 has not been started.
+**Status:** Draft PR opened; manual review pending. Issue: [#104](https://github.com/timzen6/depot-dashboard/issues/104). Draft PR: [#105](https://github.com/timzen6/depot-dashboard/pull/105). Branch: `feat/104-shared-valuation-baseline`. Feature 2 has not been started.
 
 #### Decisions and implementation notes
 
