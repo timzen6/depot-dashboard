@@ -90,6 +90,24 @@ class PriceAlarmDefinition(BaseModel):
     price_type: Literal["close", "low", "high"] = "close"
 
 
+# --- Valuation baseline ---
+class ValuationBaselineConfig(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    pe_good_quantile: float = Field(default=0.20, gt=0, lt=1)
+    pe_fair_quantile: float = Field(default=0.50, gt=0, lt=1)
+    fcf_good_quantile: float = Field(default=0.80, gt=0, lt=1)
+    fcf_fair_quantile: float = Field(default=0.50, gt=0, lt=1)
+
+    @model_validator(mode="after")
+    def validate_quantile_ordering(self) -> Self:
+        if self.pe_good_quantile >= self.pe_fair_quantile:
+            raise ValueError("pe_good_quantile must be less than pe_fair_quantile")
+        if self.fcf_good_quantile <= self.fcf_fair_quantile:
+            raise ValueError("fcf_good_quantile must be greater than fcf_fair_quantile")
+        return self
+
+
 # --- Curated valuation anchors ---
 class ValuationOverrideBase(BaseModel):
     model_config = ConfigDict(frozen=True)
@@ -156,6 +174,7 @@ class LandingPageConfig(BaseModel):
     watchlist_tickers: list[str] = Field(default_factory=list)
     alerts: list[AlertDefinition] = Field(default_factory=list)
     price_alarms: list[PriceAlarmDefinition] = Field(default_factory=list)
+    valuation_baseline: ValuationBaselineConfig = Field(default_factory=ValuationBaselineConfig)
     valuation_overrides: dict[str, TickerValuationOverrides] = Field(default_factory=dict)
 
     @model_validator(mode="after")

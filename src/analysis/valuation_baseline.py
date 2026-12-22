@@ -1,8 +1,21 @@
 """Shared historical valuation anchors, eligibility checks, and diagnostics.
 
-Monthly observations reduce daily noise but do not create independent earnings reports.
+The five-step pipeline is: (1) select the five-year window and latest snapshot,
+(2) sample the last valid trading day per month, (3) calculate quantiles and reliability
+gates, (4) resolve curated overrides, and (5) classify current eligibility, diagnostics,
+and status. Monthly sampling gives each period even time weight and avoids presenting
+daily observations as independent fundamental reports. If a month-end is invalid, the
+last valid trading day in that month is used instead.
+
+Current prices may be at most 7 days old; TTM fundamentals may be 180 days old and
+annual fundamentals 430 days old. Unknown sources are ineligible. The
+`metadata_scale_mismatch` heuristic flags calculated/metadata P/E and EPS values that
+differ by more than 3× with offsetting log ratios within 0.25. It neutralizes current
+status without filtering history or inventing an FX/ADR conversion.
+
 Statement dates are used as report dates; this is diagnostic history, not a point-in-time
-backtest. FCF yields are ratios throughout this module (0.025 means 2.5%).
+backtest. FCF yields are ratios throughout this module (0.025 means 2.5%). The display
+spread remains P20/P35/P50/P65/P80 while Good/Fair anchor quantiles are configurable.
 """
 
 import math
@@ -116,7 +129,26 @@ class ValuationBaselineEngine:
         prices: pl.DataFrame,
         as_of: date | None = None,
         overrides: Mapping[str, Mapping[str, CuratedAnchor]] | None = None,
+        *,
+        pe_good_quantile: float = 0.20,
+        pe_fair_quantile: float = 0.50,
+        fcf_good_quantile: float = 0.80,
+        fcf_fair_quantile: float = 0.50,
     ) -> pl.DataFrame:
+        """Build baseline rows through five explicit stages.
+
+        1. Filter to the inclusive five-year/as-of window and take each ticker's latest
+           snapshot. 2. Partition last-valid-day monthly samples by ticker. 3. Calculate
+           the fixed display spread, configurable Good/Fair anchors, and reliability gates.
+           4. Resolve active curated anchors, falling back to model anchors on expiry.
+           5. Apply current eligibility, diagnostics, and Good/Fair/outside/neutral status.
+
+        Monthly last-valid sampling prevents daily price frequency from dominating the
+        sample and falls back within a month when its final trading observation is invalid.
+        Eligibility enforces 7-day price, 180-day TTM, and 430-day annual staleness limits.
+        The metadata scale heuristic only suppresses current actionability; it preserves
+        the observed values and historical sample for review.
+        """
         if prices.is_empty() or not _REQUIRED_PRICE_COLUMNS.issubset(prices.columns):
             return empty_baseline()
 
@@ -168,6 +200,8 @@ class ValuationBaselineEngine:
                 as_of=resolved_as_of,
                 price_observation_count=price_counts.get(latest["ticker"], 0),
                 override=curated.get(latest["ticker"], {}).get(metric),
+                good_quantile=(pe_good_quantile if metric == "pe_ratio" else fcf_good_quantile),
+                fair_quantile=(pe_fair_quantile if metric == "pe_ratio" else fcf_fair_quantile),
             )
             for latest in latest_rows
             for metric in METRICS
@@ -182,6 +216,8 @@ class ValuationBaselineEngine:
         as_of: date,
         price_observation_count: int,
         override: CuratedAnchor | None,
+        good_quantile: float,
+        fair_quantile: float,
     ) -> dict[str, Any]:
         value_column = metric
         report_column = "metric_date" if metric == "pe_ratio" else "fcf_metric_date"
@@ -201,7 +237,7 @@ class ValuationBaselineEngine:
         scale_mismatch = bool(latest.get("metadata_scale_mismatch", False))
 
         stats = _sample_stats(sample, value_column, report_column)
-        model_good, model_fair = _model_anchors(metric, stats)
+        model_good, model_fair = _model_anchors(sample, value_column, good_quantile, fair_quantile)
         model_reliable = _model_is_reliable(stats, model_good, model_fair)
         curated_active = override is not None and as_of <= override.expiry_date
         active_good = override.good if curated_active and override else model_good
@@ -338,10 +374,19 @@ def _sample_stats(sample: pl.DataFrame, value_column: str, report_column: str) -
     return dict(values)
 
 
-def _model_anchors(metric: Metric, stats: Mapping[str, Any]) -> tuple[float | None, float | None]:
-    if metric == "pe_ratio":
-        return _finite_float(stats["p20"]), _finite_float(stats["p50"])
-    return _finite_float(stats["p80"]), _finite_float(stats["p50"])
+def _model_anchors(
+    sample: pl.DataFrame,
+    value_column: str,
+    good_quantile: float,
+    fair_quantile: float,
+) -> tuple[float | None, float | None]:
+    if sample.is_empty():
+        return None, None
+    anchors = sample.select(
+        pl.col(value_column).quantile(good_quantile, interpolation="linear").alias("good"),
+        pl.col(value_column).quantile(fair_quantile, interpolation="linear").alias("fair"),
+    ).row(0, named=True)
+    return _finite_float(anchors["good"]), _finite_float(anchors["fair"])
 
 
 def _model_is_reliable(stats: Mapping[str, Any], good: float | None, fair: float | None) -> bool:
@@ -382,9 +427,11 @@ def _diagnostic_flags(
         flags.append("sparse_baseline")
     if stats["report_count"] < MIN_REPORT_COUNT:
         flags.append("sparse_report_history")
-    if not model_reliable and model_good is not None and _tied(model_good, model_fair):
-        flags.append("tied_baseline")
-    elif not model_reliable and model_good is not None and _tied(stats["p20"], stats["p80"]):
+    if (
+        not model_reliable
+        and model_good is not None
+        and (_tied(model_good, model_fair) or _tied(stats["p20"], stats["p80"]))
+    ):
         flags.append("tied_baseline")
     if (
         metric == "fcf_yield"
@@ -426,13 +473,11 @@ def _diagnostic_flags(
     if curated_active and active_good is not None and _tied(active_good, active_fair):
         flags.append("tied_curated_anchors")
     if metric == "pe_ratio":
-        flags.extend(_pe_diagnostics(latest, sample, current_value))
+        flags.extend(_pe_diagnostics(latest, sample))
     return list(dict.fromkeys(flags))
 
 
-def _pe_diagnostics(
-    latest: Mapping[str, Any], sample: pl.DataFrame, current_value: float | None
-) -> list[str]:
+def _pe_diagnostics(latest: Mapping[str, Any], sample: pl.DataFrame) -> list[str]:
     flags: list[str] = []
     current_eps = _finite_float(latest.get("eps"))
     if current_eps is not None and current_eps <= 0:
@@ -452,8 +497,6 @@ def _pe_diagnostics(
         value is not None and value > EXTREME_PE_THRESHOLD for value in recent
     ):
         flags.append("sustained_extreme_pe")
-    if current_value is not None and current_value <= 0 and current_eps is None:
-        flags.append("invalid_eps")
     return flags
 
 

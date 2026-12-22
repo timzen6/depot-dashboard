@@ -92,9 +92,15 @@ class GlobalDataLoader:
             metrics_engine=self.metrics_engine,
         )
 
+        landing_page_config = load_landing_page_config()
+        baseline_config = landing_page_config.valuation_baseline
         valuation_baselines = self.valuation_baseline_engine.calculate(
             prices,
-            overrides=_analysis_overrides(load_landing_page_config()),
+            overrides=_analysis_overrides(landing_page_config),
+            pe_good_quantile=baseline_config.pe_good_quantile,
+            pe_fair_quantile=baseline_config.pe_fair_quantile,
+            fcf_good_quantile=baseline_config.fcf_good_quantile,
+            fcf_fair_quantile=baseline_config.fcf_fair_quantile,
         )
 
         return DashboardData(

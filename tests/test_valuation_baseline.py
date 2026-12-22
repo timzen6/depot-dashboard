@@ -152,8 +152,21 @@ def baseline_row(
     metric: str,
     as_of: date | None = None,
     overrides: dict[str, dict[str, CuratedAnchor]] | None = None,
+    *,
+    pe_good_quantile: float = 0.20,
+    pe_fair_quantile: float = 0.50,
+    fcf_good_quantile: float = 0.80,
+    fcf_fair_quantile: float = 0.50,
 ) -> dict[str, Any]:
-    result = ValuationBaselineEngine().calculate(prices, as_of=as_of, overrides=overrides)
+    result = ValuationBaselineEngine().calculate(
+        prices,
+        as_of=as_of,
+        overrides=overrides,
+        pe_good_quantile=pe_good_quantile,
+        pe_fair_quantile=pe_fair_quantile,
+        fcf_good_quantile=fcf_good_quantile,
+        fcf_fair_quantile=fcf_fair_quantile,
+    )
     assert result.height == 2
     return result.filter(pl.col("metric") == metric).row(0, named=True)
 
@@ -200,6 +213,46 @@ def test_exact_quantiles_use_last_observation_per_month_through_as_of() -> None:
     )
     assert fcf["model_good"] == pytest.approx(0.042)
     assert fcf["model_fair"] == pytest.approx(0.03)
+
+
+def test_custom_anchor_quantiles_keep_fixed_display_spread() -> None:
+    prices = history(
+        [10.0, 20.0, 30.0, 40.0, 50.0],
+        FIVE_MONTHS,
+        FIVE_REPORTS,
+        [0.01, 0.02, 0.03, 0.04, 0.05],
+    )
+    quantiles = {
+        "pe_good_quantile": 0.10,
+        "pe_fair_quantile": 0.70,
+        "fcf_good_quantile": 0.90,
+        "fcf_fair_quantile": 0.40,
+    }
+
+    custom_pe = baseline_row(prices, "pe_ratio", **quantiles)
+    custom_fcf = baseline_row(prices, "fcf_yield", **quantiles)
+    default_pe = baseline_row(prices, "pe_ratio")
+    default_fcf = baseline_row(prices, "fcf_yield")
+
+    assert custom_pe["model_good"] == pytest.approx(14.0)
+    assert custom_pe["model_fair"] == pytest.approx(38.0)
+    assert custom_pe["good"] == pytest.approx(14.0)
+    assert custom_pe["fair"] == pytest.approx(38.0)
+    assert custom_fcf["model_good"] == pytest.approx(0.046)
+    assert custom_fcf["model_fair"] == pytest.approx(0.026)
+    assert custom_fcf["good"] == pytest.approx(0.046)
+    assert custom_fcf["fair"] == pytest.approx(0.026)
+
+    assert default_pe["model_good"] == pytest.approx(18.0)
+    assert default_pe["model_fair"] == pytest.approx(30.0)
+    assert default_fcf["model_good"] == pytest.approx(0.042)
+    assert default_fcf["model_fair"] == pytest.approx(0.030)
+    for metric in ("pe", "fcf"):
+        custom = custom_pe if metric == "pe" else custom_fcf
+        default = default_pe if metric == "pe" else default_fcf
+        assert [custom[f"p{p}"] for p in (20, 35, 50, 65, 80)] == [
+            default[f"p{p}"] for p in (20, 35, 50, 65, 80)
+        ]
 
 
 def test_five_year_and_as_of_boundaries_are_inclusive() -> None:
@@ -598,6 +651,32 @@ alerts:
     assert LandingPageConfig().valuation_overrides == {}
 
 
+def test_valuation_baseline_quantile_defaults() -> None:
+    config = LandingPageConfig().valuation_baseline
+    assert config.pe_good_quantile == 0.20
+    assert config.pe_fair_quantile == 0.50
+    assert config.fcf_good_quantile == 0.80
+    assert config.fcf_fair_quantile == 0.50
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        {"pe_good_quantile": 0.50, "pe_fair_quantile": 0.50},
+        {"pe_good_quantile": 0.60, "pe_fair_quantile": 0.50},
+        {"fcf_good_quantile": 0.50, "fcf_fair_quantile": 0.50},
+        {"fcf_good_quantile": 0.40, "fcf_fair_quantile": 0.50},
+        {"pe_good_quantile": 0.0},
+        {"pe_fair_quantile": 1.0},
+        {"fcf_good_quantile": 0.0},
+        {"fcf_fair_quantile": 1.0},
+    ],
+)
+def test_invalid_valuation_baseline_quantiles_are_rejected(section: dict[str, float]) -> None:
+    with pytest.raises(ValidationError):
+        LandingPageConfig(valuation_baseline=section)
+
+
 @pytest.mark.parametrize(
     "overrides",
     [
@@ -692,6 +771,12 @@ def test_load_data_reloads_landing_config_for_each_baseline_build(
         LandingPageConfig(watchlist_tickers=["TEST"]),
         LandingPageConfig(
             watchlist_tickers=["TEST"],
+            valuation_baseline={
+                "pe_good_quantile": 0.10,
+                "pe_fair_quantile": 0.70,
+                "fcf_good_quantile": 0.90,
+                "fcf_fair_quantile": 0.40,
+            },
             valuation_overrides={
                 "TEST": {
                     "pe_ratio": {
@@ -718,13 +803,27 @@ def test_load_data_reloads_landing_config_for_each_baseline_build(
     class RecordingBaselineEngine:
         def __init__(self) -> None:
             self.calls: list[dict[str, dict[str, CuratedAnchor]]] = []
+            self.quantile_calls: list[tuple[float, float, float, float]] = []
 
         def calculate(
             self,
             prices: pl.DataFrame,
             overrides: dict[str, dict[str, CuratedAnchor]],
+            *,
+            pe_good_quantile: float = 0.20,
+            pe_fair_quantile: float = 0.50,
+            fcf_good_quantile: float = 0.80,
+            fcf_fair_quantile: float = 0.50,
         ) -> pl.DataFrame:
             self.calls.append(overrides)
+            self.quantile_calls.append(
+                (
+                    pe_good_quantile,
+                    pe_fair_quantile,
+                    fcf_good_quantile,
+                    fcf_fair_quantile,
+                )
+            )
             return empty_baseline()
 
     recorder = RecordingBaselineEngine()
@@ -745,9 +844,14 @@ def test_load_data_reloads_landing_config_for_each_baseline_build(
     assert config_calls == 2
     assert recorder.calls[0] == {}
     assert recorder.calls[1]["TEST"]["pe_ratio"].good == 20.0
+    assert recorder.quantile_calls == [
+        (0.20, 0.50, 0.80, 0.50),
+        (0.10, 0.70, 0.90, 0.40),
+    ]
 
 
 def test_example_config_loads_without_active_overrides() -> None:
     config = load_landing_page_config(Path("config/landing_page_example.yaml"))
     assert config.watchlist_tickers
     assert config.valuation_overrides == {}
+    assert config.valuation_baseline.pe_good_quantile == 0.20
