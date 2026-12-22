@@ -83,22 +83,29 @@ uv run just app
 
 ### Feature 1 — Shared valuation baseline (2026-12-22)
 
-**Status:** Draft PR opened; manual review pending. Issue: [#104](https://github.com/timzen6/depot-dashboard/issues/104). Draft PR: [#105](https://github.com/timzen6/depot-dashboard/pull/105). Branch: `feat/104-shared-valuation-baseline`. Feature 2 has not been started.
+**Status:** Review fixes implemented and verified; manual review pending. Issue: [#104](https://github.com/timzen6/depot-dashboard/issues/104). Draft PR: [#105](https://github.com/timzen6/depot-dashboard/pull/105). Branch: `feat/104-shared-valuation-baseline`. Feature 2 has not been started.
 
 #### Decisions and implementation notes
 
 - `DashboardData.valuation_baselines` is a separate long-format Polars table with two rows per ticker (`pe_ratio` and `fcf_yield`). It contains the full model P20/P35/P50/P65/P80 spread, observation/report counts and dates, current provenance/eligibility, model and curated Good/Fair anchors, active anchors/source, status, and diagnostic flags. Static anchors are not duplicated across daily price rows, and no Parquet schema changed.
 - Monthly sampling selects the last **valid** observation for each ticker/metric/month. The five-year lower bound and as-of date are inclusive; quantiles use linear interpolation. Filtering invalid observations before monthly selection means an invalid month-end does not erase an earlier valid observation in that month.
-- Model reliability starts at 12 monthly observations and 2 distinct statement dates. Fewer than 30 raw price observations is a separate sparse-price diagnostic. Current prices older than 7 calendar days or fundamentals older than 100 days are ineligible. Tied Good/Fair anchors or a tied P20/P80 spread produce neutral model status. These are initial review thresholds, not statistical guarantees.
+- Model reliability starts at 12 monthly observations and 2 distinct statement dates. Fewer than 30 raw price observations is a separate sparse-price diagnostic. Current prices older than 7 calendar days are ineligible. Fundamental staleness is source-aware: TTM is fresh through 180 days and annual through 430 days; later observations are stale, while `N/A`/unknown sources are missing and ineligible. Tied Good/Fair anchors or a tied P20/P80 spread produce neutral model status. These are initial review thresholds, not statistical guarantees.
 - Status values are `good`, `fair`, `outside`, and `neutral`. Non-positive current P/E or FCF yield is neutral; signed FCF yields remain in historical samples. An active curated anchor can be used when the model sample is sparse, provided the current observation is eligible and the curated anchors are positive and not tied. Expiry falls back to model anchors. This curated exception is explicit for manual review.
 - Sustained extreme P/E means the last three valid monthly P/E observations are above 100. It is a warning only and does not filter or shorten the sample. Depressed EPS means current positive EPS is below 50% of the historical positive monthly median. Non-positive EPS in the five-year raw history is flagged separately; mathematically invalid non-positive P/E observations are excluded from P/E quantiles.
-- EPS and FCF now have independent source, statement date, currency, share count, and age. `annual_fcf_fallback` describes the current FCF observation; `mixed_fcf_source_history` separately identifies mixed annual/TTM history. Empty quarterly TTM results safely retain annual fallback. Unenriched raw price input returns an empty baseline rather than failing.
+- EPS and FCF now have independent source, statement date, currency, share count, and age. `annual_fcf_fallback` describes the current FCF observation and remains visible without itself neutralizing an otherwise fresh/eligible annual yield; `mixed_fcf_source_history` separately identifies mixed annual/TTM history. Empty quarterly TTM results safely retain annual fallback. Unenriched raw price input returns an empty baseline rather than failing.
 - **GBP/GBp scale decision from local evidence:** GBp prices are divided by 100 and relabelled GBP. Inspected GBp-labelled fundamentals (including RIO.L and SHEL.L) already contain major-unit values, so their numbers are not divided; only their currency label is normalized to GBP. A realistic RIO.L regression prevents the previous 100× distortion.
 - Normalized price/annual/quarterly currency sets are compared conservatively. Any unresolved mixed-report conflict marks affected ratios as `mismatch` and nulls them, even when the selected annual row alone appears consistent. CPG.L therefore has null ratios and no actionable baseline rather than silently ignoring its GBp quarterly row.
 - A separate `metadata_scale_mismatch` diagnostic covers cases where labels match but numeric scale does not (for example ADR/share-class or statement-currency problems). It requires calculated/metadata P/E and EPS to differ by more than 3× with offsetting log ratios within 0.25. Both current metric statuses become neutral while numbers and history remain visible for review. It does not invent an FX or ADR conversion. These are suspected mismatches, not proven provider errors.
 - Curated YAML overrides are restricted to configured watchlist tickers and require positive thresholds, metric-specific ordering, rationale, review date, and expiry date. FCF yield declares `unit: ratio` or `unit: percent`; analysis always uses ratios. Validation errors are surfaced instead of silently discarding the whole watchlist. Legacy alerts/alarms still load and were not translated into overrides; the local `config/landing_page.yaml` was not edited.
 - The mechanical `median_pe`/`fair_value` calculation remains in place for existing consumers until the coordinated cutover in feature 3; newly detected currency conflicts can correctly make its input ratios unavailable.
 - Maintainability follow-up: keep presentation logic out of `valuation_baseline.py`. If subsequent features add substantially more sampling or diagnostic rules, split pure monthly sampling from eligibility/status classification rather than expanding this module indefinitely.
+
+#### Review fixes (2026-12-23)
+
+- Replaced the single 100-day fundamental cutoff with 180-day TTM and 430-day annual limits in both diagnostics and current eligibility. Boundary tests cover both metrics at 180/181 and 430/431 days, unknown sources, and curated overrides blocked at 181/431 days.
+- Vectorized currency conflict detection with Polars `group_by("ticker").agg(pl.col("currency").drop_nulls().unique())`; grouped-set tests preserve the previous conflict/null semantics without iterating over raw price rows in Python.
+- Partitioned each monthly metric sample once by ticker. Per-ticker lookup is now O(1), with schema-preserving empty samples and unchanged final ticker/metric ordering.
+- Moved `load_landing_page_config()` into each `load_data()` baseline build so override edits are read on cache refresh rather than frozen in `GlobalDataLoader.__init__`. A two-load regression verifies fresh overrides reach the engine.
 
 #### Local data spot-checks (as of 2026-12-22)
 
@@ -107,10 +114,11 @@ uv run just app
 | Stable/reference name — MSFT | P/E has 55 monthly observations from 9 reports; current 23.78 versus model Good/Fair 25.84/33.49, status `good`. FCF yield has 55 observations from 9 reports; current 1.77% versus 2.69%/2.37%, status `outside`, with mixed-source history disclosed. |
 | Persistent rerating — TSLA | Annual median P/E rose from 44.74 (2024) to 155.18 (2025) to 376.10 (2026). The sustained-extreme warning remains visible and all 48 valid monthly observations remain in the sample; current status is `outside`. |
 | Low-EPS year — AMZN | 2023 median P/E was negative (-477.22). Invalid negative P/E observations are excluded while the valid window is retained: 36 P/E months versus 48 FCF months, with `non_positive_eps_history`. Current negative FCF yield (-1.28%) is neutral. |
-| Split continuity — AI.PA | Around the 2024-06-10 1.1 split, P/E moved 31.83 → 31.43 → 31.02 over the surrounding sessions. Around 2026-06-08 it moved 30.13 → 29.89 → 30.44. No mechanical split step appeared. Current annual fundamentals are stale, so current status is neutral. |
-| Independent annual FCF — MUV2.DE | Current EPS is TTM with age 175 days while FCF is annual with age 356 days. The FCF row independently shows stale fundamentals and `annual_fcf_fallback`; both current statuses are neutral. |
+| Split continuity — AI.PA | Around the 2024-06-10 1.1 split, P/E moved 31.83 → 31.43 → 31.02 over the surrounding sessions. Around 2026-06-08 it moved 30.13 → 29.89 → 30.44. No mechanical split step appeared. |
+| Annual fallback — AI.PA | Both current metrics use annual fundamentals aged 356 days and are eligible under the 430-day limit. P/E 33.26 versus Good/Fair 29.28/30.70 and FCF yield 2.29% versus 3.04%/2.88% are `outside`; FCF keeps `annual_fcf_fallback` visible without a stale flag. |
+| Independent annual FCF — MUV2.DE | Current EPS is TTM at 175 days and eligible under the 180-day limit; P/E 10.97 versus Good/Fair 9.63/11.48 is `fair`. FCF is annual at 356 days and eligible under the 430-day limit; yield 6.10% versus 8.98%/6.81% is `outside`, with `annual_fcf_fallback` visible and no stale flag. |
 | Short history | CLNX.MC has 7 P/E months from 2 reports and FLTR.L has 1 FCF month from 1 report; both are model-unreliable/neutral. The shortest current core-watchlist P/E sample is AMZN with 36 months, so synthetic short-history tests remain essential. |
-| Compatible GBp units — RIO.L | Latest P/E is 9.79 and FCF yield 4.61%, with no scale-mismatch flag. Annual fundamentals are 352 days old, so current status remains neutral. |
+| Compatible GBp units — RIO.L | Latest P/E is 9.79 and FCF yield 4.61%, with no scale-mismatch flag. Annual fundamentals at 352 days are eligible under the 430-day limit; both metrics are `outside` their model bands, and FCF retains `annual_fcf_fallback` without a stale flag. |
 | Unresolved label conflict — CPG.L | USD prices coexist with annual USD and one GBp quarterly report. Both ratios are null, both baselines are neutral, and `currency_mismatch` is visible. |
 | Suspected numeric scale conflicts | TSM and LISP.SW are neutral with `metadata_scale_mismatch`; no automatic conversion was applied. Sixteen tickers across the full local universe received this review flag, so it must remain visibly diagnostic rather than being treated as proof of bad data. |
 
@@ -121,3 +129,10 @@ uv run just app
 - `uv run just test` — **149 passed**. Existing Polars `join_asof` sortedness warnings remain non-fatal and unchanged in scope.
 - `timeout 15s uv run just app` — Streamlit started successfully on port 8502; exit 124 was the expected smoke-test timeout.
 - Local loader spot-checks loaded 577,076 enriched price rows and produced 770 baseline rows (385 tickers × 2 metrics), including all 24 configured watchlist tickers. No Parquet files were written.
+
+#### Review follow-up verification (2026-12-23)
+
+- `uv run pytest tests/test_valuation_baseline.py tests/test_metrics.py tests/test_split_normalization.py` — **91 passed**, including source-aware boundaries, override staleness, vectorized currency sets, and fresh config loading.
+- `uv run just check` — Ruff, formatting, and strict MyPy passed.
+- `uv run just test` — **159 passed**.
+- Re-ran the full local loader as of 2026-12-22: 770×35 baseline rows in unchanged ticker/metric order. AI.PA, MUV2.DE, and RIO.L are now eligible under their source-specific limits, with annual FCF fallback still disclosed. No Parquet files were written.
