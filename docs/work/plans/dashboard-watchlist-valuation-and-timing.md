@@ -1,0 +1,123 @@
+# Dashboard overhaul: watchlist, P/E levels, timing, and EUR
+
+## 1. Goal & Scope
+
+Replace mechanical fair value and Upside with historical P/E and FCF yield baselines, make the Screener a compact watch/buylist, and give the affected screens consistent timing signals and reliable EUR displays. Follow the core overhaul with a standalone Reverse DCF enhancement and an offline quality-score experiment.
+
+**Current state** — see the [technical audit](../../knowledge/dashboard-valuation-timing-audit.md) for code references and the December 2026 local-data snapshot.
+
+| Area | What the repository does today |
+| --- | --- |
+| Startpage | `config/landing_page.yaml` supplies ordered tickers, buy/sell threshold alerts, separate price alarms, and Manifest copy. The watchlist uses the Screener snapshot. The portfolio overview also calculates factor exposures; the factor engine has independent callers on Overview, Asset Detail, and Screener. |
+| P/E and FCF yield | `src/analysis/metrics.py` prefers split-normalized TTM fundamentals over annual fallbacks. The loader adds mechanical fair value from implied EPS × five-year median P/E; the Screener and Asset Detail calculate separate reference levels. The audited watchlist has 4–5 annual reports per ticker; 12 of 24 names lack raw quarterly FCF. FCF yield uses equity market cap, but current source/age labels track EPS, and the ratios assume matching price/fundamental currency. |
+| Screener | A metadata/selection table feeds a wide stats table with payout, cash conversion, debt/EBIT and an EUR sparkline. `src/app/views/screener.py:166–180` resolves saved row indices against the current frame, so changes in the displayed table can select a different ticker. Entry Analysis reuses the helper. |
+| Entry Analysis / FX | “Valuation Class” ranks distance from SMA200 over three years; Tactical Class uses the 50-day Z-score. Both run on local prices. The selector has no price, limits default to local currency, and the corridor chart scales percentages twice. `src/analysis/fx.py` permits silent native-value fallback and has no FX age limit; the audit found a four-day maximum lag for available supported rates. |
+| Reverse DCF / LLM Context | DCF formats `median_pe` as a float even when it is absent; today the page offers Single Scenario and a two-axis sensitivity matrix (“Multiple Scenarios”). LLM Context needlessly converts `fair_value` and can coerce float columns to strings while substituting `"N/A"`. |
+
+**Out of scope:** Rewriting the factor engine, portfolio accounting or DCF model; removing analyst targets; changing Parquet schemas, adding a data provider, or adding trading/notifications. EUR is the default on affected price displays; unrelated pages and model inputs are outside this pass. The quality score stays offline.
+
+## 2. Affected Files
+
+| Action | Paths |
+| --- | --- |
+| Create | `src/analysis/valuation_baseline.py`, `tests/test_valuation_baseline.py`, `tests/test_dashboard_timing_fx.py`. |
+| Modify: shared data and config | `src/analysis/metrics.py`, `src/analysis/fx.py`, `src/app/logic/data_loader.py`, `src/config/landing_page.py`, `config/landing_page_example.yaml`. The existing local `config/landing_page.yaml` accepts optional overrides and continues to load as-is. |
+| Modify: Startpage | `src/app/00_Startpage.py`, `src/app/logic/startpage.py`, `src/app/views/startpage.py`. |
+| Modify: Screener and Entry | `src/app/pages/03_Stock_Screener.py`, `src/app/pages/04_Entry_Analysis.py`, `src/app/logic/screener.py`, `src/app/logic/entry.py`, `src/app/views/screener.py`, `src/app/views/entry.py`. |
+| Modify: other consumers and Reverse DCF follow-up | `src/app/pages/02_Asset_Detail.py`, `src/app/views/stock_detail.py`, `src/app/logic/llm_context.py`, `src/app/pages/06_Reverse_DCF_Simulation.py`, `src/app/logic/dcf.py`, `src/app/views/dcf.py`, `README.md`. |
+| Modify: existing regression coverage | `tests/test_split_normalization.py`, `tests/test_capital_allocation.py`, `tests/test_dcf.py`. |
+
+No file deletions or migration scripts. The scoring experiment has no production file changes.
+
+## 3. Implementation Steps & Checkpoints
+
+1. **Build the shared three-part valuation baseline** (`src/analysis/valuation_baseline.py`, `src/analysis/metrics.py`, `src/app/logic/data_loader.py`, landing-page config).
+
+   - **Quantiles:** For each ticker and metric, use the last trading observation in each available month up to the as-of date, over at most five years. Publish P20/P35/P50/P65/P80, observation count, dates, and distinct underlying report count. Use finite, positive P/E and finite signed FCF yields on valid price/share inputs. Start with P20/P50 as Good/Fair for P/E (lower is better), P80/P50 for FCF yield (higher is better); expose the full spread in tooltips/details. Zero or negative FCF yield can be shown as data but must not earn a favorable status. Surface sparse/tied bands without forcing a color signal.
+   - **Diagnostic flags:** Show sustained extreme P/E, depressed or non-positive EPS, sparse/stale price or fundamentals, annual FCF fallback and currency/unit mismatch. Track FCF source and age independently of EPS. Normalize compatible `GBP`/`GBp` units consistently; flag and withhold affected ratios on unresolved differences such as `CPG.L` `USD`/`GBp`. Apart from excluding mathematically invalid or incomparable observations, warnings do not change the sample: no automatic window shortening, log-P/E filters, or EPS-shock exclusions. Spot-check a stable name, persistent rerating, low-EPS year, split, annual-only FCF name and short history. The mapper uses statement dates; this comparison is diagnostic, not a point-in-time backtest.
+   - **Curated overrides:** Support optional per-metric Good/Fair pairs for configured core watchlist tickers in `config/landing_page.yaml`. Validate ordering and units (positive P/E, Good ≤ Fair; positive FCF yield thresholds, Good ≥ Fair; document yield units), rationale, and review/expiry date. Show curated and model anchors side by side with the active source; fall back to model levels on expiry. An override cannot make a stale, missing or non-positive P/E—or an incomparable observation—actionable. The full quantile spread remains model-only.
+
+   **Domain implication:** Monthly snapshots smooth daily noise but do not create independent earnings reports. High historical multiples and annual-only yields are useful context with visible caveats. Neither baseline nor override is an intrinsic value or price target.
+
+2. **Add strict FX and preserve the local timing basis** (`src/analysis/fx.py`, `src/app/logic/entry.py`, `src/app/pages/04_Entry_Analysis.py`, `src/app/views/entry.py`). On the strict vector path (`convert_to_target()`, native-copy branch at `:126–132`) and scalar path (`convert_amount()`, `:137–171`), return null with a reason for missing dates/rates, unsupported currencies, or invalid/stale FX. Keep rows and native amounts intact; apply a maximum age of seven calendar days to backward-as-of rates on both paths, with no future-rate lookup. Adopt strict mode on affected EUR displays and exports; leave unrelated portfolio callers on their existing contract. Cover unsupported `AUD`, `CNY`, `INR`, `KRW`, and `SAR` explicitly. Default Entry selector, status, price/SMA charts, and limits to EUR; offer a labeled native display option. Keep SMA200, `dist_200_pct`, 50-day `z_score`, and limit discounts on local split-adjusted prices and convert monetary outputs afterward. Remove all three extra `× 100` operations from the corridor plot (`src/app/views/entry.py:256–295`). Apply strict EUR defaults to the touched Screener and Asset Detail price displays too.
+
+   **Domain implication:** FX changes displayed prices and indicative limit amounts, not the local technical signal or historical fill statistics. Missing or stale FX must never produce an apparently valid EUR quote.
+
+3. **Cut over valuation consumers together.** In `src/app/logic/data_loader.py`, `src/analysis/metrics.py`, `src/app/logic/screener.py` and `src/app/views/stock_detail.py`, replace mechanical `fair_value` and `upside` with the shared reference data. Use the model P50 as the descriptive `median_pe`; leave it unavailable when the reference data are insufficient. Label Asset Detail’s chart bands as current model references. In `src/app/logic/dcf.py::check_terminal_pe()` and `src/app/views/dcf.py:85,173–175`, guard `None`, nonfinite and non-positive medians; display `N/A`, preserve the terminal-P/E calculation, and use a valid sector/default anchor for the input if needed. `src/app/logic/llm_context.py::get_valuations()` stops converting discarded `fair_value`, keeps `pe_ratio_ttm`, `median_pe_ttm` and `fcf_yield` numeric or JSON `null`, and documents that the existing `_ttm` keys may reflect annual fallback. Curated anchors do not replace the DCF/export model median.
+
+   **Domain implication:** Missing history does not invalidate a user-defined DCF scenario. Its implied value premium or discount to the current quote is separate from the obsolete mechanical Upside measure.
+
+4. **Simplify the Startpage and keep legacy YAML loading** (`src/app/00_Startpage.py`, `src/app/logic/startpage.py`, `src/app/views/startpage.py`, `src/config/landing_page.py`). Remove the Manifest/Factor Definitions block, Startpage factor-exposure columns, threshold alerts and price alarms. Keep the shared factor engine, portfolio overview and earnings calendar. Use the configured ticker order as priority; permanently show ticker/name, Price (€), and current P/E **and** FCF yield, each with its Good/Fair anchors, status and diagnostic indicators. Use neutral styling when values are not meaningful. Ignore legacy alert/alarm keys with one brief startup warning; preserve the rest of the YAML and update the example. Do not translate old alerts into overrides.
+
+   **Domain implication:** Priority describes where to spend attention. The two valuation columns give complementary context without replacing that priority or issuing buy/sell alerts.
+
+5. **Make the Screener a unified watch/buylist** (`src/app/logic/screener.py`, `src/app/logic/entry.py`, `src/app/logic/data_loader.py`, `src/app/views/screener.py`, `src/app/views/entry.py`). Share timing computation with Entry; cache the latest ticker-keyed timing and Screener snapshots against loaded data/config freshness so filters only subset the result. Calculate timing without limit-order computations; guard sparse/flat series, zero volatility and nonfinite inputs. Keep universe/sector filters and make the comparison table compact: name, EUR price, current P/E and FCF yield with fundamental statuses, ROCE, and small icon badges for Valuation Class (SMA200 timing) and Tactical Class (50-day Z-score). Give icons accessible text or a legend. Use “Typical Range” instead of timing “Fair Value.” Refactor `key_to_selected_tickers()` (`src/app/views/screener.py:166–180`) to persist canonical ticker symbols across all callers, including Entry and its selector reused by DCF. If using row events, map new events against that render’s row-to-ticker mapping and discard obsolete events; reconcile stored tickers against the visible set on filter/sort changes. For explicit stats selections, show the third table with ticker, total payout/FCF, cash conversion, net debt/EBIT, and a 30-session EUR sparkline, then the existing deeper charts.
+
+   **Domain implication:** Technical timing identifies extension or pullback; it does not validate financial quality. A missing payout ratio with non-positive FCF and a leverage ratio with non-positive EBIT should read as unavailable or not meaningful, never healthy.
+
+6. **Enhance Reverse DCF as a standalone follow-up** (`src/app/pages/06_Reverse_DCF_Simulation.py`, `src/app/logic/dcf.py`, `src/app/views/dcf.py`). Add observed current FCF yield to `CurrentStockData` from `DashboardData.prices`, with its TTM/annual source; show annual FCF yield separately when comparable (`annual FCF ÷ shares ÷ current price`). Add an explicitly defined implied yield to `DCFResult`: Year-1 projected FCF per share ÷ DCF-implied value per share. Label horizon and denominator, and return unavailable for incompatible currencies or invalid denominators. Add a third **Scenario A vs. B** tab with independent growth, margin, exit P/E and other scenario inputs; namespace widget keys and reuse the same simulation for both. Compare value/share, implied P/E and FCF yield, and terminal-value share side by side. Keep Single Scenario and the existing matrix (label it **Sensitivity Matrix**).
+
+   **Domain implication:** Current yield measures cash generation at today’s quote; implied yield measures projected first-year cash generation at the scenario’s modeled price. Comparing the scenarios makes the effect of assumptions visible without mixing them into the sensitivity grid.
+
+7. **Evaluate quality scoring offline.** Prototype transparent 0/1/2 points for profitability, growth and cash generation, with per-category evidence and review suggestions. Test multi-year ROCE and margin averages alongside variance/stability; use distinct annual observations and disclose sample size and reliability with only 4–5 years of history. Test debt as a negative-only net debt/EBIT penalty or hygiene gate (no points for low debt); keep payout as a review flag. Distinguish missing data from failed criteria and suppress ranks below a coverage floor. Compare sensitivity and sector exceptions, especially banks and cyclicals, and report sample scores and a go/no-go recommendation. No scoring UI, config, watchlist sorting or other production wiring.
+
+   **Domain implication:** Business quality, entry price and tactical timing are separate axes. A cheap stock does not earn quality points, and a missing or sector-inappropriate ratio should not produce an apparently precise rank.
+
+## 4. Verification
+
+```sh
+uv run pytest tests/test_valuation_baseline.py tests/test_dashboard_timing_fx.py
+uv run pytest tests/test_metrics.py tests/test_split_normalization.py tests/test_capital_allocation.py tests/test_dcf.py
+uv run just check
+uv run just test
+uv run just app
+```
+
+- **Valuation:** Check exact quantiles, month/as-of boundaries, tied/sparse bands, split continuity, depressed/non-positive EPS, independent FCF provenance, and `GBP`/`GBp` vs. unresolved `CPG.L` mismatch. Confirm extreme P/E warnings leave the window intact. Test override eligibility, ordering, expiry and ineligible current metrics; confirm both metrics and anchors stay visible on the Startpage.
+- **Config / Startpage:** Load legacy, new and empty watchlists; verify one deprecation warning for a legacy config, configured order, and preserved portfolio rows and earnings. Confirm the alert, alarm, Manifest and mechanical fair-value displays are gone.
+- **FX / timing / selection:** Check both FX paths with EUR, supported rates at seven and eight days old, missing dates, and unsupported currencies. Toggle EUR/native and verify timing classes and limit percentages are unchanged; `5.0` plots as 5%. Sort and filter selected rows on Screener and Entry; selection must never jump to another ticker, and filter changes must reuse the cached timing snapshot. Check badges, selected details and strict EUR price gaps.
+- **DCF / LLM Context:** Open and export a ticker with absent, nonfinite or non-positive median P/E; confirm DCF still runs and export metrics are numbers or null. Verify matching scenarios give matching results, editing A does not change B, observed and implied FCF yields match the documented formulas, and Single Scenario and Sensitivity Matrix still work.
+- **Offline score:** Review sample sizes, point breakdowns, leverage penalties, missing values, and rank sensitivity to thresholds and alternative stability measures before proposing production use.
+
+## 5. Implementation Log
+
+### Feature 1 — Shared valuation baseline (2026-12-22)
+
+**Status:** Implementation and automated/local verification complete; manual review pending. Issue: [#104](https://github.com/timzen6/depot-dashboard/issues/104). Branch: `feat/104-shared-valuation-baseline`. Feature 2 has not been started.
+
+#### Decisions and implementation notes
+
+- `DashboardData.valuation_baselines` is a separate long-format Polars table with two rows per ticker (`pe_ratio` and `fcf_yield`). It contains the full model P20/P35/P50/P65/P80 spread, observation/report counts and dates, current provenance/eligibility, model and curated Good/Fair anchors, active anchors/source, status, and diagnostic flags. Static anchors are not duplicated across daily price rows, and no Parquet schema changed.
+- Monthly sampling selects the last **valid** observation for each ticker/metric/month. The five-year lower bound and as-of date are inclusive; quantiles use linear interpolation. Filtering invalid observations before monthly selection means an invalid month-end does not erase an earlier valid observation in that month.
+- Model reliability starts at 12 monthly observations and 2 distinct statement dates. Fewer than 30 raw price observations is a separate sparse-price diagnostic. Current prices older than 7 calendar days or fundamentals older than 100 days are ineligible. Tied Good/Fair anchors or a tied P20/P80 spread produce neutral model status. These are initial review thresholds, not statistical guarantees.
+- Status values are `good`, `fair`, `outside`, and `neutral`. Non-positive current P/E or FCF yield is neutral; signed FCF yields remain in historical samples. An active curated anchor can be used when the model sample is sparse, provided the current observation is eligible and the curated anchors are positive and not tied. Expiry falls back to model anchors. This curated exception is explicit for manual review.
+- Sustained extreme P/E means the last three valid monthly P/E observations are above 100. It is a warning only and does not filter or shorten the sample. Depressed EPS means current positive EPS is below 50% of the historical positive monthly median. Non-positive EPS in the five-year raw history is flagged separately; mathematically invalid non-positive P/E observations are excluded from P/E quantiles.
+- EPS and FCF now have independent source, statement date, currency, share count, and age. `annual_fcf_fallback` describes the current FCF observation; `mixed_fcf_source_history` separately identifies mixed annual/TTM history. Empty quarterly TTM results safely retain annual fallback. Unenriched raw price input returns an empty baseline rather than failing.
+- **GBP/GBp scale decision from local evidence:** GBp prices are divided by 100 and relabelled GBP. Inspected GBp-labelled fundamentals (including RIO.L and SHEL.L) already contain major-unit values, so their numbers are not divided; only their currency label is normalized to GBP. A realistic RIO.L regression prevents the previous 100× distortion.
+- Normalized price/annual/quarterly currency sets are compared conservatively. Any unresolved mixed-report conflict marks affected ratios as `mismatch` and nulls them, even when the selected annual row alone appears consistent. CPG.L therefore has null ratios and no actionable baseline rather than silently ignoring its GBp quarterly row.
+- A separate `metadata_scale_mismatch` diagnostic covers cases where labels match but numeric scale does not (for example ADR/share-class or statement-currency problems). It requires calculated/metadata P/E and EPS to differ by more than 3× with offsetting log ratios within 0.25. Both current metric statuses become neutral while numbers and history remain visible for review. It does not invent an FX or ADR conversion. These are suspected mismatches, not proven provider errors.
+- Curated YAML overrides are restricted to configured watchlist tickers and require positive thresholds, metric-specific ordering, rationale, review date, and expiry date. FCF yield declares `unit: ratio` or `unit: percent`; analysis always uses ratios. Validation errors are surfaced instead of silently discarding the whole watchlist. Legacy alerts/alarms still load and were not translated into overrides; the local `config/landing_page.yaml` was not edited.
+- The mechanical `median_pe`/`fair_value` calculation remains in place for existing consumers until the coordinated cutover in feature 3; newly detected currency conflicts can correctly make its input ratios unavailable.
+- Maintainability follow-up: keep presentation logic out of `valuation_baseline.py`. If subsequent features add substantially more sampling or diagnostic rules, split pure monthly sampling from eligibility/status classification rather than expanding this module indefinitely.
+
+#### Local data spot-checks (as of 2026-12-22)
+
+| Case | Observed result |
+| --- | --- |
+| Stable/reference name — MSFT | P/E has 55 monthly observations from 9 reports; current 23.78 versus model Good/Fair 25.84/33.49, status `good`. FCF yield has 55 observations from 9 reports; current 1.77% versus 2.69%/2.37%, status `outside`, with mixed-source history disclosed. |
+| Persistent rerating — TSLA | Annual median P/E rose from 44.74 (2024) to 155.18 (2025) to 376.10 (2026). The sustained-extreme warning remains visible and all 48 valid monthly observations remain in the sample; current status is `outside`. |
+| Low-EPS year — AMZN | 2023 median P/E was negative (-477.22). Invalid negative P/E observations are excluded while the valid window is retained: 36 P/E months versus 48 FCF months, with `non_positive_eps_history`. Current negative FCF yield (-1.28%) is neutral. |
+| Split continuity — AI.PA | Around the 2024-06-10 1.1 split, P/E moved 31.83 → 31.43 → 31.02 over the surrounding sessions. Around 2026-06-08 it moved 30.13 → 29.89 → 30.44. No mechanical split step appeared. Current annual fundamentals are stale, so current status is neutral. |
+| Independent annual FCF — MUV2.DE | Current EPS is TTM with age 175 days while FCF is annual with age 356 days. The FCF row independently shows stale fundamentals and `annual_fcf_fallback`; both current statuses are neutral. |
+| Short history | CLNX.MC has 7 P/E months from 2 reports and FLTR.L has 1 FCF month from 1 report; both are model-unreliable/neutral. The shortest current core-watchlist P/E sample is AMZN with 36 months, so synthetic short-history tests remain essential. |
+| Compatible GBp units — RIO.L | Latest P/E is 9.79 and FCF yield 4.61%, with no scale-mismatch flag. Annual fundamentals are 352 days old, so current status remains neutral. |
+| Unresolved label conflict — CPG.L | USD prices coexist with annual USD and one GBp quarterly report. Both ratios are null, both baselines are neutral, and `currency_mismatch` is visible. |
+| Suspected numeric scale conflicts | TSM and LISP.SW are neutral with `metadata_scale_mismatch`; no automatic conversion was applied. Sixteen tickers across the full local universe received this review flag, so it must remain visibly diagnostic rather than being treated as proof of bad data. |
+
+#### Verification completed
+
+- `uv run pytest tests/test_valuation_baseline.py tests/test_metrics.py tests/test_split_normalization.py` — **81 passed**.
+- `uv run just check` — Ruff, formatting, and strict MyPy passed.
+- `uv run just test` — **149 passed**. Existing Polars `join_asof` sortedness warnings remain non-fatal and unchanged in scope.
+- `timeout 15s uv run just app` — Streamlit started successfully on port 8502; exit 124 was the expected smoke-test timeout.
+- Local loader spot-checks loaded 577,076 enriched price rows and produced 770 baseline rows (385 tickers × 2 metrics), including all 24 configured watchlist tickers. No Parquet files were written.
