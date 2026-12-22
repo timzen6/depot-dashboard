@@ -106,6 +106,7 @@ uv run just app
 - Vectorized currency conflict detection with Polars `group_by("ticker").agg(pl.col("currency").drop_nulls().unique())`; grouped-set tests preserve the previous conflict/null semantics without iterating over raw price rows in Python.
 - Partitioned each monthly metric sample once by ticker. Per-ticker lookup is now O(1), with schema-preserving empty samples and unchanged final ticker/metric ordering.
 - Moved `load_landing_page_config()` into each `load_data()` baseline build so override edits are read on cache refresh rather than frozen in `GlobalDataLoader.__init__`. A two-load regression verifies fresh overrides reach the engine.
+- Final polish: added optional `valuation_baseline` Good/Fair quantile configuration with validated defaults (`0.20/0.50` P/E and `0.80/0.50` FCF), while keeping the fixed display spread and 35-column schema unchanged. Expanded pipeline/staleness/metadata documentation and removed redundant diagnostic branches.
 
 #### Local data spot-checks (as of 2026-12-22)
 
@@ -136,3 +137,10 @@ uv run just app
 - `uv run just check` — Ruff, formatting, and strict MyPy passed.
 - `uv run just test` — **159 passed**.
 - Re-ran the full local loader as of 2026-12-22: 770×35 baseline rows in unchanged ticker/metric order. AI.PA, MUV2.DE, and RIO.L are now eligible under their source-specific limits, with annual FCF fallback still disclosed. No Parquet files were written.
+
+#### Final polish verification (2026-12-23)
+
+- `uv run pytest tests/test_valuation_baseline.py tests/test_metrics.py tests/test_split_normalization.py` — **101 passed**, including custom anchor quantiles, fixed display spreads, defaults, bounds, ordering, and loader pass-through.
+- `uv run just check` — Ruff, formatting, and strict MyPy passed.
+- `uv run just test` — **169 passed**.
+- Explicit schema assertion confirmed `BASELINE_SCHEMA` still has **35 columns**.
