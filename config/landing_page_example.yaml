@@ -82,6 +82,25 @@ watchlist_tickers:
   - RO.SW
   - NOVO-B.CO
 
+# Optional curated Good/Fair anchors for configured watchlist tickers. These are review
+# inputs, not price targets. Both dates are required; expired anchors use model levels.
+# FCF yields must declare their units: `percent` (2.5 = 2.5%) or `ratio` (0.025 = 2.5%).
+# valuation_overrides:
+#   MSFT:
+#     pe_ratio:
+#       good: 28.0
+#       fair: 34.0
+#       rationale: "Illustrative only; replace with the documented investment review."
+#       review_date: 2027-03-31
+#       expiry_date: 2027-12-31
+#     fcf_yield:
+#       good: 3.0
+#       fair: 2.5
+#       unit: percent
+#       rationale: "Illustrative only; replace with the documented investment review."
+#       review_date: 2027-03-31
+#       expiry_date: 2027-12-31
+
 price_alarms:
   - ticker: NOVO-B.CO
     level_1: 38

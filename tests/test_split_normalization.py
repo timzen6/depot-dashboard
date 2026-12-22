@@ -75,6 +75,7 @@ def make_metadata(shares_outstanding: float | None, factor: float | None = None)
             "forward_pe": [None],
             "forward_eps": [None],
             "trailing_eps": [999.0],  # must never override the calculated EPS
+            "trailing_pe": [None],
             "trailing_peg_ratio": [None],
             "revenue_growth": [None],
         },
@@ -82,6 +83,7 @@ def make_metadata(shares_outstanding: float | None, factor: float | None = None)
             "shares_outstanding": pl.Float64,
             "forward_pe": pl.Float64,
             "forward_eps": pl.Float64,
+            "trailing_pe": pl.Float64,
             "trailing_peg_ratio": pl.Float64,
             "revenue_growth": pl.Float64,
         },
@@ -563,6 +565,7 @@ def test_all_null_quarterly_fcf_falls_back_to_annual_keyence_case() -> None:
         {
             "ticker": [TICKER],
             "report_date": [date(2023, 12, 31)],
+            "currency": ["USD"],
             "diluted_eps": [EPS_PRE * 4],
             "diluted_average_shares": [SHARES_PRE],
             "basic_average_shares": [SHARES_PRE],

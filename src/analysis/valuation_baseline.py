@@ -1,0 +1,567 @@
+"""Shared historical valuation anchors, eligibility checks, and diagnostics.
+
+Monthly observations reduce daily noise but do not create independent earnings reports.
+Statement dates are used as report dates; this is diagnostic history, not a point-in-time
+backtest. FCF yields are ratios throughout this module (0.025 means 2.5%).
+"""
+
+import math
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Any, Literal
+
+import polars as pl
+
+Metric = Literal["pe_ratio", "fcf_yield"]
+ValuationStatus = Literal["good", "fair", "outside", "neutral"]
+
+METRICS: tuple[Metric, ...] = ("pe_ratio", "fcf_yield")
+MIN_MONTHLY_OBSERVATIONS = 12
+MIN_REPORT_COUNT = 2
+MIN_PRICE_OBSERVATIONS = 30
+MAX_PRICE_AGE_DAYS = 7
+MAX_FUNDAMENTAL_AGE_DAYS = 100
+EXTREME_PE_THRESHOLD = 100.0
+EXTREME_PE_MONTHS = 3
+DEPRESSED_EPS_RATIO = 0.5
+
+_REQUIRED_PRICE_COLUMNS = {
+    "ticker",
+    "date",
+    "close",
+    "currency",
+    "pe_ratio",
+    "fcf_yield",
+    "eps",
+    "fcf_shares",
+    "metric_date",
+    "fcf_metric_date",
+    "valuation_source",
+    "fcf_source",
+    "eps_currency",
+    "fcf_currency",
+    "pe_currency_status",
+    "fcf_currency_status",
+}
+
+BASELINE_SCHEMA: dict[str, Any] = {
+    "ticker": pl.Utf8,
+    "metric": pl.Utf8,
+    "as_of_date": pl.Date,
+    "price_date": pl.Date,
+    "price_currency": pl.Utf8,
+    "current_value": pl.Float64,
+    "current_report_date": pl.Date,
+    "current_source": pl.Utf8,
+    "current_data_lag_days": pl.Int64,
+    "current_currency": pl.Utf8,
+    "metadata_scale_mismatch": pl.Boolean,
+    "p20": pl.Float64,
+    "p35": pl.Float64,
+    "p50": pl.Float64,
+    "p65": pl.Float64,
+    "p80": pl.Float64,
+    "observation_count": pl.Int64,
+    "first_observation_date": pl.Date,
+    "last_observation_date": pl.Date,
+    "report_count": pl.Int64,
+    "model_good": pl.Float64,
+    "model_fair": pl.Float64,
+    "model_reliable": pl.Boolean,
+    "curated_good": pl.Float64,
+    "curated_fair": pl.Float64,
+    "curated_rationale": pl.Utf8,
+    "curated_review_date": pl.Date,
+    "curated_expiry_date": pl.Date,
+    "curated_active": pl.Boolean,
+    "good": pl.Float64,
+    "fair": pl.Float64,
+    "anchor_source": pl.Utf8,
+    "current_eligible": pl.Boolean,
+    "status": pl.Utf8,
+    "diagnostic_flags": pl.List(pl.Utf8),
+}
+
+
+@dataclass(frozen=True)
+class CuratedAnchor:
+    """Analysis-ready curated thresholds; FCF yield values must already be ratios."""
+
+    good: float
+    fair: float
+    rationale: str
+    review_date: date
+    expiry_date: date
+
+
+def empty_baseline() -> pl.DataFrame:
+    return pl.DataFrame(schema=BASELINE_SCHEMA)
+
+
+class ValuationBaselineEngine:
+    """Build one current baseline row per ticker and valuation metric."""
+
+    def calculate(
+        self,
+        prices: pl.DataFrame,
+        as_of: date | None = None,
+        overrides: Mapping[str, Mapping[str, CuratedAnchor]] | None = None,
+    ) -> pl.DataFrame:
+        if prices.is_empty() or not _REQUIRED_PRICE_COLUMNS.issubset(prices.columns):
+            return empty_baseline()
+
+        resolved_as_of = as_of or _as_date(prices["date"].max())
+        if resolved_as_of is None:
+            return empty_baseline()
+
+        curated = overrides or {}
+        available = prices.filter(pl.col("date") <= resolved_as_of).sort(["ticker", "date"])
+        if available.is_empty():
+            return empty_baseline()
+
+        window = available.filter(pl.col("date") >= _years_before(resolved_as_of, 5))
+        latest_rows = (
+            available.group_by("ticker", maintain_order=True)
+            .agg(pl.all().last())
+            .sort("ticker")
+            .to_dicts()
+        )
+        price_counts = dict(
+            window.group_by("ticker").agg(pl.col("date").count().alias("count")).iter_rows()
+        )
+        non_positive_eps_history = dict(
+            window.group_by("ticker")
+            .agg(
+                (pl.col("eps").filter(pl.col("eps") <= 0).count() > 0).alias(
+                    "non_positive_eps_history"
+                )
+            )
+            .iter_rows()
+        )
+        for latest in latest_rows:
+            latest["non_positive_eps_history"] = non_positive_eps_history.get(
+                latest["ticker"], False
+            )
+            latest["metadata_scale_mismatch"] = _metadata_scale_mismatch(latest)
+        monthly = {metric: _monthly_samples(window, metric) for metric in METRICS}
+
+        rows = [
+            self._build_row(
+                latest=latest,
+                metric=metric,
+                sample=monthly[metric].filter(pl.col("ticker") == latest["ticker"]),
+                as_of=resolved_as_of,
+                price_observation_count=price_counts.get(latest["ticker"], 0),
+                override=curated.get(latest["ticker"], {}).get(metric),
+            )
+            for latest in latest_rows
+            for metric in METRICS
+        ]
+        return pl.DataFrame(rows, schema=BASELINE_SCHEMA).sort(["ticker", "metric"])
+
+    def _build_row(
+        self,
+        latest: dict[str, Any],
+        metric: Metric,
+        sample: pl.DataFrame,
+        as_of: date,
+        price_observation_count: int,
+        override: CuratedAnchor | None,
+    ) -> dict[str, Any]:
+        value_column = metric
+        report_column = "metric_date" if metric == "pe_ratio" else "fcf_metric_date"
+        source_column = "valuation_source" if metric == "pe_ratio" else "fcf_source"
+        currency_column = "eps_currency" if metric == "pe_ratio" else "fcf_currency"
+        status_column = "pe_currency_status" if metric == "pe_ratio" else "fcf_currency_status"
+
+        price_date = _as_date(latest.get("date"))
+        report_date = _as_date(latest.get(report_column))
+        raw_current = latest.get(value_column)
+        current_value = _finite_float(raw_current)
+        current_lag = _days_between(price_date, report_date)
+        currency_status = latest.get(status_column) or "unknown"
+        current_source = latest.get(source_column) or "N/A"
+        close = _finite_float(latest.get("close"))
+        shares = _finite_float(latest.get("fcf_shares"))
+        scale_mismatch = bool(latest.get("metadata_scale_mismatch", False))
+
+        stats = _sample_stats(sample, value_column, report_column)
+        model_good, model_fair = _model_anchors(metric, stats)
+        model_reliable = _model_is_reliable(stats, model_good, model_fair)
+        curated_active = override is not None and as_of <= override.expiry_date
+        active_good = override.good if curated_active and override else model_good
+        active_fair = override.fair if curated_active and override else model_fair
+        anchor_source = (
+            "curated" if curated_active else "model" if model_good is not None else "none"
+        )
+
+        flags = _diagnostic_flags(
+            latest=latest,
+            sample=sample,
+            metric=metric,
+            stats=stats,
+            as_of=as_of,
+            price_date=price_date,
+            report_date=report_date,
+            current_lag=current_lag,
+            raw_current=raw_current,
+            current_value=current_value,
+            currency_status=currency_status,
+            current_source=current_source,
+            price_observation_count=price_observation_count,
+            model_reliable=model_reliable,
+            model_good=model_good,
+            model_fair=model_fair,
+            curated_active=curated_active,
+            active_good=active_good,
+            active_fair=active_fair,
+        )
+        current_eligible = _current_is_eligible(
+            metric=metric,
+            as_of=as_of,
+            price_date=price_date,
+            report_date=report_date,
+            current_lag=current_lag,
+            current_value=current_value,
+            currency_status=currency_status,
+            close=close,
+            shares=shares,
+            scale_mismatch=scale_mismatch,
+        )
+        status = _classify(
+            metric=metric,
+            current_value=current_value,
+            good=active_good,
+            fair=active_fair,
+            current_eligible=current_eligible,
+            anchor_source=anchor_source,
+            model_reliable=model_reliable,
+        )
+
+        return {
+            "ticker": latest["ticker"],
+            "metric": metric,
+            "as_of_date": as_of,
+            "price_date": price_date,
+            "price_currency": latest.get("currency"),
+            "current_value": current_value,
+            "current_report_date": report_date,
+            "current_source": current_source,
+            "current_data_lag_days": current_lag,
+            "current_currency": latest.get(currency_column),
+            "metadata_scale_mismatch": scale_mismatch,
+            **stats,
+            "model_good": model_good,
+            "model_fair": model_fair,
+            "model_reliable": model_reliable,
+            "curated_good": override.good if override else None,
+            "curated_fair": override.fair if override else None,
+            "curated_rationale": override.rationale if override else None,
+            "curated_review_date": override.review_date if override else None,
+            "curated_expiry_date": override.expiry_date if override else None,
+            "curated_active": curated_active,
+            "good": active_good,
+            "fair": active_fair,
+            "anchor_source": anchor_source,
+            "current_eligible": current_eligible,
+            "status": status,
+            "diagnostic_flags": flags,
+        }
+
+
+def _monthly_samples(prices: pl.DataFrame, metric: Metric) -> pl.DataFrame:
+    report_column = "metric_date" if metric == "pe_ratio" else "fcf_metric_date"
+    status_column = "pe_currency_status" if metric == "pe_ratio" else "fcf_currency_status"
+    valid = (
+        pl.col(metric).is_not_null()
+        & pl.col(metric).is_finite()
+        & (pl.col("close") > 0)
+        & pl.col("close").is_finite()
+        & pl.col(report_column).is_not_null()
+        & (pl.col(status_column) == "comparable")
+    )
+    if metric == "pe_ratio":
+        valid &= pl.col(metric) > 0
+    else:
+        valid &= (pl.col("fcf_shares") > 0) & pl.col("fcf_shares").is_finite()
+
+    return (
+        prices.filter(valid)
+        .with_columns(pl.col("date").dt.truncate("1mo").alias("_month"))
+        .sort(["ticker", "date"])
+        .group_by(["ticker", "_month"], maintain_order=True)
+        .agg(pl.all().last())
+        .sort(["ticker", "date"])
+    )
+
+
+def _sample_stats(sample: pl.DataFrame, value_column: str, report_column: str) -> dict[str, Any]:
+    if sample.is_empty():
+        return {
+            "p20": None,
+            "p35": None,
+            "p50": None,
+            "p65": None,
+            "p80": None,
+            "observation_count": 0,
+            "first_observation_date": None,
+            "last_observation_date": None,
+            "report_count": 0,
+        }
+
+    values = sample.select(
+        *[
+            pl.col(value_column).quantile(q, interpolation="linear").alias(f"p{int(q * 100)}")
+            for q in (0.2, 0.35, 0.5, 0.65, 0.8)
+        ],
+        pl.col(value_column).count().alias("observation_count"),
+        pl.col("date").min().alias("first_observation_date"),
+        pl.col("date").max().alias("last_observation_date"),
+        pl.col(report_column).n_unique().alias("report_count"),
+    ).row(0, named=True)
+    return dict(values)
+
+
+def _model_anchors(metric: Metric, stats: Mapping[str, Any]) -> tuple[float | None, float | None]:
+    if metric == "pe_ratio":
+        return _finite_float(stats["p20"]), _finite_float(stats["p50"])
+    return _finite_float(stats["p80"]), _finite_float(stats["p50"])
+
+
+def _model_is_reliable(stats: Mapping[str, Any], good: float | None, fair: float | None) -> bool:
+    if good is None or fair is None or _tied(good, fair) or _tied(stats["p20"], stats["p80"]):
+        return False
+    return (
+        int(stats["observation_count"]) >= MIN_MONTHLY_OBSERVATIONS
+        and int(stats["report_count"]) >= MIN_REPORT_COUNT
+    )
+
+
+def _diagnostic_flags(
+    *,
+    latest: Mapping[str, Any],
+    sample: pl.DataFrame,
+    metric: Metric,
+    stats: Mapping[str, Any],
+    as_of: date,
+    price_date: date | None,
+    report_date: date | None,
+    current_lag: int | None,
+    raw_current: Any,
+    current_value: float | None,
+    currency_status: str,
+    current_source: str,
+    price_observation_count: int,
+    model_reliable: bool,
+    model_good: float | None,
+    model_fair: float | None,
+    curated_active: bool,
+    active_good: float | None,
+    active_fair: float | None,
+) -> list[str]:
+    flags: list[str] = []
+    if price_observation_count < MIN_PRICE_OBSERVATIONS:
+        flags.append("sparse_price_history")
+    if stats["observation_count"] < MIN_MONTHLY_OBSERVATIONS:
+        flags.append("sparse_baseline")
+    if stats["report_count"] < MIN_REPORT_COUNT:
+        flags.append("sparse_report_history")
+    if not model_reliable and model_good is not None and _tied(model_good, model_fair):
+        flags.append("tied_baseline")
+    elif not model_reliable and model_good is not None and _tied(stats["p20"], stats["p80"]):
+        flags.append("tied_baseline")
+    if (
+        metric == "fcf_yield"
+        and model_good is not None
+        and model_fair is not None
+        and (model_good <= 0 or model_fair <= 0)
+    ):
+        flags.append("non_positive_model_anchors")
+    if price_date is None or (as_of - price_date).days > MAX_PRICE_AGE_DAYS:
+        flags.append("stale_price")
+    if report_date is None:
+        flags.append("missing_fundamentals")
+    elif current_lag is None or current_lag < 0:
+        flags.append("invalid_fundamental_date")
+    elif current_lag > MAX_FUNDAMENTAL_AGE_DAYS:
+        flags.append("stale_fundamentals")
+    if currency_status == "mismatch":
+        flags.append("currency_mismatch")
+    elif currency_status != "comparable":
+        flags.append("currency_unknown")
+    if latest.get("metadata_scale_mismatch", False):
+        flags.append("metadata_scale_mismatch")
+    if metric == "pe_ratio" and latest.get("non_positive_eps_history", False):
+        flags.append("non_positive_eps_history")
+    if raw_current is not None and current_value is None:
+        flags.append("nonfinite_current_metric")
+    elif current_value is None:
+        flags.append("missing_current_metric")
+    elif current_value <= 0:
+        flags.append("non_positive_pe" if metric == "pe_ratio" else "non_positive_fcf_yield")
+    if metric == "fcf_yield":
+        if current_source == "Annual":
+            flags.append("annual_fcf_fallback")
+        if not sample.is_empty():
+            sample_sources = set(sample["fcf_source"].drop_nulls().unique().to_list())
+            if {"Annual", "TTM"}.issubset(sample_sources):
+                flags.append("mixed_fcf_source_history")
+    if curated_active and active_good is not None and _tied(active_good, active_fair):
+        flags.append("tied_curated_anchors")
+    if metric == "pe_ratio":
+        flags.extend(_pe_diagnostics(latest, sample, current_value))
+    return list(dict.fromkeys(flags))
+
+
+def _pe_diagnostics(
+    latest: Mapping[str, Any], sample: pl.DataFrame, current_value: float | None
+) -> list[str]:
+    flags: list[str] = []
+    current_eps = _finite_float(latest.get("eps"))
+    if current_eps is not None and current_eps <= 0:
+        flags.append("non_positive_eps")
+    elif current_eps is not None and not sample.is_empty():
+        historical_median = sample.select(pl.col("eps").filter(pl.col("eps") > 0).median()).item()
+        if (
+            historical_median is not None
+            and math.isfinite(historical_median)
+            and historical_median > 0
+            and current_eps < DEPRESSED_EPS_RATIO * historical_median
+        ):
+            flags.append("depressed_eps")
+
+    recent = sample.sort("date").tail(EXTREME_PE_MONTHS)["pe_ratio"].to_list()
+    if len(recent) == EXTREME_PE_MONTHS and all(
+        value is not None and value > EXTREME_PE_THRESHOLD for value in recent
+    ):
+        flags.append("sustained_extreme_pe")
+    if current_value is not None and current_value <= 0 and current_eps is None:
+        flags.append("invalid_eps")
+    return flags
+
+
+def _metadata_scale_mismatch(latest: Mapping[str, Any]) -> bool:
+    calculated_pe = _finite_float(latest.get("pe_ratio"))
+    metadata_pe = _finite_float(latest.get("metadata_trailing_pe"))
+    calculated_eps = _finite_float(latest.get("eps"))
+    metadata_eps = _finite_float(latest.get("metadata_trailing_eps"))
+    if (
+        calculated_pe is None
+        or metadata_pe is None
+        or calculated_eps is None
+        or metadata_eps is None
+        or calculated_pe <= 0
+        or metadata_pe <= 0
+        or calculated_eps <= 0
+        or metadata_eps <= 0
+    ):
+        return False
+
+    pe_log_ratio = math.log(calculated_pe / metadata_pe)
+    eps_log_ratio = math.log(calculated_eps / metadata_eps)
+    return (
+        abs(pe_log_ratio) > math.log(3)
+        and abs(eps_log_ratio) > math.log(3)
+        and abs(pe_log_ratio + eps_log_ratio) <= 0.25
+    )
+
+
+def _current_is_eligible(
+    *,
+    metric: Metric,
+    as_of: date,
+    price_date: date | None,
+    report_date: date | None,
+    current_lag: int | None,
+    current_value: float | None,
+    currency_status: str,
+    close: float | None,
+    shares: float | None,
+    scale_mismatch: bool,
+) -> bool:
+    if (
+        scale_mismatch
+        or price_date is None
+        or report_date is None
+        or current_lag is None
+        or current_value is None
+        or current_value <= 0
+        or close is None
+        or close <= 0
+        or currency_status != "comparable"
+        or not 0 <= current_lag <= MAX_FUNDAMENTAL_AGE_DAYS
+        or (as_of - price_date).days > MAX_PRICE_AGE_DAYS
+    ):
+        return False
+    return metric == "pe_ratio" or (shares is not None and shares > 0)
+
+
+def _classify(
+    *,
+    metric: Metric,
+    current_value: float | None,
+    good: float | None,
+    fair: float | None,
+    current_eligible: bool,
+    anchor_source: str,
+    model_reliable: bool,
+) -> ValuationStatus:
+    if (
+        not current_eligible
+        or current_value is None
+        or good is None
+        or fair is None
+        or good <= 0
+        or fair <= 0
+        or _tied(good, fair)
+        or (anchor_source == "model" and not model_reliable)
+    ):
+        return "neutral"
+    if metric == "pe_ratio":
+        if current_value <= good:
+            return "good"
+        if current_value <= fair:
+            return "fair"
+        return "outside"
+    if current_value >= good:
+        return "good"
+    if current_value >= fair:
+        return "fair"
+    return "outside"
+
+
+def _years_before(value: date, years: int) -> date:
+    try:
+        return value.replace(year=value.year - years)
+    except ValueError:
+        return value.replace(year=value.year - years, day=28)
+
+
+def _as_date(value: Any) -> date | None:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    return None
+
+
+def _finite_float(value: Any) -> float | None:
+    if not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return float(value)
+
+
+def _days_between(later: date | None, earlier: date | None) -> int | None:
+    if later is None or earlier is None:
+        return None
+    return (later - earlier).days
+
+
+def _tied(first: Any, second: Any) -> bool:
+    left, right = _finite_float(first), _finite_float(second)
+    return (
+        left is not None
+        and right is not None
+        and math.isclose(left, right, rel_tol=1e-12, abs_tol=1e-12)
+    )

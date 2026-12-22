@@ -1,10 +1,11 @@
 ### src/config/landing_page.py
+from datetime import date
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Self
 
 import yaml
 from loguru import logger
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 
 # --- Factor Models ---
@@ -89,6 +90,57 @@ class PriceAlarmDefinition(BaseModel):
     price_type: Literal["close", "low", "high"] = "close"
 
 
+# --- Curated valuation anchors ---
+class ValuationOverrideBase(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    good: float = Field(gt=0)
+    fair: float = Field(gt=0)
+    rationale: str = Field(min_length=1)
+    review_date: date
+    expiry_date: date
+
+    @model_validator(mode="after")
+    def validate_review_dates(self) -> Self:
+        if self.review_date > self.expiry_date:
+            raise ValueError("review_date must be on or before expiry_date")
+        return self
+
+
+class PeValuationOverride(ValuationOverrideBase):
+    @model_validator(mode="after")
+    def validate_ordering(self) -> Self:
+        if self.good > self.fair:
+            raise ValueError("P/E good threshold must be less than or equal to fair")
+        return self
+
+
+class FcfYieldValuationOverride(ValuationOverrideBase):
+    # YAML percentages are converted to ratios before they reach the analysis engine.
+    unit: Literal["ratio", "percent"]
+
+    @model_validator(mode="after")
+    def validate_ordering(self) -> Self:
+        if self.good < self.fair:
+            raise ValueError("FCF yield good threshold must be greater than or equal to fair")
+        return self
+
+    @property
+    def good_ratio(self) -> float:
+        return self.good / 100 if self.unit == "percent" else self.good
+
+    @property
+    def fair_ratio(self) -> float:
+        return self.fair / 100 if self.unit == "percent" else self.fair
+
+
+class TickerValuationOverrides(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    pe_ratio: PeValuationOverride | None = None
+    fcf_yield: FcfYieldValuationOverride | None = None
+
+
 # --- ROOT CONFIG ---
 class LandingPageConfig(BaseModel):
     """
@@ -104,6 +156,17 @@ class LandingPageConfig(BaseModel):
     watchlist_tickers: list[str] = Field(default_factory=list)
     alerts: list[AlertDefinition] = Field(default_factory=list)
     price_alarms: list[PriceAlarmDefinition] = Field(default_factory=list)
+    valuation_overrides: dict[str, TickerValuationOverrides] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_override_tickers(self) -> Self:
+        unknown_tickers = set(self.valuation_overrides) - set(self.watchlist_tickers)
+        if unknown_tickers:
+            raise ValueError(
+                "Valuation overrides require configured watchlist tickers: "
+                + ", ".join(sorted(unknown_tickers))
+            )
+        return self
 
 
 def load_landing_page_config(
@@ -118,6 +181,9 @@ def load_landing_page_config(
             raw_data = yaml.safe_load(f) or {}
         return LandingPageConfig(**raw_data)
 
+    except ValidationError as e:
+        logger.error(f"Invalid landing page config: {e}")
+        raise
     except Exception as e:
         logger.error(f"Failed to load landing page config: {e}")
         return LandingPageConfig()

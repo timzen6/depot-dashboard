@@ -80,6 +80,7 @@ def make_metadata_df() -> pl.DataFrame:
             "forward_pe": [20.0],
             "forward_eps": [1.5],
             "trailing_eps": [1.4],
+            "trailing_pe": [20.0],
             "trailing_peg_ratio": [1.5],
             "revenue_growth": [0.05],
         }
@@ -91,6 +92,7 @@ def make_annual_df(**overrides: Any) -> pl.DataFrame:
     row: dict[str, Any] = {
         "ticker": "TEST",
         "report_date": date(2025, 12, 31),
+        "currency": "USD",
         "diluted_eps": 1.4,
         "diluted_average_shares": 10.0,
         "revenue": 100.0,
@@ -227,3 +229,173 @@ def test_ttm_rows_without_pnl_are_dropped() -> None:
     df = make_quarterly_df(revenue=[100.0, 110.0, 120.0, None], net_income=[10.0, 11.0, 12.0, None])
     result = TTMEngine().calculate_ttm_history(df)
     assert result.is_empty()
+
+
+def test_fcf_provenance_and_share_basis_are_independent_from_eps() -> None:
+    annual = make_annual_df(report_date=date(2024, 12, 31))
+    quarterly = make_quarterly_df().with_columns(
+        pl.lit(None, dtype=pl.Float64).alias("free_cash_flow"),
+        pl.lit(20.0).alias("diluted_average_shares"),
+        pl.lit(20.0).alias("basic_average_shares"),
+    )
+
+    result = MetricsEngine().calculate_valuation_metrics(
+        metadata=make_metadata_df(),
+        df_prices=make_prices_df(),
+        df_annual=annual,
+        df_quarterly=quarterly,
+    )
+    row = result.row(0, named=True)
+    assert row["valuation_source"] == "TTM"
+    assert row["fcf_source"] == "Annual"
+    assert row["metric_date"] == date(2025, 12, 31)
+    assert row["fcf_metric_date"] == date(2024, 12, 31)
+    assert row["data_lag_days"] == 2
+    assert row["fcf_data_lag_days"] == 367
+    assert row["diluted_average_shares"] == 20.0
+    assert row["fcf_shares"] == 10.0
+    assert row["fcf_yield"] == pytest.approx(0.2)
+
+
+def test_compatible_gbp_and_gbp_pence_are_normalized() -> None:
+    prices = make_prices_df(
+        ticker="TEST.L",
+        currency="GBp",
+        open=2500.0,
+        high=2500.0,
+        low=2500.0,
+        close=2500.0,
+        adj_close=2500.0,
+    )
+    # Local GBp fundamentals are already major-unit values; only the price is in pence.
+    annual = make_annual_df(
+        ticker="TEST.L",
+        currency="GBp",
+        diluted_eps=1.0,
+        free_cash_flow=10.0,
+    )
+    metadata = make_metadata_df().with_columns(pl.lit("TEST.L").alias("ticker"))
+
+    result = MetricsEngine().calculate_valuation_metrics(
+        metadata=metadata,
+        df_prices=prices,
+        df_annual=annual,
+    )
+    row = result.row(0, named=True)
+    assert row["close"] == 25.0
+    assert row["eps"] == 1.0
+    assert row["fcf"] == 10.0
+    assert row["eps_currency"] == "GBP"
+    assert row["fcf_currency"] == "GBP"
+    assert row["pe_currency_status"] == "comparable"
+    assert row["fcf_currency_status"] == "comparable"
+    assert row["pe_ratio"] == pytest.approx(25.0)
+    assert row["fcf_yield"] == pytest.approx(0.04)
+
+
+def test_unresolved_currency_mismatch_withholds_valuation_ratios() -> None:
+    annual = make_annual_df(currency="GBp", diluted_eps=1.0, free_cash_flow=10.0)
+
+    result = MetricsEngine().calculate_valuation_metrics(
+        metadata=make_metadata_df(),
+        df_prices=make_prices_df(currency="USD", close=25.0),
+        df_annual=annual,
+    )
+    row = result.row(0, named=True)
+    assert row["currency"] == "USD"
+    assert row["eps_currency"] == "GBP"
+    assert row["fcf_currency"] == "GBP"
+    assert row["pe_currency_status"] == "mismatch"
+    assert row["fcf_currency_status"] == "mismatch"
+    assert row["pe_ratio"] is None
+    assert row["fcf_yield"] is None
+
+
+def test_gbp_pence_price_with_major_unit_fundamentals_preserves_scale() -> None:
+    engine = MetricsEngine()
+    prices = make_prices_df(
+        ticker="RIO.L",
+        currency="GBp",
+        open=6003.0,
+        high=6003.0,
+        low=6003.0,
+        close=6003.0,
+        adj_close=6003.0,
+    )
+    annual = make_annual_df(
+        ticker="RIO.L",
+        currency="GBp",
+        net_income=9_966_000_000.0,
+        diluted_eps=None,
+        basic_eps=None,
+        free_cash_flow=4_497_000_000.0,
+        diluted_average_shares=1_624_781_958.0,
+        basic_average_shares=1_624_781_958.0,
+    )
+    annual = engine.calculate_fundamental_metrics(annual)
+    metadata = make_metadata_df().with_columns(pl.lit("RIO.L").alias("ticker"))
+
+    result = engine.calculate_valuation_metrics(
+        metadata=metadata,
+        df_prices=prices,
+        df_annual=annual,
+    )
+    row = result.row(0, named=True)
+    expected_eps = 9_966_000_000.0 / 1_624_781_958.0
+    assert row["close"] == 60.03
+    assert row["eps"] == pytest.approx(expected_eps)
+    assert row["fcf"] == 4_497_000_000.0
+    assert row["pe_ratio"] == pytest.approx(60.03 / expected_eps)
+    assert row["fcf_yield"] == pytest.approx(4_497_000_000.0 / 1_624_781_958.0 / 60.03)
+
+
+def test_mixed_report_currencies_conflict_even_without_quarterly_ttm() -> None:
+    annual = make_annual_df(ticker="CPG.L", currency="USD", diluted_eps=1.1)
+    quarterly = pl.DataFrame(
+        {
+            "ticker": ["CPG.L"] * 4,
+            "report_date": [
+                date(2024, 9, 30),
+                date(2025, 3, 31),
+                date(2025, 9, 30),
+                date(2026, 3, 31),
+            ],
+            "currency": ["GBp", "USD", "USD", "USD"],
+            "period_type": ["quarterly"] * 4,
+            "revenue": [None] * 4,
+            "net_income": [None] * 4,
+            "free_cash_flow": [None] * 4,
+            "diluted_eps": [None] * 4,
+            "diluted_average_shares": [1_697_000_000.0] * 4,
+            "basic_average_shares": [1_697_000_000.0] * 4,
+        }
+    )
+    metadata = make_metadata_df().with_columns(pl.lit("CPG.L").alias("ticker"))
+
+    result = MetricsEngine().calculate_valuation_metrics(
+        metadata=metadata,
+        df_prices=make_prices_df(ticker="CPG.L", currency="USD", close=36.75),
+        df_annual=annual,
+        df_quarterly=quarterly,
+    )
+    row = result.row(0, named=True)
+    assert row["valuation_source"] == "Annual"
+    assert row["fcf_source"] == "Annual"
+    assert row["fundamental_currency_conflict"] is True
+    assert row["pe_currency_status"] == "mismatch"
+    assert row["fcf_currency_status"] == "mismatch"
+    assert row["pe_ratio"] is None
+    assert row["fcf_yield"] is None
+
+
+def test_unknown_fundamental_currency_withholds_valuation_ratios() -> None:
+    result = MetricsEngine().calculate_valuation_metrics(
+        metadata=make_metadata_df(),
+        df_prices=make_prices_df(),
+        df_annual=make_annual_df(currency=None),
+    )
+    row = result.row(0, named=True)
+    assert row["pe_currency_status"] == "unknown"
+    assert row["fcf_currency_status"] == "unknown"
+    assert row["pe_ratio"] is None
+    assert row["fcf_yield"] is None
