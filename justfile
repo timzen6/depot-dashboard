@@ -39,7 +39,7 @@ snapshot:
 
 # Run tests (e.g. just test -k foo)
 test *args:
-    uv run pytest {{args}}
+    uv run pytest -q --tb=short {{args}}
 
 # Launch the Streamlit dashboard
 app:

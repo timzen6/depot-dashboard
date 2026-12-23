@@ -2,10 +2,6 @@
   "$schema": "https://opencode.ai/config.json",
   // Default model for the build agent.
   "model": "mistral/mistral-5-flash",
-  // Always-on instruction files — repo invariants live here (AGENTS.md), not in skills
-  "instructions": [
-    "AGENTS.md"
-  ],
   "agents": {
     // Lightweight built-in title generation (V2 replacement for small_model).
     "title": {
@@ -69,11 +65,8 @@
     { "action": "shell", "resource": "wc *", "effect": "allow" },
     { "action": "shell", "resource": "pwd", "effect": "allow" },
     { "action": "shell", "resource": "which *", "effect": "allow" },
-    { "action": "shell", "resource": "git status", "effect": "allow" },
     { "action": "shell", "resource": "git status *", "effect": "allow" },
-    { "action": "shell", "resource": "git diff", "effect": "allow" },
     { "action": "shell", "resource": "git diff *", "effect": "allow" },
-    { "action": "shell", "resource": "git log", "effect": "allow" },
     { "action": "shell", "resource": "git log *", "effect": "allow" },
     { "action": "shell", "resource": "git show *", "effect": "allow" },
     { "action": "shell", "resource": "git branch", "effect": "allow" },
@@ -98,7 +91,6 @@
     { "action": "shell", "resource": "uv run just check*", "effect": "allow" },
     { "action": "shell", "resource": "uv run just test*", "effect": "allow" },
     { "action": "shell", "resource": "uv run pytest*", "effect": "allow" },
-    { "action": "shell", "resource": "uv run ruff check*", "effect": "allow" },
     { "action": "shell", "resource": "uv run ruff format --check*", "effect": "allow" },
     { "action": "shell", "resource": "uv run mypy*", "effect": "allow" },
     { "action": "shell", "resource": "uv run just verify", "effect": "allow" },

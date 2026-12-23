@@ -1,10 +1,13 @@
+import json
+import sys
 from pathlib import Path
 
 import polars as pl
+import pytest
 
 from src.config.models import Portfolio, PortfoliosConfig, PortfolioType, Position
 from src.config.settings import AppSettings, Config, UniverseConfig
-from src.inspection import inspect_currency, inspect_portfolio, inspect_schema
+from src.inspection import inspect_currency, inspect_portfolio, inspect_schema, main
 
 
 def make_config(settings: AppSettings) -> Config:
@@ -80,3 +83,18 @@ def test_portfolio_defaults_are_matched_against_display_names() -> None:
 
     config.settings.default_portfolio_filter.append("Missing")
     assert inspect_portfolio(config)["missing_defaults"] == ["Missing"]
+
+
+def test_portfolio_cli_prints_json_before_exiting_nonzero_for_missing_defaults(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = make_config(AppSettings(default_portfolio="Missing"))
+    monkeypatch.setattr("src.inspection.load_config", lambda: config)
+    monkeypatch.setattr(sys, "argv", ["src.inspection", "portfolio"])
+
+    with pytest.raises(SystemExit) as exc_info:
+        main()
+
+    assert exc_info.value.code == 1
+    output = json.loads(capsys.readouterr().out)
+    assert output["missing_defaults"] == ["Missing"]

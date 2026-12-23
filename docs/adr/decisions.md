@@ -16,6 +16,7 @@
 - **Strategy:** Map raw yfinance dicts immediately to strict Pydantic models.
 
 ## 004. Fundamentals Schema: Long Format
+- **Status:** **Superseded** by the current wide-format fundamentals schema; see the [domain models](../../src/core/domain_models.py) and [domain model architecture](../domain-model.md).
 - **Decision:** Store fundamentals as `[date, metric, value, period]`.
 - **Why:** Simplifies aggregation (e.g., TTM calculation) significantly compared to wide tables with changing columns.
 
