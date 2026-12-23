@@ -77,7 +77,10 @@ python_files = "test_*.py"
 python_functions = "test_*"
 
 [tool.devkit]
-context_docs = ["README.md", "docs/adr/decisions.md"]
+context_docs = [
+    "README.md",
+    "docs/adr/decisions.md",
+]
 output_dir = "llm_inputs"
 pr_diff_excludes = ["uv.lock", "data/*", "llm_inputs/*"]
 base_branch = "origin/main"

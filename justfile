@@ -65,6 +65,10 @@ inspect-portfolio:
 get-context:
     devkit context
 
+# Bundle agent instructions and OpenCode files into a Markdown payload (global devkit CLI)
+agent-context:
+    devkit context --files AGENTS.md opencode.jsonc .opencode/commands/* .opencode/skills/*/* pyproject.toml
+
 # Export GitHub Project items to llm_inputs/project_items.json (global devkit CLI)
 project-export:
     devkit project-export 1
