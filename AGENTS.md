@@ -12,9 +12,9 @@ duplicate that content here.
 ## AI Collaboration & Git Rules
 
 - **Directness:** Skip pleasantries and apologies. Jump straight into the solution. Do not explain basic Python concepts.
-- **Read-first strategy:** Gather full context using read-only tools (`read`, `glob`, `grep`, `ls`, `cat`, `git status/diff/log`) before proposing or executing any file edits or write commands. Exhaust read-only investigation before asking for write permissions.
+- **Read-first strategy:** Gather full context using read-only tools (`read`, `glob`, `grep`, `ls`, `git status/diff/log`) before proposing or executing any file edits or write commands. Exhaust read-only investigation before asking for write permissions.
 - **Fail-fast on tools & auth:** If an external CLI, login, or platform command (e.g., `gh`, git remote, cloud auth) fails or hangs, retry at most **once**. If it still fails, stop immediately and ask the user for help instead of looping.
-- **Clean bash commands:** The bash tool already runs in the repository root — never prepend `cd <path> &&` to commands. Run allowlisted commands directly (e.g. `uv run just check`, `uv run just test`) without chaining (`&&`, `;`) or piping through `tail`/`head`.
+- **Clean bash commands:** The bash tool already runs in the repository root — never prepend `cd <path> &&` to commands. Run allowlisted commands directly (for example, `uv run just verify`) without chaining (`&&`, `;`) or piping through `tail`/`head`.
 - **Git hygiene:**
   - Always use **Conventional Commits** (`feat:`, `fix:`, `chore:`, `docs:`, `refactor:`, `test:`).
   - **Never commit directly to `main`.** All work happens on a feature branch (`feat/<issue>-<slug>`, `fix/<issue>-<slug>`, `chore/<slug>`) and lands via a Pull Request — this includes plan files in `docs/work/plans/`; there is no exception for committing plans to `main`.
@@ -22,7 +22,7 @@ duplicate that content here.
   - **Stay on the existing branch for follow-ups:** PR review feedback and follow-up fixes for an open PR/issue go on the existing feature branch and are pushed there — never open a second branch for them.
   - Never run blind `git add .` or `git add -A`. Stage modified files explicitly (`git add <file>`).
   - **Never stage or modify** files inside `docs/work/ideas/` unless the user explicitly asks you to.
-- **Verify before finishing:** Always run `uv run just check && uv run just test` after code changes and fix any failures before handing over or opening a PR.
+- **Verify before finishing:** Always run `uv run just verify` after code changes and fix any failures before handing over or opening a PR.
 
 ## Core Engineering Conventions
 
@@ -32,7 +32,7 @@ duplicate that content here.
 - **Pandas:** Only allowed at the I/O boundary. Convert to Polars immediately.
 
 ### 2. Configuration
-- Use **pydantic-settings** (`BaseSettings`) in `src/settings.py` for validated configuration (env vars / `.env` files), not ad-hoc dicts.
+- Use **pydantic-settings** (`BaseSettings`) for environment configuration in `src/core/config.py`; keep YAML/domain configuration in `src/config/settings.py`, not ad-hoc dicts.
 
 ### 3. Logging
 - Use **loguru**, **initialized once** at the application entrypoint (`src/main.py` / app start script). Import and use the logger everywhere — never reconfigure it inside modules.
@@ -51,23 +51,14 @@ duplicate that content here.
 - **KISS & YAGNI:** Don't overengineer. Keep solutions as simple as possible and build only what is actually needed — avoid excessive try/catch blocks and defensive checks; let errors surface. Strive for readability over precautions.
 - **Suggest refactorings:** When extending a file makes it noticeably more complex, or functionality gets duplicated, proactively **suggest a refactoring** (extract a function, module, or page) instead of piling on more code.
 
-## Optional Streamlit MVC (`src/app/`)
-
-The template ships an **optional** Streamlit UI skeleton in `src/app/`. In pure-Python
-projects this whole directory (plus the `ui` extra and `.streamlit/`) can be removed.
-
-- **When to use:** Apply the MVC split when a page actually needs the separation. **Very simple pages can skip MVC** and be implemented in a single file (e.g., directly in the page script).
-- **Pages (`src/app/pages/` + entry script `src/app/00_Startpage.py`):** Thin controllers / entrypoints. NO calculation logic — they wire logic to views and stay minimal.
-- **Logic (`src/app/logic/`):** Pure-Python data fetching, caching, and processing. No `st.*` calls; returns clean Polars DataFrames or plain data.
-- **Views (`src/app/views/`):** Pure UI rendering (Streamlit widgets, Plotly). Receives prepared data; NEVER reads files directly.
-- **Organization rule:** simple feature → single file (e.g., `logic/overview.py` + `views/overview.py`); complex feature → subdirectory package with `__init__.py` (e.g., `logic/stock_detail/`).
+For optional Streamlit MVC conventions, follow `.opencode/skills/streamlit-mvc/SKILL.md`.
 
 ---
 
 ## Project-Specific Rules
 
 - **Project context:** Local High-Conviction Portfolio Dashboard ("Quality Core") — project overview, tech stack, and high-level architecture live in [README.md](README.md); do not duplicate that content here.
-- **Architecture:** `src/core/` holds the domain models (source of truth), `src/etl/` the extract → validate → load pipelines, `src/analysis/` pure financial math & metrics, and `src/app/` the Streamlit UI. This repo **uses the Optional Streamlit MVC layout** from the generic section above (`src/app/pages` + `src/app/logic` + `src/app/views`). Declarative strategy definitions live in `config/` (YAML); the local Parquet data lake lives in `data/` (atomic writes). Domain entities & enums: see [docs/domain-model.md](docs/domain-model.md).
+- **Architecture:** `src/core/` holds the domain models (source of truth), `src/etl/` the extract → validate → load pipelines, `src/analysis/` pure financial math & metrics, and `src/app/` the Streamlit UI. This repo **uses the Optional Streamlit MVC layout** described in `.opencode/skills/streamlit-mvc/SKILL.md` (`src/app/pages` + `src/app/logic` + `src/app/views`). Declarative strategy definitions live in `config/` (YAML); the local Parquet data lake lives in `data/` (atomic writes). Domain entities & enums: see [docs/domain-model.md](docs/domain-model.md).
 - **Finance conventions:**
   - TTM coalescing engine merges mixed-frequency fundamentals (annual + quarterly); stale data is flagged via "data age" (>100 days).
   - Pydantic models are the strict validation / anti-corruption layer at ingestion — yfinance fields are unstable, so validate at the boundary before data reaches the Parquet lake.

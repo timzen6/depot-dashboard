@@ -1,81 +1,110 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  // Default model for the build agent; small_model handles lightweight tasks (titles, summaries)
+  // Default model for the build agent.
   "model": "mistral/mistral-5-flash",
-  "small_model": "mistral/mistral-5-nano",
   // Always-on instruction files — repo invariants live here (AGENTS.md), not in skills
   "instructions": [
     "AGENTS.md"
   ],
-  "agent": {
-    // Default build agent may edit/write without asking; the plan agent stays read-only
+  "agents": {
+    // Lightweight built-in title generation (V2 replacement for small_model).
+    "title": {
+      "model": "mistral/mistral-5-nano"
+    },
+    // The build agent may edit project files without an extra prompt.
     "build": {
-      "permission": {
-        "edit": "allow",
-        "write": "allow"
-      }
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "allow" },
+        // Last-match agent rules override the wildcard; repeat sensitive denies explicitly.
+        { "action": "edit", "resource": ".env", "effect": "deny" },
+        { "action": "edit", "resource": ".env.*", "effect": "deny" },
+        { "action": "edit", "resource": ".env.example", "effect": "allow" },
+        { "action": "edit", "resource": "**/.env*", "effect": "deny" },
+        { "action": "edit", "resource": "**/.git/**", "effect": "deny" },
+        { "action": "edit", "resource": "~/.ssh/**", "effect": "deny" },
+        { "action": "edit", "resource": "~/.aws/**", "effect": "deny" },
+        { "action": "edit", "resource": "/etc/**", "effect": "deny" }
+      ]
     }
   },
-  "permission": {
-    "read": {
-      "*": "allow",
-      // Never auto-read secrets
-      "*.env": "ask",
-      "*.env.*": "ask",
-      "*.env.example": "allow"
-    },
-    "glob": "allow",
-    "grep": "allow",
-    // File edits outside the build agent require approval
-    "edit": "ask",
-    "list": "allow",
-    "bash": {
-      // Default: ask. Only the allowlisted read-only / verification commands below run freely
-      "*": "ask",
-      // Read-only file inspection
-      "ls": "allow",
-      "ls *": "allow",
-      "find *": "allow",
-      "grep *": "allow",
-      "rg *": "allow",
-      "cat *": "allow",
-      "head *": "allow",
-      "tail *": "allow",
-      "wc *": "allow",
-      "echo *": "allow",
-      "pwd": "allow",
-      "which *": "allow",
-      // Read-only git inspection
-      "git status": "allow",
-      "git status *": "allow",
-      "git diff": "allow",
-      "git diff *": "allow",
-      "git log": "allow",
-      "git log *": "allow",
-      "git show *": "allow",
-      "git branch": "allow",
-      "git branch --list*": "allow",
-      "git branch -a*": "allow",
-      "git branch -r*": "allow",
-      "git remote -v": "allow",
-      "git fetch origin main": "allow",
-      // Read-only gh commands (issues, PRs, CI runs — /fix-ci uses gh run*)
-      "gh issue list*": "allow",
-      "gh issue view *": "allow",
-      "gh pr status*": "allow",
-      "gh pr list*": "allow",
-      "gh pr view *": "allow",
-      "gh pr diff *": "allow",
-      "gh run list*": "allow",
-      "gh run view*": "allow",
-      "gh api repos/timzen6/py-project-template/*": "allow",
-      // Local verification commands
-      "uv run just check*": "allow",
-      "uv run just test*": "allow",
-      "uv run pytest*": "allow",
-      "uv run ruff check*": "allow",
-      "uv run ruff format --check*": "allow",
-      "uv run mypy*": "allow"
-    }
-  }
+  "permissions": [
+    // Sensitive files are denied; native read/glob/grep tools are the normal inspection path.
+    { "action": "read", "resource": "*", "effect": "allow" },
+    { "action": "read", "resource": ".env", "effect": "deny" },
+    { "action": "read", "resource": ".env.*", "effect": "deny" },
+    { "action": "read", "resource": "**/.env", "effect": "deny" },
+    { "action": "read", "resource": "**/.env.*", "effect": "deny" },
+    { "action": "read", "resource": "**/.git/**", "effect": "deny" },
+    { "action": "read", "resource": "~/.ssh/**", "effect": "deny" },
+    { "action": "read", "resource": "~/.aws/**", "effect": "deny" },
+    { "action": "read", "resource": "/etc/shadow", "effect": "deny" },
+    { "action": "read", "resource": "/etc/sudoers*", "effect": "deny" },
+    { "action": "read", "resource": ".env.example", "effect": "allow" },
+    { "action": "read", "resource": "**/.env.example", "effect": "allow" },
+
+    { "action": "edit", "resource": "*", "effect": "ask" },
+    { "action": "edit", "resource": ".env", "effect": "deny" },
+    { "action": "edit", "resource": ".env.*", "effect": "deny" },
+    { "action": "edit", "resource": "**/.env", "effect": "deny" },
+    { "action": "edit", "resource": "**/.env.*", "effect": "deny" },
+    { "action": "edit", "resource": "**/.git/**", "effect": "deny" },
+    { "action": "edit", "resource": "~/.ssh/**", "effect": "deny" },
+    { "action": "edit", "resource": "~/.aws/**", "effect": "deny" },
+    { "action": "edit", "resource": "/etc/**", "effect": "deny" },
+
+    { "action": "glob", "resource": "*", "effect": "allow" },
+    { "action": "grep", "resource": "*", "effect": "allow" },
+
+    // Access outside the active project requires explicit approval.
+    { "action": "external_directory", "resource": "*", "effect": "ask" },
+
+    // Shell commands default to ask. Only narrow, safe commands are allowed.
+    { "action": "shell", "resource": "*", "effect": "ask" },
+    { "action": "shell", "resource": "ls", "effect": "allow" },
+    { "action": "shell", "resource": "ls *", "effect": "allow" },
+    { "action": "shell", "resource": "wc *", "effect": "allow" },
+    { "action": "shell", "resource": "pwd", "effect": "allow" },
+    { "action": "shell", "resource": "which *", "effect": "allow" },
+    { "action": "shell", "resource": "git status", "effect": "allow" },
+    { "action": "shell", "resource": "git status *", "effect": "allow" },
+    { "action": "shell", "resource": "git diff", "effect": "allow" },
+    { "action": "shell", "resource": "git diff *", "effect": "allow" },
+    { "action": "shell", "resource": "git log", "effect": "allow" },
+    { "action": "shell", "resource": "git log *", "effect": "allow" },
+    { "action": "shell", "resource": "git show *", "effect": "allow" },
+    { "action": "shell", "resource": "git branch", "effect": "allow" },
+    { "action": "shell", "resource": "git branch --list*", "effect": "allow" },
+    { "action": "shell", "resource": "git branch -a*", "effect": "allow" },
+    { "action": "shell", "resource": "git branch -r*", "effect": "allow" },
+    { "action": "shell", "resource": "git remote -v", "effect": "allow" },
+    { "action": "shell", "resource": "git branch --show-current", "effect": "allow" },
+    { "action": "shell", "resource": "git ls-files *", "effect": "allow" },
+    // Approved workflow mutation: fetching the integration branch is not read-only.
+    { "action": "shell", "resource": "git fetch origin main", "effect": "allow" },
+    { "action": "shell", "resource": "gh issue list*", "effect": "allow" },
+    { "action": "shell", "resource": "gh issue view *", "effect": "allow" },
+    { "action": "shell", "resource": "gh pr status*", "effect": "allow" },
+    { "action": "shell", "resource": "gh pr list*", "effect": "allow" },
+    { "action": "shell", "resource": "gh pr view *", "effect": "allow" },
+    { "action": "shell", "resource": "gh pr diff *", "effect": "allow" },
+    { "action": "shell", "resource": "gh run list*", "effect": "allow" },
+    { "action": "shell", "resource": "gh run view*", "effect": "allow" },
+    { "action": "shell", "resource": "gh api repos/timzen6/py-project-template/*", "effect": "allow" },
+    // Keep this repository's existing focused verification commands as well as the template gate.
+    { "action": "shell", "resource": "uv run just check*", "effect": "allow" },
+    { "action": "shell", "resource": "uv run just test*", "effect": "allow" },
+    { "action": "shell", "resource": "uv run pytest*", "effect": "allow" },
+    { "action": "shell", "resource": "uv run ruff check*", "effect": "allow" },
+    { "action": "shell", "resource": "uv run ruff format --check*", "effect": "allow" },
+    { "action": "shell", "resource": "uv run mypy*", "effect": "allow" },
+    { "action": "shell", "resource": "uv run just verify", "effect": "allow" },
+
+    // Explicitly deny secret and credential paths even through shell inspection.
+    { "action": "shell", "resource": "cat .env*", "effect": "deny" },
+    { "action": "shell", "resource": "cat */.env*", "effect": "deny" },
+    { "action": "shell", "resource": "cat ~/.ssh/*", "effect": "deny" },
+    { "action": "shell", "resource": "cat ~/.aws/*", "effect": "deny" },
+    { "action": "shell", "resource": "git push --force*", "effect": "deny" },
+    { "action": "shell", "resource": "git push -f*", "effect": "deny" }
+  ]
 }

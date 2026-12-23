@@ -1,9 +1,9 @@
 ---
-description: Plan a feature or bugfix (read-only planning mode; writes a plan file to docs/work/plans/)
-agent: plan
+description: Plan a feature or bugfix and write a plan file to docs/work/plans/
+agent: build
 ---
 
-You are in **Planning Mode**. Your sole job is to design a clear, concise implementation plan for: $ARGUMENTS
+Your job is to design a clear, concise implementation plan for: $ARGUMENTS
 
 ## Hard Rules
 - **DO NOT write or modify application code.** Only create the plan Markdown file.
@@ -17,6 +17,6 @@ You are in **Planning Mode**. Your sole job is to design a clear, concise implem
    - **1. Goal & Scope:** 1–2 sentences on what will be built, plus explicit *Out of Scope* items.
    - **2. Affected Files:** List of files to create, modify, or delete.
    - **3. Implementation Steps & Checkpoints:** Numbered steps. Mark a **Checkpoint** only for a high-risk decision (e.g., something hard to reverse or with major trade-offs) — never for routine step-by-step pauses; `/implement-plan` runs straight through to the PR and review happens at the PR level.
-   - **4. Verification:** Concrete `pytest` / CLI commands and manual UI/CLI checks the user should run.
+   - **4. Verification:** State `uv run just verify` as the quality gate, plus any focused manual UI/CLI checks the user should run.
 3. **Optional Issue Check:** Ask the user if they want to create a concise GitHub Issue now or defer it until implementation starts (`/implement-plan` will check again).
 4. **Hard Stop:** Output the path to the created plan file and stop. Wait for the user to review it and add inline comments directly in the file.
