@@ -21,10 +21,25 @@ cutoff_date, window_days, portfolio_tickers = view.render_sidebar_selection(
     default_portfolios=get_app_config().settings.default_portfolio_filter,
 )
 
+show_in_eur = st.toggle(
+    "Show prices in EUR (off = native currency)",
+    value=True,
+    help=(
+        "Only monetary displays change. Timing signals and historical limit discounts "
+        "always use local split-adjusted prices."
+    ),
+)
+
 st.subheader("1️⃣ Select Tickers")
+latest_price_display = logic.prepare_latest_price_display(
+    dashboard_data.prices,
+    fx_engine,
+    show_in_eur,
+)
 selected_tickers = view.render_stock_selection(
     dashboard_data,
     portfolio_tickers,
+    latest_prices=latest_price_display,
 )
 if not selected_tickers:
     st.info("Please select at least one ticker from the table above.")
@@ -40,11 +55,13 @@ selected_price_data = logic.calculate_volatility_metrics(
     fx_engine.convert_multiple_to_target,
     amount_cols=["close", "sma_200", "sma_50"],
     source_currency_col="currency",
+    strict=True,
 )
 
 df_status, ticker_corridors = logic.calculate_ticker_status(
     df_data=selected_price_data,
     selected_tickers=selected_tickers,
+    show_in_eur=show_in_eur,
 )
 
 st.subheader("2️⃣ Tactical & Strategic Status Overview")
@@ -63,6 +80,7 @@ if chart_view_toggle:
         selected_price_data,
         selected_tickers,
         ticker_corridors,
+        show_in_eur=show_in_eur,
     )
 
 st.divider()
@@ -83,10 +101,6 @@ with st.expander("ℹ️ How to read these recommendations?", expanded=True):
             *Use this for speculative bids or if Valuation Rank is very high.*
         """
     )
-
-col_opt1, col_opt2 = st.columns([1, 3])
-with col_opt1:
-    show_in_eur = st.toggle("Show all prices in EUR", value=False)
 
 df_limits = logic.calculate_limit_recommendation_data(
     selected_price_data=selected_price_data,
@@ -112,6 +126,7 @@ if not df_limits.is_empty():
             "safe": st.column_config.TextColumn("🛡️ Safe (90%)"),
             "balanced": st.column_config.TextColumn("⚖️ Balanced (50%)"),
             "aggressive": st.column_config.TextColumn("💰 Aggressive (25%)"),
+            "fx_reason": st.column_config.TextColumn("EUR FX status"),
         },
     )
 else:

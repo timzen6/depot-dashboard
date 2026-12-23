@@ -260,6 +260,7 @@ def render_stats_table(df_prices_latest: pl.DataFrame) -> list[str]:
         column_order=[
             "name",
             "close",
+            "close_fx_reason",
             "data_lag_days",
             "pe_ratio",
             "forward_pe",
@@ -322,6 +323,7 @@ def render_stats_table(df_prices_latest: pl.DataFrame) -> list[str]:
             "peg_ratio": st.column_config.NumberColumn("💰 PEG Ratio", format="%.1f"),
             "pe_ratio_median": st.column_config.NumberColumn("📊 P/E Median", format="%.1f"),
             "close": st.column_config.NumberColumn("💶 Price (EUR)", format="%.2f"),
+            "close_fx_reason": st.column_config.TextColumn("EUR FX status"),
             "revenue_growth": st.column_config.NumberColumn("🚀 Revenue Growth", format="%.0f%%"),
             "data_lag_days": st.column_config.NumberColumn(
                 "⏱ Data Lag",

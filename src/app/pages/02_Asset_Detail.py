@@ -150,8 +150,8 @@ try:
     )
     tab1, tab2, tab3, tab4, tab5 = st.tabs(
         [
-            "Simple Chart",
             "Simple Chart (EUR)",
+            "Simple Chart (Native)",
             "PE Ratio Chart",
             "FCF Yield vs. Price Chart",
             "Analyst Style Chart",
@@ -179,7 +179,7 @@ try:
             selected_ticker,
             simple_display_mode=True,
             fx_engine=fx_engine,
-            use_euro=False,
+            use_euro=True,
             start_date=start_date,
         )
     with tab2:
@@ -188,7 +188,7 @@ try:
             selected_ticker,
             simple_display_mode=True,
             fx_engine=fx_engine,
-            use_euro=True,
+            use_euro=False,
             start_date=start_date,
         )
 

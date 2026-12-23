@@ -142,6 +142,7 @@ def render_stock_selection(
     dashboard_data: DashboardData,
     selected_tickers: list[str] | None,
     multi_select: bool = True,
+    latest_prices: pl.DataFrame | None = None,
 ) -> list[str]:
     """Render stock selection control and return filtered metadata."""
     filtered_stock_metadata = dashboard_data.metadata.filter(
@@ -163,7 +164,14 @@ def render_stock_selection(
             ).alias("name")
         )
     ).select(["ticker", "name", "info", "country", "forward_pe"])
+    if latest_prices is not None:
+        stock_metadata = stock_metadata.join(latest_prices, on="ticker", how="left")
 
+    price_columns = (
+        ["display_price", "display_currency", "price_fx_reason"]
+        if latest_prices is not None
+        else []
+    )
     st.dataframe(
         stock_metadata,
         selection_mode="multi-row" if multi_select else "single-row",
@@ -171,12 +179,15 @@ def render_stock_selection(
         on_select="rerun",
         use_container_width=True,
         height=300,
-        column_order=["ticker", "name", "info"],
+        column_order=["ticker", "name", "info", *price_columns],
         column_config={
             "ticker": st.column_config.TextColumn("Ticker"),
             "name": st.column_config.TextColumn("Name"),
             "info": st.column_config.TextColumn("Info"),
             "forward_pe": st.column_config.NumberColumn("Forward P/E", format="%.1f"),
+            "display_price": st.column_config.NumberColumn("Price", format="%.2f"),
+            "display_currency": st.column_config.TextColumn("Currency"),
+            "price_fx_reason": st.column_config.TextColumn("EUR FX status"),
         },
     )
 
@@ -192,6 +203,7 @@ def render_trend_analysis_charts(
     selected_price_data: pl.DataFrame,
     selected_tickers: list[str],
     ticker_corridors: dict[str, tuple[float | None, float | None]],
+    show_in_eur: bool = True,
 ) -> None:
     """Render trend analysis charts for selected tickers."""
     n_tickers = len(selected_tickers)
@@ -210,17 +222,22 @@ def render_trend_analysis_charts(
 
     for i, ticker in enumerate(selected_tickers):
         df_t = selected_price_data.filter(pl.col("ticker") == ticker)
+        if show_in_eur:
+            close_col, sma_50_col, sma_200_col = "close_EUR", "sma_50_EUR", "sma_200_EUR"
+            display_currency = "EUR"
+        else:
+            close_col, sma_50_col, sma_200_col = "close", "sma_50", "sma_200"
+            display_currency = df_t.select(pl.col("currency").last()).item() or "native"
 
         # Plotly indices
         row_p = (i * 2) + 1
         row_v = (i * 2) + 2
 
-        # A) PRICE CHART
-        # SMA 200 (The "Fair Value" path)
+        # A) PRICE CHART: converted monetary displays, local-based corridor below.
         fig.add_trace(
             go.Scatter(
                 x=df_t["date"],
-                y=df_t["sma_200"],
+                y=df_t[sma_200_col],
                 line=dict(color=Colors.gray, width=1, dash="dot"),
                 name="SMA 200",
                 showlegend=(i == 0),
@@ -228,11 +245,10 @@ def render_trend_analysis_charts(
             row=row_p,
             col=1,
         )
-        # SMA 50
         fig.add_trace(
             go.Scatter(
                 x=df_t["date"],
-                y=df_t["sma_50"],
+                y=df_t[sma_50_col],
                 line=dict(color=Colors.amber, width=1),
                 name="SMA 50",
                 showlegend=(i == 0),
@@ -240,11 +256,10 @@ def render_trend_analysis_charts(
             row=row_p,
             col=1,
         )
-        # Close
         fig.add_trace(
             go.Scatter(
                 x=df_t["date"],
-                y=df_t["close"],
+                y=df_t[close_col],
                 line=dict(color=Colors.blue, width=2),
                 name="Close",
                 showlegend=(i == 0),
@@ -252,12 +267,13 @@ def render_trend_analysis_charts(
             row=row_p,
             col=1,
         )
+        fig.update_yaxes(title_text=f"Price ({display_currency})", row=row_p, col=1)
 
         # B) VALUATION RANK CHART (Abstand zum SMA200)
         fig.add_trace(
             go.Bar(
                 x=df_t["date"],
-                y=df_t["dist_200_pct"] * 100,
+                y=df_t["dist_200_pct"],
                 name="Dist to SMA200 %",
                 marker_color=Colors.purple,
                 showlegend=(i == 0),
@@ -273,7 +289,7 @@ def render_trend_analysis_charts(
         if p10 is not None and p90 is not None:
             # P10 Line (Green - Cheap Zone)
             fig.add_hline(
-                y=p10 * 100,
+                y=p10,
                 line_dash="dash",
                 line_color="green",
                 line_width=1,
@@ -284,7 +300,7 @@ def render_trend_analysis_charts(
             )
             # P90 Line (Red - Expensive Zone)
             fig.add_hline(
-                y=p90 * 100,
+                y=p90,
                 line_dash="dash",
                 line_color="red",
                 line_width=1,
@@ -318,6 +334,8 @@ def render_tactic_strategic_overview_table(
         column_order=[
             "ticker",
             "price",
+            "price_currency",
+            "price_fx_reason",
             "draw_down_pct",
             "trend_dist",
             "valuation_rank",
@@ -330,6 +348,8 @@ def render_tactic_strategic_overview_table(
         column_config={
             "ticker": st.column_config.TextColumn("Ticker"),
             "price": st.column_config.NumberColumn("Price", format="%.2f"),
+            "price_currency": st.column_config.TextColumn("Currency"),
+            "price_fx_reason": st.column_config.TextColumn("EUR FX status"),
             "draw_down_pct": st.column_config.NumberColumn("Drawdown from ATH", format="%.1f%%"),
             # 1. TACTICAL (Kurzfristig)
             "z_score": st.column_config.NumberColumn(

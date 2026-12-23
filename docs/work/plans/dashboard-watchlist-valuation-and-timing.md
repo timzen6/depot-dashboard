@@ -153,42 +153,53 @@ uv run just app
 - `uv run just test` — **172 passed**.
 - Full local loader confirmed all five intermediate columns are absent, 57 daily columns remain, CPG.L still has mismatch/null ratios, and the baseline remains **770×35**.
 
+### Feature 2 — Strict FX and local timing basis (2026-12-23)
+
+**Status:** Implemented and verified; manual review pending. Issue: [#106](https://github.com/timzen6/depot-dashboard/issues/106). Branch: `feat/106-strict-fx-timing`. Draft PR: to be linked after creation. Features 3–7 have not been started.
+
+#### Decisions and implementation notes
+
+- Strict FX is opt-in (`strict=True`); existing portfolio/overview/admin callers retain the legacy native-fallback contract. Strict vector conversion adds `{amount}_EUR_reason`, preserves input row order, rows, and native columns, and never copies a native amount into a failed EUR result. Strict scalar conversion returns `(value, reason)` so the reason remains programmatic rather than log-only.
+- Both strict paths use backward-as-of lookup only. A rate exactly seven calendar days old is accepted; eight days is stale. Missing dates/currencies/rate series/rate observations, unsupported currencies, null/nonfinite/non-positive rates, and stale rates return null target values with explicit reasons. `AUD`, `CNY`, `INR`, `KRW`, and `SAR` have explicit unsupported-currency coverage.
+- Entry defaults to EUR across the selector, status table, price/SMA charts, and limits, with a labeled native-currency toggle. SMA200, 50-day Z-score, SMA200 distance/rank, drawdown, and historical limit discounts are calculated from local split-adjusted OHLC before monetary conversion. Toggling display currency changes monetary values only. Strict failures display `N/A` and the FX reason.
+- The corridor input was already expressed in percentage points. Removed all three extra `× 100` operations, so `5.0` and its P10/P90 corridor render at `5`, not `500`.
+- Screener price/fair-value conversion and touched Asset Detail EUR displays/exports are strict. Asset Detail is EUR-first with labeled native captions/tab, strict OHLC conversion, and visible FX gaps. An all-null strict yearly dividend remains null rather than aggregating to zero. LLM valuation/timing exports include FX reason columns; their existing sanitization and mechanical valuation fields remain unchanged for Feature 3.
+- Feature 1 remains intact: local verification retained **577,076 × 57** enriched daily rows, **770 × 35** valuation baselines with the exact `BASELINE_SCHEMA`, independent provenance fields, and mechanical `median_pe`/`fair_value`. No Parquet files were written.
+
+#### Local data spot-checks (as of 2026-12-22)
+
+| Case | Observed result |
+| --- | --- |
+| Supported USD — MSFT | Native close `456.630096 USD` converted to `426.538150 EUR` with no FX reason. |
+| Unsupported KRW — 005930.KS | Native close `178,100 KRW` remained intact; strict EUR close was null with `unsupported currency KRW for EUR conversion`. LLM valuation export carried the same reason. |
+| Valuation mismatch is independent — CPG.L | USD price converted to `34.328173 EUR`; this FX result does not override Feature 1's separate fundamental-currency mismatch diagnostics. |
+
+#### Verification completed
+
+- `uv run pytest tests/test_dashboard_timing_fx.py tests/test_valuation_baseline.py tests/test_metrics.py tests/test_split_normalization.py` — **126 passed**. The 22 new tests cover both FX paths, seven/eight-day boundaries, missing/future/invalid rates, all required unsupported currencies, row/native preservation, legacy fallback, Entry timing/limit invariance, strict gaps, selector displays, Screener/Asset Detail consumers, and actual Plotly corridor values.
+- `uv run just check` — Ruff, formatting, and strict MyPy passed.
+- `uv run just test` — **194 passed**. Existing Polars `join_asof` sortedness warnings remain non-fatal and unchanged in scope.
+- `timeout 15s uv run just app` — Streamlit started successfully on port 8502; exit 124 was the expected smoke-test timeout.
+- Streamlit `AppTest` runtime smoke checks completed without exceptions for Entry with a selected ticker and comprehensive charts, Screener, Asset Detail, LLM Context (automatic and manual selection), and the reused Reverse DCF selector.
+
 ## 6. Next-Session Handoff
 
 ### Verified state (2026-12-23)
 
-- **Feature 1 is complete and merged.** PR [#105](https://github.com/timzen6/depot-dashboard/pull/105) was squash-merged as `684be10641ba4f74eae8a3e0784a3a1bff2afdf3`; issue [#104](https://github.com/timzen6/depot-dashboard/issues/104) is closed. `origin/main` and the final feature-branch tree were verified identical, including the latest currency cleanup.
-- **Features 2–7 have not been started.** The next chunk is Feature 2 only: strict FX and preservation of the local timing basis.
-- Last merged verification: **104 focused tests passed**, **172 full-suite tests passed**, and `uv run just check` passed. The enriched daily frame has 57 columns; `DashboardData.valuation_baselines` remains **770×35** on the local snapshot.
-- Feature 1 contracts to preserve:
+- **Feature 1 is complete and merged.** PR [#105](https://github.com/timzen6/depot-dashboard/pull/105) was squash-merged as `684be10641ba4f74eae8a3e0784a3a1bff2afdf3`; issue [#104](https://github.com/timzen6/depot-dashboard/issues/104) is closed.
+- **Feature 2 is implemented and verified; manual review/merge is pending.** Issue: [#106](https://github.com/timzen6/depot-dashboard/issues/106). Branch: `feat/106-strict-fx-timing`. Draft PR: to be linked after creation. Features 3–7 have not been started.
+- Feature 2 verification: **126 focused tests passed**, **194 full-suite tests passed**, `uv run just check` passed, the required app startup succeeded, and direct Streamlit page smoke checks reported no exceptions. The enriched daily frame remains **577,076×57** and `DashboardData.valuation_baselines` remains **770×35** on the local snapshot.
+- Feature 1 contracts preserved:
   - `BASELINE_SCHEMA` has 35 columns, and the baseline table has two rows per ticker (one per metric). Display quantiles stay P20/P35/P50/P65/P80; Good/Fair anchor quantiles default to `0.20/0.50` for P/E and `0.80/0.50` for FCF.
   - EPS and FCF retain independent source, report date, currency, share count, and age. Staleness limits are 7 days for prices, 180 days for TTM, and 430 days for annual fundamentals.
   - Daily valuation output uses one `valuation_currency_status`; `eps_currency` and `fcf_currency` remain for metric-specific eligibility. Ticker-wide mismatch nulls both ratios, while metric-specific unknown currency withholds only the affected ratio.
   - Landing-page config reloads during each baseline build. Existing YAMLs need no `valuation_baseline` or `valuation_overrides` section.
-  - Mechanical `median_pe`/`fair_value` remains intentionally in place until Feature 3. Do not remove or cut over valuation consumers during Feature 2.
+  - Mechanical `median_pe`/`fair_value` remains intentionally in place until Feature 3.
+- Feature 2 contracts to preserve:
+  - Strict FX is opt-in; unrelated legacy callers keep their existing contract. Strict vector outputs include reason columns and strict scalar outputs return `(value, reason)`. Backward rates are valid through seven calendar days, never use future observations, and failed conversions preserve rows/native amounts while nulling only target values.
+  - Entry monetary displays default to EUR with a native option. Timing/rank/discount calculations remain on local split-adjusted OHLC and are invariant across the display toggle. Corridor values are percentage points without additional scaling.
 - Pre-existing untracked local files (`.vscode/`, local portfolio configs, `config/landing_page.yaml`, `docs/knowledge/dashboard-valuation-timing-audit.md`, `docs/knowledge/stock-split-valuation.md`, and `issues.json`) are user work. Do not stage, delete, or overwrite them without an explicit request. The local `config/landing_page.yaml` contains legacy alerts/alarms and must continue loading; do not translate those alerts into overrides.
 
-### Start prompt for the next session — Feature 2
+### Next step
 
-```text
-You are continuing the dashboard overhaul in /Users/timlenzen/repos/depot-dashboard. Feature 1 (shared valuation baseline) is merged via PR #105 (squash commit 684be10641ba4f74eae8a3e0784a3a1bff2afdf3), and issue #104 is closed. Features 2–7 are not started.
-
-Read AGENTS.md, README.md, and docs/work/plans/dashboard-watchlist-valuation-and-timing.md, especially section 3 step 2 and the section 6 handoff. Also read .opencode/commands/implement-plan.md, but follow the user's stepwise override: one feature per issue/branch/draft PR, document progress in the existing plan, stop for manual review, and wait for merge before starting the next feature. Do not delete the plan and do not touch docs/work/ideas/ or the pre-existing untracked local files listed in the handoff.
-
-Implement Feature 2 only: strict FX and preservation of the local timing basis. Create a complete Feature 2 GitHub issue, then create and push feat/<issue>-strict-fx-timing from a freshly fetched origin/main. Work only on that feature and its tests; do not implement Features 3–7.
-
-Required scope:
-- In src/analysis/fx.py, make both convert_to_target() and convert_amount() strict on the affected path: return null with a reason for missing dates/rates, unsupported currencies, or invalid/stale FX. Preserve rows and native amounts. Apply a seven-calendar-day maximum age to backward-as-of rates on both paths, with no future-rate lookup. Cover AUD, CNY, INR, KRW, and SAR explicitly. Leave unrelated portfolio callers on their existing contract.
-- Adopt strict mode on affected EUR displays/exports. Default Entry Analysis selector, status, price/SMA charts, and limits to EUR, with a labeled native-display option. Apply strict EUR defaults to the touched Screener and Asset Detail price displays without starting their later redesigns.
-- Keep SMA200, dist_200_pct, the 50-day z_score, and limit discounts on local split-adjusted prices; convert monetary outputs afterward. Toggle EUR/native without changing timing classes or limit percentages. Remove all three extra ×100 operations from the Entry corridor plot so 5.0 plots as 5%.
-- Preserve Feature 1 contracts: the 35-column BASELINE_SCHEMA, independent EPS/FCF provenance, consolidated valuation_currency_status behavior, configurable anchor defaults, and the existing mechanical fair-value path until Feature 3.
-- Create tests/test_dashboard_timing_fx.py and update the Feature 2 progress/decisions/findings in the existing plan. Cover EUR, supported rates at seven and eight days, missing dates/rates, unsupported currencies, both FX paths, native-row preservation, EUR/native timing invariance, and corridor scaling.
-
-Before opening the draft PR, run:
-  uv run pytest tests/test_dashboard_timing_fx.py tests/test_valuation_baseline.py tests/test_metrics.py tests/test_split_normalization.py
-  uv run just check
-  uv run just test
-  uv run just app
-
-Push all feature commits and open a draft PR linked to the new issue with Closes #<issue>. Include exact manual checks for seven/eight-day FX, missing/unsupported rates, strict EUR gaps, EUR/native timing invariance, and the corridor percentage. Then stop for the user's manual review and merge confirmation; do not start Feature 3.
-```
+Stop for the user's Feature 2 manual review and merge confirmation. After the Feature 2 PR is merged, start Feature 3 from a freshly fetched `origin/main` using the same one-feature issue/branch/draft-PR workflow and section 3 step 3. Do not start Feature 3 while Feature 2 is under review.
