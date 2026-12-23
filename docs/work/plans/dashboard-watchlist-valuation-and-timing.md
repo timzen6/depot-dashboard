@@ -198,24 +198,54 @@ uv run just app
 - Entry selector/status/limits and Screener stats include their FX reason column only when the displayed rows contain at least one non-null reason. Clean and failing layouts have regression coverage.
 - Cleanup verification: `uv run pytest tests/test_dashboard_timing_fx.py` — **35 passed**; `uv run just check` passed; `uv run just test` — **207 passed**. Entry `AppTest` also rendered the limits table without exceptions and omitted `fx_reason` for the clean local selection.
 
+### Feature 3 — Valuation consumer cutover (2026-12-23)
+
+**Status:** Implemented and verified; independent review and manual merge pending. Issue: [#111](https://github.com/timzen6/depot-dashboard/issues/111). Branch: `feat/111-valuation-consumer-cutover`. Draft PR: [#112](https://github.com/timzen6/depot-dashboard/pull/112). Features 4–7 have not been started.
+
+#### Decisions and implementation notes
+
+- Added `reliable_model_references()` as the consumer-side projection of the existing long-format baseline. It exposes the model P20/P35/P50/P65/P80 spread and sample evidence only when `model_reliable` is true and P50 is valid. P/E P50 must be positive; FCF P50 remains signed. No row means the descriptive median is unavailable. The projection contains no curated Good/Fair fields and static anchors are not duplicated onto daily price rows.
+- Removed `MetricsEngine.calculate_fair_value_history()` and its loader call. Enriched daily data no longer contains mechanical `median_pe`, `implied_eps`, or `fair_value`; no Parquet schema or migration changed.
+- Screener and Startpage now left-join reliable model P/E and FCF P50 references, strictly convert only the close price, and no longer calculate local daily reference quantiles, fair value, or Upside. Startpage received only the minimum compatibility display of model medians; its full redesign remains Feature 4. Legacy `metric: upside` alerts are inactive rather than translated, and the local YAML was not edited.
+- Asset Detail receives the current, unfiltered model reference from `DashboardData`. P/E charts label current model P20/P50/P80 lines and disclose the full spread/sample in a caption; the FCF chart uses model P50 instead of a chart-window median. Chart date filters do not change these anchors. Mechanical fair-value traces, metrics, FX conversions, and yearly aggregation were removed while strict EUR/native behavior remains intact.
+- Reverse DCF and LLM Context source descriptive median P/E exclusively from reliable model P50. Missing, nonfinite, or non-positive medians display `N/A`; DCF terminal-P/E math is unchanged and the input slider retains a finite positive sector/model/default anchor. Curated anchors do not replace the model median.
+- LLM valuation export no longer requires or converts `fair_value`. Its opt-in sanitizer keeps valuation floats numeric and maps null/nonfinite values to JSON `null`; other export categories retain their legacy sanitization. Legacy `_ttm` keys and annual-fallback semantics are documented.
+
+#### Verification completed
+
+- `uv run pytest tests/test_valuation_baseline.py tests/test_dashboard_timing_fx.py` — **87 passed**.
+- `uv run pytest tests/test_metrics.py tests/test_split_normalization.py tests/test_capital_allocation.py tests/test_dcf.py` — **124 passed**.
+- `uv run just check` — Ruff, formatting, and strict MyPy passed.
+- `uv run just test` — **278 passed**, including valuation-export, chart-reference, DCF invalid-median, core-page, and legacy-Upside-alert coverage. Existing Polars `join_asof` sortedness warnings remain non-fatal and unchanged in scope.
+- `uv run just verify` — complete quality gate passed with the same **278 tests**.
+- Streamlit stayed running for the 15-second startup smoke test on port 8501. The plan's `timeout` executable is unavailable on this macOS environment, so the same timeout was enforced with Python subprocess process-group termination.
+- Full local loader spot-check used the currently available **2026-12-23** snapshot: **577,178×54** enriched daily rows, **770×35** baseline rows with two rows per ticker, and 342 reliable model P/E references. Mechanical columns are absent and no Parquet files were written.
+- The current local snapshot differs from the plan's earlier 2026-12-22 snapshot. CPG.L annual and quarterly source rows are now all USD, so its former local currency mismatch no longer reproduces; synthetic mismatch/null regression coverage still passes. This is a source-data difference, not a relaxation of the currency checks.
+
 ## 6. Next-Session Handoff
 
 ### Verified state (2026-12-23)
 
 - **Feature 1 is complete and merged.** PR [#105](https://github.com/timzen6/depot-dashboard/pull/105) was squash-merged as `684be10641ba4f74eae8a3e0784a3a1bff2afdf3`; issue [#104](https://github.com/timzen6/depot-dashboard/issues/104) is closed.
-- **Feature 2 review fixes are implemented and verified; manual review/merge is pending.** Issue: [#106](https://github.com/timzen6/depot-dashboard/issues/106). Branch: `feat/106-strict-fx-timing`. Draft PR: [#107](https://github.com/timzen6/depot-dashboard/pull/107). Features 3–7 have not been started.
-- Feature 2 verification: **139 focused tests passed**, **207 full-suite tests passed**, `uv run just check` passed, the required app startup succeeded, and direct Streamlit page smoke checks reported no exceptions. The enriched daily frame remains **577,076×57** and `DashboardData.valuation_baselines` remains **770×35** on the local snapshot.
+- **Feature 2 is complete and merged.** PR [#107](https://github.com/timzen6/depot-dashboard/pull/107) was squash-merged as `025c1f19608e26a21458b75561931de00027bd0a`; issue [#106](https://github.com/timzen6/depot-dashboard/issues/106) is closed.
+- **Feature 3 is implemented and verified; independent review/manual merge is pending.** Issue: [#111](https://github.com/timzen6/depot-dashboard/issues/111). Branch: `feat/111-valuation-consumer-cutover`. Draft PR: [#112](https://github.com/timzen6/depot-dashboard/pull/112). Features 4–7 have not been started.
+- Feature 3 verification: **87 + 124 focused tests passed**, **278 full-suite tests passed**, `uv run just check` passed, and the 15-second app startup succeeded. The current local enriched daily frame is **577,178×54** and `DashboardData.valuation_baselines` remains **770×35**.
 - Feature 1 contracts preserved:
   - `BASELINE_SCHEMA` has 35 columns, and the baseline table has two rows per ticker (one per metric). Display quantiles stay P20/P35/P50/P65/P80; Good/Fair anchor quantiles default to `0.20/0.50` for P/E and `0.80/0.50` for FCF.
   - EPS and FCF retain independent source, report date, currency, share count, and age. Staleness limits are 7 days for prices, 180 days for TTM, and 430 days for annual fundamentals.
   - Daily valuation output uses one `valuation_currency_status`; `eps_currency` and `fcf_currency` remain for metric-specific eligibility. Ticker-wide mismatch nulls both ratios, while metric-specific unknown currency withholds only the affected ratio.
   - Landing-page config reloads during each baseline build. Existing YAMLs need no `valuation_baseline` or `valuation_overrides` section.
-  - Mechanical `median_pe`/`fair_value` remains intentionally in place until Feature 3.
-- Feature 2 contracts to preserve:
+- Feature 2 contracts preserved:
   - Strict FX is opt-in; unrelated legacy callers keep their existing contract. Strict vector outputs include reason columns and strict scalar outputs return `(value, reason)`. Backward rates are valid through seven calendar days, never use future observations, and failed conversions preserve rows/native amounts while nulling only target values.
   - Entry monetary displays default to EUR with a native option. Timing/rank/discount calculations remain on local split-adjusted OHLC and are invariant across the display toggle. Corridor values are percentage points without additional scaling.
-- Pre-existing untracked local files (`.vscode/`, local portfolio configs, `config/landing_page.yaml`, `docs/knowledge/dashboard-valuation-timing-audit.md`, `docs/knowledge/stock-split-valuation.md`, and `issues.json`) are user work. Do not stage, delete, or overwrite them without an explicit request. The local `config/landing_page.yaml` contains legacy alerts/alarms and must continue loading; do not translate those alerts into overrides.
+- Feature 3 contracts to preserve:
+  - `reliable_model_references()` is model-only and reliability-gated. Missing rows mean unavailable medians; curated anchors never substitute for DCF/export/chart model P50. P/E P50 is positive and FCF P50 may be signed.
+  - Mechanical daily `median_pe`/`implied_eps`/`fair_value` and mechanical Upside are removed. No Parquet migration is required.
+  - Startpage temporarily shows model median P/E and FCF yield for compatibility; Feature 4 still owns the full Startpage simplification and legacy alert/alarm removal. The local `config/landing_page.yaml` was not edited.
+  - Asset Detail references come from the current unfiltered baseline, not the selected chart window. Strict FX gaps and native captions remain intact.
+  - LLM valuation metrics are numeric or JSON `null`; other export categories keep their previous sanitization. Legacy `_ttm` keys may reflect annual fallback.
+- All untracked local config, portfolio, knowledge, task, and scratch files are user work. Do not stage, delete, or overwrite them without an explicit request. In particular, `config/landing_page.yaml` contains legacy alerts/alarms and must continue loading; do not translate those alerts into overrides.
 
 ### Next step
 
-Stop for the user's Feature 2 manual review and merge confirmation. After the Feature 2 PR is merged, start Feature 3 from a freshly fetched `origin/main` using the same one-feature issue/branch/draft-PR workflow and section 3 step 3. Do not start Feature 3 while Feature 2 is under review.
+Stop for the user's Feature 3 independent-review resolution and manual merge confirmation. After the Feature 3 PR is merged, start Feature 4 from a freshly fetched `origin/main` using the same one-feature issue/branch/draft-PR workflow and section 3 step 4. Do not start Feature 4 while Feature 3 is under review.
