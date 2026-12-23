@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 import src.app.logic.data_loader as data_loader_module
 from src.analysis.valuation_baseline import (
+    BASELINE_SCHEMA,
     CuratedAnchor,
     ValuationBaselineEngine,
     empty_baseline,
@@ -177,6 +178,54 @@ def curated(good: float, fair: float, expiry: date = date(2027, 12, 31)) -> Cura
         review_date=date(2026, 1, 31),
         expiry_date=expiry,
     )
+
+
+def test_baseline_output_preserves_exact_35_column_contract() -> None:
+    expected_columns = [
+        "ticker",
+        "metric",
+        "as_of_date",
+        "price_date",
+        "price_currency",
+        "current_value",
+        "current_report_date",
+        "current_source",
+        "current_data_lag_days",
+        "current_currency",
+        "metadata_scale_mismatch",
+        "p20",
+        "p35",
+        "p50",
+        "p65",
+        "p80",
+        "observation_count",
+        "first_observation_date",
+        "last_observation_date",
+        "report_count",
+        "model_good",
+        "model_fair",
+        "model_reliable",
+        "curated_good",
+        "curated_fair",
+        "curated_rationale",
+        "curated_review_date",
+        "curated_expiry_date",
+        "curated_active",
+        "good",
+        "fair",
+        "anchor_source",
+        "current_eligible",
+        "status",
+        "diagnostic_flags",
+    ]
+    prices = history([float(value) for value in range(10, 33, 2)], TWELVE_MONTHS, TWELVE_REPORTS)
+
+    result = ValuationBaselineEngine().calculate(prices)
+
+    assert len(expected_columns) == 35
+    assert result.columns == expected_columns
+    assert result.schema == pl.Schema(BASELINE_SCHEMA)
+    assert empty_baseline().schema == result.schema
 
 
 def test_exact_quantiles_use_last_observation_per_month_through_as_of() -> None:

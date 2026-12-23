@@ -58,10 +58,7 @@ For optional Streamlit MVC conventions, follow `.opencode/skills/streamlit-mvc/S
 ## Project-Specific Rules
 
 - **Project context:** Local High-Conviction Portfolio Dashboard ("Quality Core") — project overview, tech stack, and high-level architecture live in [README.md](README.md); do not duplicate that content here.
-- **Architecture:** `src/core/` holds the domain models (source of truth), `src/etl/` the extract → validate → load pipelines, `src/analysis/` pure financial math & metrics, and `src/app/` the Streamlit UI. This repo **uses the Optional Streamlit MVC layout** described in `.opencode/skills/streamlit-mvc/SKILL.md` (`src/app/pages` + `src/app/logic` + `src/app/views`). Declarative strategy definitions live in `config/` (YAML); the local Parquet data lake lives in `data/` (atomic writes). Domain entities & enums: see [docs/domain-model.md](docs/domain-model.md).
-- **Finance conventions:**
-  - TTM coalescing engine merges mixed-frequency fundamentals (annual + quarterly); stale data is flagged via "data age" (>100 days).
-  - Pydantic models are the strict validation / anti-corruption layer at ingestion — yfinance fields are unstable, so validate at the boundary before data reaches the Parquet lake.
-  - `adjusted_close` is the primary price field for performance calculations.
-  - The `FinancialMetric` enum maps raw API keys to internal standard names.
-  - Factor/strategy logic is config-driven (`config/` YAML), not hardcoded.
+- **Architecture:** `src/core/` holds the domain models (source of truth), `src/etl/` the extract → validate → load pipelines, `src/analysis/` pure financial math & metrics, and `src/app/` the Streamlit UI. This repo **uses the Optional Streamlit MVC layout** described in `.opencode/skills/streamlit-mvc/SKILL.md` (`src/app/pages` + `src/app/logic` + `src/app/views`). Declarative strategy definitions live in `config/` (YAML); the local Parquet data lake lives in `data/` (atomic writes).
+- **Authoritative domain and finance sources:** Domain entities, enums, and price/fundamental schemas live in [`src/core/domain_models.py`](src/core/domain_models.py). Valuation metrics, eligibility rules, and staleness thresholds live in [`src/analysis/valuation_baseline.py`](src/analysis/valuation_baseline.py); consult these sources instead of duplicating finance rules here.
+- **Settings override:** YAML/domain configuration uses the Pydantic `BaseModel` classes `AppSettings` and `Config`, loaded through `load_config()` in [`src/config/settings.py`](src/config/settings.py). This explicitly overrides the generic `BaseSettings` convention for YAML-backed settings; environment-only configuration remains in `src/core/config.py`.
+- **Finance conventions:** Pydantic models are the strict validation / anti-corruption layer at ingestion — yfinance fields are unstable, so validate at the boundary before data reaches the Parquet lake. Factor/strategy logic is config-driven (`config/` YAML), not hardcoded.
