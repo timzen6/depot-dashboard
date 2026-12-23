@@ -3,10 +3,14 @@
 Handles multi-currency portfolio conversions using historical FX rates.
 """
 
+import math
 from datetime import date
+from typing import Literal, overload
 
 import polars as pl
 from loguru import logger
+
+MAX_FX_RATE_AGE_DAYS = 7
 
 
 class FXEngine:
@@ -57,29 +61,45 @@ class FXEngine:
         return rates
 
     def convert_multiple_to_target(
-        self, df: pl.DataFrame, amount_cols: list[str], source_currency_col: str
+        self,
+        df: pl.DataFrame,
+        amount_cols: list[str],
+        source_currency_col: str,
+        strict: bool = False,
     ) -> pl.DataFrame:
-        """Just a wrapper to convert multiple amount columns to target currency at once."""
+        """Convert multiple amount columns, optionally rejecting unusable FX rates."""
         df_converted = df
         for amount_col in amount_cols:
-            df_converted = self.convert_to_target(df_converted, amount_col, source_currency_col)
+            df_converted = self.convert_to_target(
+                df_converted, amount_col, source_currency_col, strict=strict
+            )
         return df_converted
 
     def convert_to_target(
-        self, df: pl.DataFrame, amount_col: str, source_currency_col: str
+        self,
+        df: pl.DataFrame,
+        amount_col: str,
+        source_currency_col: str,
+        strict: bool = False,
     ) -> pl.DataFrame:
         """Convert amount column to target currency using historical rates.
 
-        Adds new column: {amount_col}_{target_currency}
+        Adds new column: {amount_col}_{target_currency}. Strict mode also adds
+        {amount_col}_{target_currency}_reason and never copies native values into
+        the target column after a conversion failure.
 
         Args:
             df: DataFrame with date, amount, and currency columns
             amount_col: Column name containing values to convert
             source_currency_col: Column name containing currency codes
+            strict: Return null target values and reasons instead of native fallback
 
         Returns:
             DataFrame with converted amount column added
         """
+        if strict:
+            return self._convert_to_target_strict(df, amount_col, source_currency_col)
+
         target_col = f"{amount_col}_{self.target_currency}"
 
         # Split into home currency (no conversion) and foreign
@@ -134,17 +154,189 @@ class FXEngine:
         # Combine all chunks
         return pl.concat([df_home] + converted_chunks, how="vertical_relaxed").sort("date")
 
-    def convert_amount(self, amount: float, date: date, source_currency: str) -> float:
-        """Convert a single amount on a specific date to the target currency.
+    def _strict_failure(
+        self,
+        df: pl.DataFrame,
+        target_col: str,
+        reason_col: str,
+        reason: str | pl.Expr,
+    ) -> pl.DataFrame:
+        reason_expr = pl.lit(reason) if isinstance(reason, str) else reason
+        return df.with_columns(
+            pl.lit(None, dtype=pl.Float64).alias(target_col),
+            reason_expr.alias(reason_col),
+        )
 
-        Args:
-            amount: Amount in source currency
-            date: Date for FX rate lookup
-            source_currency: Currency code of the amount
+    def _convert_to_target_strict(
+        self, df: pl.DataFrame, amount_col: str, source_currency_col: str
+    ) -> pl.DataFrame:
+        """Convert without native fallback while retaining rows and failure reasons."""
+        target_col = f"{amount_col}_{self.target_currency}"
+        reason_col = f"{target_col}_reason"
+        if df.is_empty():
+            return df.with_columns(
+                pl.lit(None, dtype=pl.Float64).alias(target_col),
+                pl.lit(None, dtype=pl.String).alias(reason_col),
+            )
 
-        Returns:
-            Converted amount in target currency
+        normalized = df.with_columns(
+            pl.int_range(0, pl.len()).alias("_fx_row_nr"),
+            pl.col(source_currency_col)
+            .cast(pl.String)
+            .str.strip_chars()
+            .str.to_uppercase()
+            .alias("_fx_currency"),
+        )
+        chunks = [
+            self._strict_failure(
+                normalized.filter(pl.col("date").is_null()),
+                target_col,
+                reason_col,
+                "missing date for FX conversion",
+            )
+        ]
+        valid_dates = normalized.filter(pl.col("date").is_not_null())
+        chunks.append(
+            self._strict_failure(
+                valid_dates.filter(
+                    pl.col("_fx_currency").is_null() | (pl.col("_fx_currency") == "")
+                ),
+                target_col,
+                reason_col,
+                "missing source currency",
+            )
+        )
+        chunks.append(
+            valid_dates.filter(pl.col("_fx_currency") == self.target_currency).with_columns(
+                pl.col(amount_col).cast(pl.Float64).alias(target_col),
+                pl.lit(None, dtype=pl.String).alias(reason_col),
+            )
+        )
+
+        foreign = valid_dates.filter(
+            pl.col("_fx_currency").is_not_null()
+            & (pl.col("_fx_currency") != "")
+            & (pl.col("_fx_currency") != self.target_currency)
+        )
+        for currency in self.SUPPORTED_CURRENCY_TICKER:
+            df_currency = foreign.filter(pl.col("_fx_currency") == currency)
+            if df_currency.is_empty():
+                continue
+            if currency not in self.fx_rates:
+                chunks.append(
+                    self._strict_failure(
+                        df_currency,
+                        target_col,
+                        reason_col,
+                        f"missing FX rate series for {currency}/{self.target_currency}",
+                    )
+                )
+                continue
+
+            df_rate = self.fx_rates[currency].select(
+                pl.col("date"),
+                pl.col("rate").alias("_fx_rate"),
+                pl.col("date").alias("_fx_rate_date"),
+            )
+            converted = df_currency.sort("date").join_asof(df_rate, on="date", strategy="backward")
+            rate_age = (pl.col("date") - pl.col("_fx_rate_date")).dt.total_days()
+            reason = (
+                pl.when(pl.col("_fx_rate_date").is_null() | pl.col("_fx_rate").is_null())
+                .then(
+                    pl.lit(
+                        f"missing FX rate for {currency}/{self.target_currency} "
+                        "on or before the row date"
+                    )
+                )
+                .when(~pl.col("_fx_rate").is_finite() | (pl.col("_fx_rate") <= 0))
+                .then(pl.lit(f"invalid FX rate for {currency}/{self.target_currency}"))
+                .when(rate_age > MAX_FX_RATE_AGE_DAYS)
+                .then(
+                    pl.lit(
+                        f"stale FX rate for {currency}/{self.target_currency}; "
+                        f"maximum age is {MAX_FX_RATE_AGE_DAYS} calendar days"
+                    )
+                )
+                .otherwise(pl.lit(None, dtype=pl.String))
+            )
+            converted = converted.with_columns(reason.alias(reason_col)).with_columns(
+                pl.when(pl.col(reason_col).is_null())
+                .then(pl.col(amount_col) / pl.col("_fx_rate"))
+                .otherwise(pl.lit(None, dtype=pl.Float64))
+                .alias(target_col)
+            )
+            chunks.append(converted)
+
+        unsupported = foreign.filter(~pl.col("_fx_currency").is_in(self.SUPPORTED_CURRENCY_TICKER))
+        chunks.append(
+            self._strict_failure(
+                unsupported,
+                target_col,
+                reason_col,
+                pl.format(
+                    "unsupported currency {} for {} conversion",
+                    pl.col("_fx_currency"),
+                    pl.lit(self.target_currency),
+                ),
+            )
+        )
+
+        return (
+            pl.concat(chunks, how="diagonal_relaxed")
+            .sort("_fx_row_nr")
+            .drop(
+                "_fx_row_nr",
+                "_fx_currency",
+                "_fx_rate",
+                "_fx_rate_date",
+                strict=False,
+            )
+        )
+
+    @overload
+    def convert_amount(
+        self,
+        amount: float,
+        date: date,
+        source_currency: str,
+        strict: Literal[False] = False,
+    ) -> float: ...
+
+    @overload
+    def convert_amount(
+        self,
+        amount: float,
+        date: date | None,
+        source_currency: str | None,
+        strict: Literal[True],
+    ) -> tuple[float | None, str | None]: ...
+
+    @overload
+    def convert_amount(
+        self,
+        amount: float,
+        date: date,
+        source_currency: str,
+        strict: bool,
+    ) -> float | tuple[float | None, str | None]: ...
+
+    def convert_amount(
+        self,
+        amount: float,
+        date: date | None,
+        source_currency: str | None,
+        strict: bool = False,
+    ) -> float | tuple[float | None, str | None]:
+        """Convert one amount, returning ``(value, reason)`` in strict mode.
+
+        The legacy non-strict path keeps its original native-amount fallback.
+        Strict mode uses backward-as-of rates no older than seven calendar days.
         """
+        if strict:
+            return self._convert_amount_strict(amount, date, source_currency)
+
+        if source_currency is None:
+            raise ValueError("source_currency is required for non-strict FX conversion")
         source_currency = source_currency.upper()
         if source_currency == self.target_currency:
             return amount
@@ -156,6 +348,8 @@ class FXEngine:
             )
             return amount
 
+        if date is None:
+            raise ValueError("date is required for FX conversion")
         df_rate = self.fx_rates[source_currency]
         rate_row = df_rate.filter(pl.col("date") <= date).sort("date", descending=True).head(1)
 
@@ -169,3 +363,61 @@ class FXEngine:
         rate = rate_row.select(pl.col("rate")).item()
         converted_amount = amount / rate
         return float(converted_amount)
+
+    def _convert_amount_strict(
+        self, amount: float, on_date: date | None, source_currency: str | None
+    ) -> tuple[float | None, str | None]:
+        if on_date is None:
+            return None, "missing date for FX conversion"
+
+        normalized_currency = (source_currency or "").strip().upper()
+        if not normalized_currency:
+            return None, "missing source currency"
+        if normalized_currency == self.target_currency:
+            return float(amount), None
+        if normalized_currency not in self.SUPPORTED_CURRENCY_TICKER:
+            return (
+                None,
+                f"unsupported currency {normalized_currency} for {self.target_currency} conversion",
+            )
+        if normalized_currency not in self.fx_rates:
+            return (
+                None,
+                f"missing FX rate series for {normalized_currency}/{self.target_currency}",
+            )
+
+        rate_row = (
+            self.fx_rates[normalized_currency]
+            .filter(pl.col("date") <= on_date)
+            .sort("date", descending=True)
+            .head(1)
+        )
+        if rate_row.is_empty():
+            return (
+                None,
+                f"missing FX rate for {normalized_currency}/{self.target_currency} "
+                "on or before the row date",
+            )
+
+        rate = rate_row.select(pl.col("rate")).item()
+        if rate is None:
+            return (
+                None,
+                f"missing FX rate for {normalized_currency}/{self.target_currency} "
+                "on or before the row date",
+            )
+        if not math.isfinite(rate) or rate <= 0:
+            return (
+                None,
+                f"invalid FX rate for {normalized_currency}/{self.target_currency}",
+            )
+
+        rate_date = rate_row.select(pl.col("date")).item()
+        rate_age = (on_date - rate_date).days
+        if rate_age > MAX_FX_RATE_AGE_DAYS:
+            return (
+                None,
+                f"stale FX rate for {normalized_currency}/{self.target_currency}; "
+                f"maximum age is {MAX_FX_RATE_AGE_DAYS} calendar days",
+            )
+        return float(amount / rate), None

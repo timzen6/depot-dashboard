@@ -15,6 +15,7 @@ from plotly.subplots import make_subplots
 
 from src.analysis.fx import FXEngine
 from src.app.logic.common import get_strategy_factor_profiles
+from src.app.logic.stock_detail import aggregate_yearly_price_metrics
 from src.app.views.colors import (
     COLOR_SCALE_CONTRAST,
     COLOR_SCALE_GREEN_RED,
@@ -175,83 +176,65 @@ def render_latest_price_info(
     df_price: pl.DataFrame,
     fx_engine: FXEngine,
 ) -> None:
-    """Render latest price information as key metrics.
-
-    Args:
-        df_price: Price data with columns [date, close, open, high, low, volume]
-    """
+    """Render EUR-first price metrics with labeled native values and FX gaps."""
     if df_price.is_empty():
         st.warning("No price data to display latest info")
         return
 
     ath = df_price.select(pl.col("close").max()).item()
-
     latest = df_price.tail(1).to_dicts()[0]
+    currency: str | None = latest.get("currency", "USD")
+    currency_label = currency or "N/A"
+    symbol = CURRENCY_SYMBOLS.get(currency_label, currency_label)
 
-    currency = latest.get("currency", "USD")
-    symbol = CURRENCY_SYMBOLS.get(currency, currency)
-
-    latest_val = latest["close"]
-
-    if currency != "EUR":
-        lastest_val_eur = fx_engine.convert_amount(
+    def convert(amount: float) -> tuple[float | None, str | None]:
+        return fx_engine.convert_amount(
             date=latest["date"],
-            amount=latest_val,
+            amount=amount,
             source_currency=currency,
+            strict=True,
         )
-        ath_eur = fx_engine.convert_amount(
-            date=latest["date"],
-            amount=ath,
-            source_currency=currency,
-        )
-    else:
-        lastest_val_eur = None
-        ath_eur = None
+
+    def format_eur(value: float | None) -> str:
+        if value is None or not math.isfinite(value):
+            return "N/A"
+        return f"{value:,.2f} €"
+
+    def native_caption(label: str, value: float) -> str:
+        return f"{label} (native): {value:,.2f} {symbol}"
+
+    latest_eur, fx_reason = convert(latest["close"])
+    open_eur, _ = convert(latest["open"])
+    high_eur, _ = convert(latest["high"])
+    low_eur, _ = convert(latest["low"])
+    ath_eur, _ = convert(ath)
 
     cols = st.columns(5)
-
     with cols[0]:
-        st.metric(
-            label="Latest Close",
-            value=f"{latest['close']:,.2f} {symbol}",
-        )
-        if lastest_val_eur:
-            st.caption(f"Latest Close (€): {lastest_val_eur:,.2f} €")
+        st.metric(label="Latest Close (EUR)", value=format_eur(latest_eur))
+        st.caption(native_caption("Latest Close", latest["close"]))
 
     with cols[1]:
-        st.metric(
-            label="Open",
-            value=f"{latest['open']:,.2f} {symbol}",
-        )
-        st.metric(
-            label="All-Time High",
-            value=f"{ath:,.2f} {symbol}",
-        )
-        if ath_eur:
-            st.caption(f"All-Time High (€): {ath_eur:,.2f} €")
+        st.metric(label="Open (EUR)", value=format_eur(open_eur))
+        st.caption(native_caption("Open", latest["open"]))
+        st.metric(label="All-Time High (EUR)", value=format_eur(ath_eur))
+        st.caption(native_caption("All-Time High", ath))
 
     with cols[2]:
-        st.metric(
-            label="High",
-            value=f"{latest['high']:,.2f} {symbol}",
-        )
+        st.metric(label="High (EUR)", value=format_eur(high_eur))
+        st.caption(native_caption("High", latest["high"]))
         draw_down = ((ath - latest["close"]) / ath) * 100
-        st.metric(
-            label="Drawdown from ATH",
-            value=f"{draw_down:.1f} %",
-        )
+        st.metric(label="Drawdown from ATH", value=f"{draw_down:.1f} %")
 
     with cols[3]:
-        st.metric(
-            label="Low",
-            value=f"{latest['low']:,.2f} {symbol}",
-        )
+        st.metric(label="Low (EUR)", value=format_eur(low_eur))
+        st.caption(native_caption("Low", latest["low"]))
 
     with cols[4]:
-        st.metric(
-            label="Volume",
-            value=f"{latest['volume']:,.0f}",
-        )
+        st.metric(label="Volume", value=f"{latest['volume']:,.0f}")
+
+    if fx_reason:
+        st.caption(f"EUR values unavailable for {latest['date']}: {fx_reason}")
 
 
 def render_pe_ratio_chart(
@@ -343,41 +326,68 @@ def render_fcf_yield_chart(
         fx_engine.convert_multiple_to_target,
         amount_cols=["close"],
         source_currency_col="currency",
+        strict=True,
     )
-
-    median_yield = df_price.select(pl.col("fcf_yield").median()).item() * 100
-    current_yield = df_price.tail(1).select(pl.col("fcf_yield")).item() * 100
 
     if start_date:
         df_price = df_price.filter(pl.col("date") >= start_date)
     if df_price.is_empty():
         st.warning(f"No price data available for {ticker} in selected date range")
         return
+    if df_price["close_EUR"].is_null().all():
+        reason = df_price.select(pl.col("close_EUR_reason").drop_nulls().first()).item()
+        st.warning(
+            f"No valid EUR price data available for {ticker}: "
+            f"{reason or 'missing or invalid native price'}"
+        )
+        return
 
-    # we must set ranges manually, because plotly leaves much to much space
-    price_min = df_price.select(pl.col("close_EUR").min()).item()
-    price_max = df_price.select(pl.col("close_EUR").max()).item()
+    price_stats = df_price.filter(pl.col("close_EUR").is_finite())
+    if price_stats.is_empty():
+        st.warning(f"No finite EUR price data available for {ticker}")
+        return
+    yield_stats = df_price.filter(
+        pl.col("fcf_yield").is_not_null() & pl.col("fcf_yield").is_finite()
+    )
+    if yield_stats.is_empty():
+        st.warning(f"No finite FCF yield data available for {ticker} in selected date range")
+        return
 
+    # Set ranges manually because Plotly otherwise leaves excessive space.
+    price_min = price_stats.select(pl.col("close_EUR").min()).item()
+    price_max = price_stats.select(pl.col("close_EUR").max()).item()
     if use_log:
         safe_min = max(price_min, 0.01)
+        safe_max = max(price_max, 0.01)
         y_min = math.log10(safe_min)
-        y_max = math.log10(price_max)
+        y_max = math.log10(safe_max)
         log_padding = (y_max - y_min) * 0.1
         y_min = y_min - log_padding
         y_max = y_max + log_padding
-
     else:
         padding = (price_max - price_min) * 0.1
         y_min = price_min - padding
         y_max = price_max + padding
 
-    yield_min = df_price.select(pl.col("fcf_yield").min()).item() * 100
-    yield_max = df_price.select(pl.col("fcf_yield").max()).item() * 100
+    median_yield = yield_stats.select(pl.col("fcf_yield").median()).item() * 100
+    yield_min = yield_stats.select(pl.col("fcf_yield").min()).item() * 100
+    yield_max = yield_stats.select(pl.col("fcf_yield").max()).item() * 100
     yield_range = yield_max - yield_min
     yield_padding = yield_range * 0.1
-
     y2_min = max(min(yield_min, median_yield) - yield_padding, 0)
     y2_max = max(yield_max + yield_padding, median_yield + yield_padding)
+
+    latest_yield = df_price.tail(1).select(pl.col("fcf_yield")).item()
+    current_yield = (
+        latest_yield * 100 if latest_yield is not None and math.isfinite(latest_yield) else None
+    )
+    current_yield_label = f"{current_yield:.1f}%" if current_yield is not None else "N/A"
+    df_price = df_price.with_columns(
+        pl.when(pl.col("fcf_yield").is_finite())
+        .then(pl.col("fcf_yield") * 100)
+        .otherwise(pl.lit(None, dtype=pl.Float64))
+        .alias("fcf_yield_pct")
+    )
 
     fig = make_subplots(specs=[[{"secondary_y": True}]])
 
@@ -395,7 +405,7 @@ def render_fcf_yield_chart(
     fig.add_trace(
         go.Scatter(
             x=df_price["date"],
-            y=df_price["fcf_yield"] * 100,  # convert to percentage
+            y=df_price["fcf_yield_pct"],
             name="FCF Yield (%)",
             line=dict(color=Colors.green),
         ),
@@ -414,7 +424,7 @@ def render_fcf_yield_chart(
     # Styling & Log Scale Logic
     fig.update_layout(
         title=dict(
-            text=f"💎 Valuation Radar: Price vs. FCF Yield (Current: {current_yield:.1f}%)",
+            text=f"💎 Valuation Radar: Price vs. FCF Yield (Current: {current_yield_label})",
             font=dict(size=16),
         ),
         hovermode="x unified",
@@ -438,6 +448,9 @@ def render_fcf_yield_chart(
         secondary_y=True,
     )
 
+    latest_fx_reason = df_price.tail(1).select("close_EUR_reason").item()
+    if latest_fx_reason:
+        st.caption(f"Latest EUR price unavailable: {latest_fx_reason}")
     st.plotly_chart(fig, use_container_width=True)
 
 
@@ -464,9 +477,11 @@ def render_price_chart(
     if use_euro:
         df_price = fx_engine.convert_multiple_to_target(
             df_price,
-            amount_cols=["close", "fair_value"],
+            amount_cols=["open", "high", "low", "close", "fair_value"],
             source_currency_col="currency",
+            strict=True,
         )
+    display_symbol = "€" if use_euro else symbol
 
     if simple_display_mode:
         if use_euro:
@@ -496,10 +511,7 @@ def render_price_chart(
             color_discrete_sequence=COLOR_SCALE_CONTRAST,
         )
         fig.update_layout(legend_title_text="")
-        if use_euro:
-            fig.update_yaxes(title_text="Price (€)")
-        else:
-            fig.update_yaxes(title_text=f"Price ({symbol})")
+        fig.update_yaxes(title_text=f"Price ({display_symbol})")
         st.plotly_chart(
             fig,
             use_container_width=True,
@@ -524,13 +536,17 @@ def render_price_chart(
         df_price = df_price.filter(pl.col("date") >= start_date)
 
     # Candlestick chart
+    open_col = "open_EUR" if use_euro else "open"
+    high_col = "high_EUR" if use_euro else "high"
+    low_col = "low_EUR" if use_euro else "low"
+    close_col = "close_EUR" if use_euro else "close"
     fig.add_trace(
         go.Candlestick(
             x=df_price["date"],
-            open=df_price["open"],
-            high=df_price["high"],
-            low=df_price["low"],
-            close=df_price["close"],
+            open=df_price[open_col],
+            high=df_price[high_col],
+            low=df_price[low_col],
+            close=df_price[close_col],
             name="OHLC",
         ),
         row=1,
@@ -552,7 +568,7 @@ def render_price_chart(
     fig.update_layout(
         title=f"{ticker} Price History",
         xaxis_title="Date",
-        yaxis_title=f"Price ({symbol})",
+        yaxis_title=f"Price ({display_symbol})",
         template="plotly_white",
         height=600,
         showlegend=False,
@@ -847,23 +863,14 @@ def render_valuation_data(stock_data: StockData, fx_engine: FXEngine) -> None:
         fx_engine.convert_multiple_to_target,
         amount_cols=["rolling_dividend_sum", "fair_value"],
         source_currency_col="currency",
+        strict=True,
     )
-    yearly_price_metrics = (
+    yearly_price_metrics = aggregate_yearly_price_metrics(
         df_price.pipe(
             fx_engine.convert_multiple_to_target,
             amount_cols=["close", "dividend", "fair_value"],
             source_currency_col="currency",
-        )
-        .group_by(pl.col("date").dt.year().alias("year"))
-        .agg(
-            pl.mean("close_EUR").alias("close_EUR"),
-            pl.mean("volume").alias("volume"),
-            pl.sum("dividend_EUR").alias("dividend_EUR"),
-            pl.mean("fcf_yield").alias("fcf_yield"),
-            pl.mean("dividend_yield").alias("dividend_yield"),
-            pl.mean("pe_ratio").alias("pe_ratio"),
-            pl.mean("diluted_average_shares").alias("diluted_average_shares"),
-            pl.mean("fair_value_EUR").alias("fair_value_EUR"),
+            strict=True,
         )
     )
     st.subheader("💰 Valuation Metrics")
@@ -891,21 +898,29 @@ def render_valuation_data(stock_data: StockData, fx_engine: FXEngine) -> None:
                     f"{forward_pe:.1f}",
                 )
         with sub_col2:
-            if "fair_value" in latest_price_metrics.columns:
+            if "fair_value_EUR" in latest_price_metrics.columns:
+                fair_value_eur = latest_price_metrics.select("fair_value_EUR").item()
                 st.metric(
                     "Current Fair Value",
-                    f"{latest_price_metrics.select('fair_value_EUR').item():.0f} €",
+                    f"{fair_value_eur:.0f} €" if fair_value_eur is not None else "N/A",
                 )
+                fair_value_reason = latest_price_metrics.select("fair_value_EUR_reason").item()
+                if fair_value_reason:
+                    st.caption(f"EUR unavailable: {fair_value_reason}")
         with sub_col1:
             st.metric(
                 "Current Dividend Yield",
                 f"{latest_price_metrics.select('dividend_yield').item() * 100:.1f}%",
             )
         with sub_col2:
+            rolling_dividend_eur = latest_price_metrics.select("rolling_dividend_sum_EUR").item()
             st.metric(
                 "Current Dividend (Rolling 12M)",
-                f"{latest_price_metrics.select('rolling_dividend_sum_EUR').item():.2f} €",
+                f"{rolling_dividend_eur:.2f} €" if rolling_dividend_eur is not None else "N/A",
             )
+            dividend_reason = latest_price_metrics.select("rolling_dividend_sum_EUR_reason").item()
+            if dividend_reason:
+                st.caption(f"EUR unavailable: {dividend_reason}")
 
     with col2:
         tab1, tab2, tab3, tab4 = st.tabs(["P/E Ratio", "Yield", "Dilution", "Dividends"])
@@ -974,6 +989,26 @@ def render_valuation_data(stock_data: StockData, fx_engine: FXEngine) -> None:
             )
             st.plotly_chart(fig, use_container_width=True)
         with tab4:
+            failed_dividend_years = (
+                yearly_price_metrics.filter(pl.col("dividend_fx_reason").is_not_null())
+                .get_column("year")
+                .to_list()
+            )
+            if failed_dividend_years:
+                st.caption(
+                    "Yearly dividend total unavailable for "
+                    f"{failed_dividend_years}: one or more EUR conversions failed."
+                )
+            native_missing_years = (
+                yearly_price_metrics.filter(pl.col("dividend_native_missing"))
+                .get_column("year")
+                .to_list()
+            )
+            if native_missing_years:
+                st.caption(
+                    "Yearly dividend total unavailable for "
+                    f"{native_missing_years}: native dividend data is missing."
+                )
             fig = px.bar(
                 tmp_metrics.filter(pl.col("metric") == "dividend_EUR"),
                 x="year",
@@ -1100,7 +1135,7 @@ def render_quality_data(stock_data: StockData, fx_engine: FXEngine) -> None:
     metrics_col1 = [
         MetricDisplayInfo("roce", 100, "%", "ROCE"),
         MetricDisplayInfo("gross_margin", 100, "%", "Gross Margin"),
-        MetricDisplayInfo("free_cash_flow_EUR", 1e-9, "B", "Free Cash Flow"),
+        MetricDisplayInfo("free_cash_flow_EUR", 1e-9, "B", "Free Cash Flow", show_na=True),
     ]
     metrics_col2 = [
         MetricDisplayInfo("rotce", 100, "%", "ROTCE"),
@@ -1112,7 +1147,11 @@ def render_quality_data(stock_data: StockData, fx_engine: FXEngine) -> None:
         fx_engine.convert_multiple_to_target,
         amount_cols=["free_cash_flow"],
         source_currency_col="currency",
+        strict=True,
     )
+    fcf_fx_reason = df_fund.tail(1).select("free_cash_flow_EUR_reason").item()
+    if fcf_fx_reason:
+        st.caption(f"Latest EUR free cash flow unavailable: {fcf_fx_reason}")
 
     st.subheader("💎 Quality Metrics")
     col1, col2, col3 = st.columns([1, 1, 4])

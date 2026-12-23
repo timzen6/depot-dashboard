@@ -140,12 +140,14 @@ class ContextBuilder:
                 self.fx_engine.convert_multiple_to_target,
                 amount_cols=["close", "fair_value"],
                 source_currency_col="currency",
+                strict=True,
             )
             .select(
                 "ticker",
                 "date",
                 "close",
                 "close_EUR",
+                "close_EUR_reason",
                 "pe_ratio",
                 "median_pe",
                 "fcf_yield",
@@ -212,12 +214,14 @@ class ContextBuilder:
                 self.fx_engine.convert_multiple_to_target,
                 amount_cols=["close", "sma_200", "sma_50"],
                 source_currency_col="currency",
+                strict=True,
             )
             .select(
                 "ticker",
                 "date",
                 "close",
                 "close_EUR",
+                "close_EUR_reason",
                 "sma_50_EUR",
                 "sma_200_EUR",
                 "z_score",

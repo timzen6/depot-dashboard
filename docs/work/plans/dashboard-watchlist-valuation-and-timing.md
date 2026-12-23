@@ -23,7 +23,7 @@ Replace mechanical fair value and Upside with historical P/E and FCF yield basel
 | Create | `src/analysis/valuation_baseline.py`, `tests/test_valuation_baseline.py`, `tests/test_dashboard_timing_fx.py`. |
 | Modify: shared data and config | `src/analysis/metrics.py`, `src/analysis/fx.py`, `src/app/logic/data_loader.py`, `src/config/landing_page.py`, `config/landing_page_example.yaml`. The existing local `config/landing_page.yaml` accepts optional overrides and continues to load as-is. |
 | Modify: Startpage | `src/app/00_Startpage.py`, `src/app/logic/startpage.py`, `src/app/views/startpage.py`. |
-| Modify: Screener and Entry | `src/app/pages/03_Stock_Screener.py`, `src/app/pages/04_Entry_Analysis.py`, `src/app/logic/screener.py`, `src/app/logic/entry.py`, `src/app/views/screener.py`, `src/app/views/entry.py`. |
+| Modify: Screener, Entry, and stock-detail logic | `src/app/pages/03_Stock_Screener.py`, `src/app/pages/04_Entry_Analysis.py`, `src/app/logic/screener.py`, `src/app/logic/entry.py`, `src/app/logic/stock_detail/__init__.py`, `src/app/views/screener.py`, `src/app/views/entry.py`. |
 | Modify: other consumers and Reverse DCF follow-up | `src/app/pages/02_Asset_Detail.py`, `src/app/views/stock_detail.py`, `src/app/logic/llm_context.py`, `src/app/pages/06_Reverse_DCF_Simulation.py`, `src/app/logic/dcf.py`, `src/app/views/dcf.py`, `README.md`. |
 | Modify: existing regression coverage | `tests/test_split_normalization.py`, `tests/test_capital_allocation.py`, `tests/test_dcf.py`. |
 
@@ -152,3 +152,70 @@ uv run just app
 - `uv run just check` — Ruff, formatting, and strict MyPy passed.
 - `uv run just test` — **172 passed**.
 - Full local loader confirmed all five intermediate columns are absent, 57 daily columns remain, CPG.L still has mismatch/null ratios, and the baseline remains **770×35**.
+
+### Feature 2 — Strict FX and local timing basis (2026-12-23)
+
+**Status:** Review fixes implemented and verified; manual review pending. Issue: [#106](https://github.com/timzen6/depot-dashboard/issues/106). Branch: `feat/106-strict-fx-timing`. Draft PR: [#107](https://github.com/timzen6/depot-dashboard/pull/107). Features 3–7 have not been started.
+
+#### Decisions and implementation notes
+
+- Strict FX is opt-in (`strict=True`); existing portfolio/overview/admin callers retain the legacy native-fallback contract. Strict vector conversion adds `{amount}_EUR_reason`, preserves input row order, rows, and native columns, and never copies a native amount into a failed EUR result. Strict scalar conversion returns `(value, reason)` so the reason remains programmatic rather than log-only.
+- Both strict paths use backward-as-of lookup only. A rate exactly seven calendar days old is accepted; eight days is stale. Missing dates/currencies/rate series/rate observations, unsupported currencies, null/nonfinite/non-positive rates, and stale rates return null target values with explicit reasons. `AUD`, `CNY`, `INR`, `KRW`, and `SAR` have explicit unsupported-currency coverage.
+- Entry defaults to EUR across the selector, status table, price/SMA charts, and limits, with a labeled native-currency toggle. SMA200, 50-day Z-score, SMA200 distance/rank, drawdown, and historical limit discounts are calculated from local split-adjusted OHLC before monetary conversion. Toggling display currency changes monetary values only. Strict failures display `N/A` and the FX reason.
+- The corridor input was already expressed in percentage points. Removed all three extra `× 100` operations, so `5.0` and its P10/P90 corridor render at `5`, not `500`.
+- Screener price/fair-value conversion and touched Asset Detail EUR displays/exports are strict. Asset Detail is EUR-first with labeled native captions/tab, strict OHLC conversion, and visible FX gaps. A strict yearly dividend becomes unavailable after any FX failure or when all native components are missing; partial native-null history retains its previous available-sum behavior. LLM valuation/timing exports include FX reason columns; their existing sanitization and mechanical valuation fields remain unchanged for Feature 3.
+- Feature 1 remains intact: local verification retained **577,076 × 57** enriched daily rows, **770 × 35** valuation baselines with the exact `BASELINE_SCHEMA`, independent provenance fields, and mechanical `median_pe`/`fair_value`. No Parquet files were written.
+
+#### Local data spot-checks (as of 2026-12-22)
+
+| Case | Observed result |
+| --- | --- |
+| Supported USD — MSFT | Native close `456.630096 USD` converted to `426.538150 EUR` with no FX reason. |
+| Unsupported KRW — 005930.KS | Native close `178,100 KRW` remained intact; strict EUR close was null with `unsupported currency KRW for EUR conversion`. LLM valuation export carried the same reason. |
+| Valuation mismatch is independent — CPG.L | USD price converted to `34.328173 EUR`; this FX result does not override Feature 1's separate fundamental-currency mismatch diagnostics. |
+
+#### Verification completed
+
+- `uv run pytest tests/test_dashboard_timing_fx.py tests/test_valuation_baseline.py tests/test_metrics.py tests/test_split_normalization.py` — **139 passed**. The 35 new tests cover both FX paths, seven/eight-day boundaries, missing/future/invalid rates, all required unsupported currencies, row/native preservation, legacy fallback, Entry timing/limit invariance, strict gaps, selector displays, Screener/Asset Detail consumers, actual Plotly corridor values, and review edge cases.
+- `uv run just check` — Ruff, formatting, and strict MyPy passed.
+- `uv run just test` — **207 passed**. Existing Polars `join_asof` sortedness warnings remain non-fatal and unchanged in scope.
+- `timeout 15s uv run just app` — Streamlit started successfully on port 8502; exit 124 was the expected smoke-test timeout.
+- Streamlit `AppTest` runtime smoke checks completed without exceptions for Entry with a selected ticker and comprehensive charts, Screener, Asset Detail, LLM Context (automatic and manual selection), and the reused Reverse DCF selector.
+
+#### Review fixes (2026-12-23)
+
+- Yearly dividend aggregation now lives in the existing `src.app.logic.stock_detail` package. Any FX failure makes that year's total unavailable with a visible reason; mixed valid/stale input cannot produce a misleading partial FX sum. Partial native-null/valid-FX history retains its previous available-sum behavior, while an entirely native-null year is unavailable and separately captioned.
+- Entry alone excludes metadata tickers without price rows; shared LLM/DCF selectors retain their existing universe. Empty/all-null-date status inputs and empty limit inputs return empty results, and the page shows an informational message instead of subtracting from a missing maximum date. With cleared portfolio filters, local `AppTest` confirmed Entry excludes `AIA.HK`, `FI`, and `PTR` while LLM Context continues to offer them.
+- FCF chart date/FX/finite-data guards now run before yield calculations. Latest null, NaN, or infinite yields display `Current: N/A`; nonfinite yield points become gaps. Local ALFA.ST, ASSA-B.ST, ATCO-A.ST, ATCO-B.ST, and JD all rendered successfully with null latest yields.
+- Strict scalar conversion accepts a null currency and returns `missing source currency`; Asset Detail keeps a renderable native caption. Non-strict overloads again require a date, while runtime legacy EUR/unsupported-currency early returns still precede date inspection.
+- Review-fix verification: **139 focused tests passed**, **207 full-suite tests passed**, strict MyPy/Ruff/formatting passed, and repeated Entry/Asset Detail runtime checks reported no exceptions. Final independent re-review reported no remaining blockers.
+
+#### Pre-merge cleanup (2026-12-23)
+
+- Removed unreachable negative-rate-age branches; backward-as-of lookup and `date <= on_date` continue to guarantee nonnegative ages and reject future-only rates as missing.
+- LLM timing exports retain only `close_EUR_reason`; Screener snapshots retain only `close_fx_reason`. Engine-level per-amount diagnostics and strict null behavior are unchanged.
+- Asset Detail latest-price captions contain only native values, with one date-specific caption below the metrics row when EUR conversion fails.
+- Entry selector/status/limits and Screener stats include their FX reason column only when the displayed rows contain at least one non-null reason. Clean and failing layouts have regression coverage.
+- Cleanup verification: `uv run pytest tests/test_dashboard_timing_fx.py` — **35 passed**; `uv run just check` passed; `uv run just test` — **207 passed**. Entry `AppTest` also rendered the limits table without exceptions and omitted `fx_reason` for the clean local selection.
+
+## 6. Next-Session Handoff
+
+### Verified state (2026-12-23)
+
+- **Feature 1 is complete and merged.** PR [#105](https://github.com/timzen6/depot-dashboard/pull/105) was squash-merged as `684be10641ba4f74eae8a3e0784a3a1bff2afdf3`; issue [#104](https://github.com/timzen6/depot-dashboard/issues/104) is closed.
+- **Feature 2 review fixes are implemented and verified; manual review/merge is pending.** Issue: [#106](https://github.com/timzen6/depot-dashboard/issues/106). Branch: `feat/106-strict-fx-timing`. Draft PR: [#107](https://github.com/timzen6/depot-dashboard/pull/107). Features 3–7 have not been started.
+- Feature 2 verification: **139 focused tests passed**, **207 full-suite tests passed**, `uv run just check` passed, the required app startup succeeded, and direct Streamlit page smoke checks reported no exceptions. The enriched daily frame remains **577,076×57** and `DashboardData.valuation_baselines` remains **770×35** on the local snapshot.
+- Feature 1 contracts preserved:
+  - `BASELINE_SCHEMA` has 35 columns, and the baseline table has two rows per ticker (one per metric). Display quantiles stay P20/P35/P50/P65/P80; Good/Fair anchor quantiles default to `0.20/0.50` for P/E and `0.80/0.50` for FCF.
+  - EPS and FCF retain independent source, report date, currency, share count, and age. Staleness limits are 7 days for prices, 180 days for TTM, and 430 days for annual fundamentals.
+  - Daily valuation output uses one `valuation_currency_status`; `eps_currency` and `fcf_currency` remain for metric-specific eligibility. Ticker-wide mismatch nulls both ratios, while metric-specific unknown currency withholds only the affected ratio.
+  - Landing-page config reloads during each baseline build. Existing YAMLs need no `valuation_baseline` or `valuation_overrides` section.
+  - Mechanical `median_pe`/`fair_value` remains intentionally in place until Feature 3.
+- Feature 2 contracts to preserve:
+  - Strict FX is opt-in; unrelated legacy callers keep their existing contract. Strict vector outputs include reason columns and strict scalar outputs return `(value, reason)`. Backward rates are valid through seven calendar days, never use future observations, and failed conversions preserve rows/native amounts while nulling only target values.
+  - Entry monetary displays default to EUR with a native option. Timing/rank/discount calculations remain on local split-adjusted OHLC and are invariant across the display toggle. Corridor values are percentage points without additional scaling.
+- Pre-existing untracked local files (`.vscode/`, local portfolio configs, `config/landing_page.yaml`, `docs/knowledge/dashboard-valuation-timing-audit.md`, `docs/knowledge/stock-split-valuation.md`, and `issues.json`) are user work. Do not stage, delete, or overwrite them without an explicit request. The local `config/landing_page.yaml` contains legacy alerts/alarms and must continue loading; do not translate those alerts into overrides.
+
+### Next step
+
+Stop for the user's Feature 2 manual review and merge confirmation. After the Feature 2 PR is merged, start Feature 3 from a freshly fetched `origin/main` using the same one-feature issue/branch/draft-PR workflow and section 3 step 3. Do not start Feature 3 while Feature 2 is under review.

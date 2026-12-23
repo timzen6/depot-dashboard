@@ -38,7 +38,10 @@ def prepare_screener_snapshot(
         df_prices.filter(pl.col("ticker").is_in(selected_tickers))
         .pipe(
             lambda df: fx_engine.convert_multiple_to_target(
-                df, amount_cols=["close", "fair_value"], source_currency_col="currency"
+                df,
+                amount_cols=["close", "fair_value"],
+                source_currency_col="currency",
+                strict=True,
             )
         )
         .sort(["ticker", "date"])
@@ -50,6 +53,7 @@ def prepare_screener_snapshot(
         .group_by("ticker")
         .agg(
             pl.last("close_EUR").alias("close"),
+            pl.last("close_EUR_reason").alias("close_fx_reason"),
             pl.last("fair_value_EUR").alias("fair_value"),
             pl.last("dividend_yield").alias("dividend_yield"),
             pl.last("fcf_yield").alias("fcf_yield"),
