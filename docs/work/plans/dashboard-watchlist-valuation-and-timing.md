@@ -107,6 +107,7 @@ uv run just app
 - Partitioned each monthly metric sample once by ticker. Per-ticker lookup is now O(1), with schema-preserving empty samples and unchanged final ticker/metric ordering.
 - Moved `load_landing_page_config()` into each `load_data()` baseline build so override edits are read on cache refresh rather than frozen in `GlobalDataLoader.__init__`. A two-load regression verifies fresh overrides reach the engine.
 - Final polish: added optional `valuation_baseline` Good/Fair quantile configuration with validated defaults (`0.20/0.50` P/E and `0.80/0.50` FCF), while keeping the fixed display spread and 35-column schema unchanged. Expanded pipeline/staleness/metadata documentation and removed redundant diagnostic branches.
+- Currency cleanup: daily valuation output now drops `currency_annual`, `currency_ttm`, `fundamental_currency_conflict`, and both metric-specific status columns after ratio calculation, exposing one `valuation_currency_status` instead (net four fewer columns). `eps_currency`/`fcf_currency` remain only where needed to preserve independent metric eligibility: ticker-wide mismatch withholds both ratios, while a metric-specific unknown currency withholds only that metric.
 
 #### Local data spot-checks (as of 2026-12-22)
 
@@ -144,3 +145,10 @@ uv run just app
 - `uv run just check` — Ruff, formatting, and strict MyPy passed.
 - `uv run just test` — **169 passed**.
 - Explicit schema assertion confirmed `BASELINE_SCHEMA` still has **35 columns**.
+
+#### Currency cleanup verification (2026-12-23)
+
+- `uv run pytest tests/test_valuation_baseline.py tests/test_metrics.py tests/test_split_normalization.py` — **104 passed**, including consolidated mismatch and metric-specific unknown-currency cases.
+- `uv run just check` — Ruff, formatting, and strict MyPy passed.
+- `uv run just test` — **172 passed**.
+- Full local loader confirmed all five intermediate columns are absent, 57 daily columns remain, CPG.L still has mismatch/null ratios, and the baseline remains **770×35**.
