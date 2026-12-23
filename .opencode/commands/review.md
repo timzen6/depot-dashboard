@@ -5,13 +5,9 @@ agent: plan
 
 You are in **Planning Mode** — read-only. Review the changes for bugs, edge cases, and missing tests. **DO NOT modify any files.**
 
-Review the diff of this branch against `origin/main`:
+Review the diff of this branch against `origin/main`. If `$ARGUMENTS` is given, treat it as a path (or path:line range) and review only that scope. Use the native diff/view tools or `git diff origin/main...HEAD` where appropriate; never interpolate `$ARGUMENTS` into shell commands.
 
-!`git diff origin/main...HEAD`
-
-If `$ARGUMENTS` is given, treat it as a path (or path:line range) and review that instead:
-
-!`git diff origin/main...HEAD -- $ARGUMENTS`
+Run `uv run just verify` and report the result alongside the diff review findings. Do not weaken or skip checks.
 
 ## Output
 

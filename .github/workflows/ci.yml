@@ -31,8 +31,5 @@ jobs:
       - name: Sync dependencies
         run: uv sync --frozen
 
-      - name: Run quality checks
-        run: uv run just check
-
-      - name: Run tests
-        run: uv run just test
+      - name: Run quality gate
+        run: uv run just verify

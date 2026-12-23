@@ -17,6 +17,9 @@ check:
     uv run ruff format --check .
     uv run mypy src
 
+# Run the complete quality gate (alias for check + test)
+verify: check test
+
 # Update asset metadata (e.g. just meta --full)
 meta *flags:
     uv run qc meta {{flags}}
