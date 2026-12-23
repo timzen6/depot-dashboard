@@ -177,7 +177,7 @@ Place expensive data loading **above** the fragment. Lightweight rendering **ins
 ### 8. Visual Consistency System
 
 Define visual constants once. Reference everywhere. For compact tables, semantic colors,
-progressive row details, responsive reading order, and provider-name cleanup, see
+progressive row details, responsive reading order, and number formatting, see
 [Streamlit Visual Patterns](streamlit-visual-patterns.md).
 
 #### Color Palette
