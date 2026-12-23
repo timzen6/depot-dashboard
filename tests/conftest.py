@@ -19,11 +19,7 @@ import src.core.etf_loader as etf_loader_module
 from src.analysis.fx import FXEngine
 from src.analysis.valuation_baseline import BASELINE_SCHEMA
 from src.app.logic.data_loader import DashboardData
-from src.config.landing_page import (
-    AlertDefinition,
-    LandingPageConfig,
-    PriceAlarmDefinition,
-)
+from src.config.landing_page import LandingPageConfig
 from src.config.models import Portfolio, PortfoliosConfig, PortfolioType, Position
 from src.config.settings import AppSettings, Config, UniverseConfig
 from src.core.domain_models import FINANCIAL_REPORT_SCHEMA
@@ -331,15 +327,15 @@ def app_harness(tmp_path: Path) -> AppHarness:
         landing_config=LandingPageConfig(
             watchlist_tickers=["TEST"],
             alerts=[
-                AlertDefinition(
-                    ticker="TEST",
-                    action="buy",
-                    metric="pe_ratio",
-                    fair_threshold=30.0,
-                    good_threshold=25.0,
-                )
+                {
+                    "ticker": "TEST",
+                    "action": "buy",
+                    "metric": "pe_ratio",
+                    "fair_threshold": 30.0,
+                    "good_threshold": 25.0,
+                }
             ],
-            price_alarms=[PriceAlarmDefinition(ticker="TEST", level_1=90.0, direction="above")],
+            price_alarms=[{"ticker": "TEST", "level_1": 90.0, "direction": "above"}],
         ),
     )
 

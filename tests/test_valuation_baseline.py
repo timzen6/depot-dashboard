@@ -704,7 +704,7 @@ def test_unenriched_raw_prices_return_an_empty_baseline() -> None:
     assert ValuationBaselineEngine().calculate(raw).is_empty()
 
 
-def test_config_normalizes_percent_yields_and_preserves_legacy_fields(tmp_path: Path) -> None:
+def test_config_normalizes_percent_yields_and_ignores_legacy_alerts(tmp_path: Path) -> None:
     legacy_path = tmp_path / "legacy.yaml"
     legacy_path.write_text(
         """
@@ -714,12 +714,18 @@ alerts:
     action: buy
     metric: pe_ratio
     good_threshold: 30
+price_alarms:
+  - ticker: MSFT
+    level_1: 400
+    direction: above
 """,
         encoding="utf-8",
     )
     legacy = load_landing_page_config(legacy_path)
     assert legacy.watchlist_tickers == ["MSFT"]
-    assert legacy.alerts[0].good_threshold == 30
+    assert legacy.has_legacy_alerts
+    assert not hasattr(legacy, "alerts")
+    assert not hasattr(legacy, "price_alarms")
     assert legacy.valuation_overrides == {}
 
     config = LandingPageConfig(
@@ -749,6 +755,42 @@ alerts:
     assert anchors["fcf_yield"].good == pytest.approx(0.03)
     assert anchors["fcf_yield"].fair == pytest.approx(0.025)
     assert LandingPageConfig().valuation_overrides == {}
+    assert not LandingPageConfig().has_legacy_alerts
+
+
+def test_malformed_legacy_alerts_do_not_block_other_config(tmp_path: Path) -> None:
+    path = tmp_path / "legacy.yaml"
+    path.write_text(
+        """
+watchlist_tickers: [MSFT]
+alerts: obsolete
+price_alarms:
+  - incomplete
+valuation_baseline:
+  pe_good_quantile: 0.10
+  pe_fair_quantile: 0.60
+  fcf_good_quantile: 0.90
+  fcf_fair_quantile: 0.40
+factors:
+  Stab:
+    title: Stability
+    description: Resilient businesses.
+    test_question: Is demand resilient?
+    indicators: Recurring revenue.
+    examples: Example Corp.
+""",
+        encoding="utf-8",
+    )
+
+    config = load_landing_page_config(path)
+
+    assert config.watchlist_tickers == ["MSFT"]
+    assert config.has_legacy_alerts
+    assert config.valuation_baseline.pe_good_quantile == 0.10
+    assert config.valuation_baseline.pe_fair_quantile == 0.60
+    assert config.valuation_baseline.fcf_good_quantile == 0.90
+    assert config.valuation_baseline.fcf_fair_quantile == 0.40
+    assert config.factors["Stab"].title == "Stability"
 
 
 def test_valuation_baseline_quantile_defaults() -> None:

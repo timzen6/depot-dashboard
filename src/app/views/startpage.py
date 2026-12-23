@@ -1,13 +1,18 @@
-from datetime import date, timedelta
+"""Streamlit rendering for the portfolio overview, earnings, and valuation watchlist.
 
-import pandas as pd
+The watchlist always shows configured priority, strict EUR price, current P/E and FCF
+yield, active anchors, status, and diagnostics. Additional model/curated evidence is
+collapsed into details so unavailable values remain neutral rather than decorative.
+"""
+
+from datetime import date, timedelta
+from typing import Literal
+
 import polars as pl
 import streamlit as st
 
 from src.app.logic.data_loader import DashboardData
-from src.app.views.colors import COLOR_SCALE_GREEN_RED, Colors
-from src.app.views.constants import assign_info_emojis
-from src.config.landing_page import LandingPageConfig
+from src.app.views.colors import Colors
 from src.core.domain_models import ReportType
 
 
@@ -26,35 +31,8 @@ def render_portfolio_overview_table(
                 "🇪🇺 %", format="%.1f%%", width="small"
             ),
             "stock_percentage": st.column_config.NumberColumn("Stocks %", format="%.1f%%"),
-            "tech": st.column_config.NumberColumn("🔬 %", format="%.0f%%", width="small"),
-            "stab": st.column_config.NumberColumn("🛡️ %", format="%.0f%%", width="small"),
-            "real": st.column_config.NumberColumn("⚙️ %", format="%.0f%%", width="small"),
-            "price": st.column_config.NumberColumn("👜 %", format="%.0f%%", width="small"),
         },
     )
-
-
-def color_pe_rank(val: float) -> str:
-    if pd.isna(val):
-        return ""
-    color = COLOR_SCALE_GREEN_RED[3]
-    val = val * 100  # convert to percentage
-    if val < 35:
-        color = COLOR_SCALE_GREEN_RED[1]
-    elif val < 65:
-        color = Colors.white
-
-    return f"background-color: {color}; color: black"
-
-
-def color_data_lag(val: float) -> str:
-    if pd.isna(val):
-        return ""
-    if val <= 180:
-        color = Colors.white
-    else:
-        color = COLOR_SCALE_GREEN_RED[3]
-    return f"background-color: {color}; color: black"
 
 
 def render_recent_reports_section(data: DashboardData, selected_ticker: list[str]) -> None:
@@ -126,276 +104,192 @@ def render_recent_reports_section(data: DashboardData, selected_ticker: list[str
         )
 
 
-def render_stocks_to_watch_table(
-    df_snapshot: pl.DataFrame,
-) -> None:
-    df_snapshot_pandas = (
-        df_snapshot.pipe(assign_info_emojis, "sector", "country", "asset_type", "name")
-        .with_columns(pl.col("median_fcf_yield") * 100)
-        .to_pandas()
-    )
+def _valuation_status_style(value: object) -> str:
+    color = {
+        "good": Colors.light_green,
+        "fair": Colors.light_blue,
+        "outside": Colors.light_red,
+    }.get(str(value))
+    return f"background-color: {color}; color: black" if color else ""
 
-    styler = df_snapshot_pandas.style.apply(
-        lambda _: df_snapshot_pandas["pe_rank"].apply(color_pe_rank),
-        subset=["pe_ratio"],
-    ).apply(
-        lambda _: df_snapshot_pandas["data_lag_days"].apply(color_data_lag),
-        subset=["data_lag_days"],
-    )
+
+def _render_anchor_details(
+    df_snapshot: pl.DataFrame,
+    prefix: Literal["pe", "fcf"],
+) -> None:
+    number_columns = {
+        "model_good": "Model Good",
+        "model_fair": "Model Fair",
+        "curated_good": "Curated Good",
+        "curated_fair": "Curated Fair",
+        "p20": "P20",
+        "p35": "P35",
+        "p50": "P50",
+        "p65": "P65",
+        "p80": "P80",
+    }
+    columns = [
+        "ticker",
+        *[f"{prefix}_{column}" for column in number_columns],
+        f"{prefix}_anchor_source",
+        f"{prefix}_observation_count",
+        f"{prefix}_report_count",
+        f"{prefix}_first_observation_date",
+        f"{prefix}_last_observation_date",
+        f"{prefix}_current_source",
+        f"{prefix}_current_data_lag_days",
+        f"{prefix}_curated_rationale",
+        f"{prefix}_curated_review_date",
+        f"{prefix}_curated_expiry_date",
+    ]
+    details = df_snapshot.select(columns)
+    value_format = "%.2f"
+    if prefix == "fcf":
+        details = details.with_columns(
+            [(pl.col(f"fcf_{column}") * 100).alias(f"fcf_{column}") for column in number_columns]
+        )
+        value_format = "%.2f%%"
 
     st.dataframe(
-        styler,
+        details,
         hide_index=True,
-        column_order=[
-            "ticker_emoji",
-            "ticker",
-            "name",
-            "info",
-            "close",
-            "median_pe",
-            "median_fcf_yield",
-            "pe_ratio",
-            "forward_pe",
-            "data_lag_days",
-            # "close_30d",
-        ],
         height="content",
         column_config={
-            "ticker_emoji": st.column_config.TextColumn("", width="small"),
             "ticker": st.column_config.TextColumn("Ticker", width="small"),
-            "name": st.column_config.TextColumn("Name", width="medium"),
-            "info": st.column_config.TextColumn("Info", width="small"),
-            "close": st.column_config.NumberColumn("Price €", format="%.1f"),
-            "median_pe": st.column_config.NumberColumn(
-                "Model Median P/E",
-                format="%.1f",
-                help=(
-                    "Reliable five-year monthly model P50; unavailable for sparse or tied history."
-                ),
+            **{
+                f"{prefix}_{column}": st.column_config.NumberColumn(
+                    label,
+                    format=value_format,
+                )
+                for column, label in number_columns.items()
+            },
+            f"{prefix}_anchor_source": st.column_config.TextColumn("Active Source"),
+            f"{prefix}_observation_count": st.column_config.NumberColumn(
+                "Monthly Observations", format="%d"
             ),
-            "median_fcf_yield": st.column_config.NumberColumn(
-                "Model Median FCF Yield",
-                format="%.1f%%",
-                help="Reliable five-year monthly model P50; curated anchors are not substituted.",
+            f"{prefix}_report_count": st.column_config.NumberColumn(
+                "Underlying Reports", format="%d"
             ),
-            "close_30d": st.column_config.LineChartColumn(
-                "📈 30d Price Chart", width="medium", color="auto"
+            f"{prefix}_first_observation_date": st.column_config.DateColumn("First Observation"),
+            f"{prefix}_last_observation_date": st.column_config.DateColumn("Last Observation"),
+            f"{prefix}_current_source": st.column_config.TextColumn("Current Source"),
+            f"{prefix}_current_data_lag_days": st.column_config.NumberColumn(
+                "Fundamental Age (days)", format="%d"
             ),
-            "pe_ratio": st.column_config.NumberColumn("P/E Ratio", format="%.1f"),
-            "forward_pe": st.column_config.NumberColumn("Fwd P/E", format="%.1f"),
-            "data_lag_days": st.column_config.NumberColumn(
-                "Data Lag", format="%.0f", width="small"
+            f"{prefix}_curated_rationale": st.column_config.TextColumn(
+                "Curated Rationale", width="large"
             ),
+            f"{prefix}_curated_review_date": st.column_config.DateColumn("Curated Review"),
+            f"{prefix}_curated_expiry_date": st.column_config.DateColumn("Curated Expiry"),
         },
     )
 
 
-def render_watch_list_alert_tables(df_watch: pl.DataFrame) -> None:
-    column_config = {
-        "ticker": st.column_config.TextColumn("Ticker", width="small"),
-        "close_EUR": st.column_config.NumberColumn("Price €", format="%.1f"),
-        "pe_ratio": st.column_config.NumberColumn("P/E Ratio", format="%.1f"),
-        "alert": st.column_config.TextColumn("Alert", width="medium"),
-    }
-    st.subheader("🔍 Stocks to Watch")
-    tab1, tab2 = st.tabs(["Alerts", "Set Alerts"])
-    with tab1:
-        display_order = [
-            "ticker",
-            "close_EUR",
-            "pe_ratio",
-            "alert",
-        ]
-        st.subheader("Buy or Increase Positions")
-        df_watch_buy_pandas = df_watch.filter(
-            (pl.col("action") == "buy") & (pl.col("alert").is_not_null())
-        ).to_pandas()
-        styler = df_watch_buy_pandas.style.apply(
-            lambda _: df_watch_buy_pandas["alert"].apply(
-                lambda val: (
-                    f"background-color: {COLOR_SCALE_GREEN_RED[1]}; color: black"
-                    if val.startswith("GOOD")
-                    else ""
-                )
+def render_stocks_to_watch_table(
+    df_snapshot: pl.DataFrame,
+) -> None:
+    if df_snapshot.is_empty():
+        st.info("No watchlist tickers configured.")
+        return
+
+    df_display = df_snapshot.with_columns(
+        (pl.col("fcf_yield") * 100).alias("fcf_yield"),
+        (pl.col("fcf_good") * 100).alias("fcf_good"),
+        (pl.col("fcf_fair") * 100).alias("fcf_fair"),
+        pl.when(pl.col("pe_diagnostic_flags").list.len() == 0)
+        .then(pl.lit("—"))
+        .otherwise(
+            pl.format(
+                "⚠ {}",
+                pl.col("pe_diagnostic_flags").list.join(", ").str.replace_all("_", " "),
+            )
+        )
+        .alias("pe_diagnostics"),
+        pl.when(pl.col("fcf_diagnostic_flags").list.len() == 0)
+        .then(pl.lit("—"))
+        .otherwise(
+            pl.format(
+                "⚠ {}",
+                pl.col("fcf_diagnostic_flags").list.join(", ").str.replace_all("_", " "),
+            )
+        )
+        .alias("fcf_diagnostics"),
+    ).to_pandas()
+
+    styler = df_display.style.apply(
+        lambda _: df_display["pe_status"].map(_valuation_status_style),
+        subset=["pe_ratio", "pe_status"],
+    ).apply(
+        lambda _: df_display["fcf_status"].map(_valuation_status_style),
+        subset=["fcf_yield", "fcf_status"],
+    )
+    column_order = [
+        "priority",
+        "ticker",
+        "name",
+        "price_eur",
+        "pe_ratio",
+        "pe_good",
+        "pe_fair",
+        "pe_anchor_source",
+        "pe_status",
+        "pe_diagnostics",
+        "fcf_yield",
+        "fcf_good",
+        "fcf_fair",
+        "fcf_anchor_source",
+        "fcf_status",
+        "fcf_diagnostics",
+    ]
+    if df_display["price_diagnostic"].notna().any():
+        column_order.insert(4, "price_diagnostic")
+
+    st.dataframe(
+        styler,
+        hide_index=True,
+        column_order=column_order,
+        height="content",
+        column_config={
+            "priority": st.column_config.NumberColumn("Priority", format="%d", width="small"),
+            "ticker": st.column_config.TextColumn("Ticker", width="small"),
+            "name": st.column_config.TextColumn("Name", width="medium"),
+            "price_eur": st.column_config.NumberColumn("Price (€)", format="%.2f"),
+            "price_diagnostic": st.column_config.TextColumn("Price Note", width="medium"),
+            "pe_ratio": st.column_config.NumberColumn("Current P/E", format="%.2f"),
+            "pe_good": st.column_config.NumberColumn(
+                "P/E Good", format="%.2f", help="Active Good anchor; lower P/E is better."
             ),
-            subset=["alert"],
-        )
-
-        st.dataframe(
-            styler,
-            column_order=display_order,
-            column_config=column_config,
-            hide_index=True,
-        )
-
-        st.subheader("Sell or Decrease Positions")
-        df_watch_sell_pandas = df_watch.filter(
-            (pl.col("action") == "sell") & (pl.col("alert").is_not_null())
-        ).to_pandas()
-        styler = df_watch_sell_pandas.style.apply(
-            lambda _: df_watch_sell_pandas["alert"].apply(
-                lambda val: (
-                    f"background-color: {COLOR_SCALE_GREEN_RED[3]}; color: black"
-                    if val.startswith("GOOD")
-                    else ""
-                )
+            "pe_fair": st.column_config.NumberColumn(
+                "P/E Fair", format="%.2f", help="Active Fair anchor; lower P/E is better."
             ),
-            subset=["alert"],
-        )
-
-        st.dataframe(
-            styler,
-            column_order=display_order,
-            column_config=column_config,
-            hide_index=True,
-        )
-    with tab2:
-        df_watch_pandas = df_watch.to_pandas()
-        styler = df_watch_pandas.style.apply(
-            lambda _: df_watch_pandas["alert"].apply(
-                lambda val: (
-                    ""
-                    if pd.isna(val)
-                    else (
-                        f"background-color: {COLOR_SCALE_GREEN_RED[1]}; color: black"
-                        if val.startswith("GOOD")
-                        else (
-                            f"background-color: {COLOR_SCALE_GREEN_RED[2]}; color: black"
-                            if val.startswith("FAIR")
-                            else ""
-                        )
-                    )
-                )
+            "pe_anchor_source": st.column_config.TextColumn("P/E Anchor Source"),
+            "pe_status": st.column_config.TextColumn("P/E Status"),
+            "pe_diagnostics": st.column_config.TextColumn("P/E Diagnostics", width="large"),
+            "fcf_yield": st.column_config.NumberColumn("Current FCF Yield", format="%.2f%%"),
+            "fcf_good": st.column_config.NumberColumn(
+                "FCF Good",
+                format="%.2f%%",
+                help="Active Good anchor; higher FCF yield is better.",
             ),
-            subset=[
-                "alert",
-                "action",
-                "metric",
-                "fair_threshold",
-                "good_threshold",
-                "ticker",
-            ],
-        )
-        st.dataframe(
-            styler,
-            height="content",
-            column_order=[
-                "ticker",
-                "action",
-                "metric",
-                "fair_threshold",
-                "good_threshold",
-                "alert",
-            ],
-            column_config=column_config,
-        )
+            "fcf_fair": st.column_config.NumberColumn(
+                "FCF Fair",
+                format="%.2f%%",
+                help="Active Fair anchor; higher FCF yield is better.",
+            ),
+            "fcf_anchor_source": st.column_config.TextColumn("FCF Anchor Source"),
+            "fcf_status": st.column_config.TextColumn("FCF Status"),
+            "fcf_diagnostics": st.column_config.TextColumn("FCF Diagnostics", width="large"),
+        },
+    )
+    st.caption(
+        "Anchors use the active source shown. Neutral means the current value is missing, "
+        "stale, incomparable, non-positive, tied, or otherwise not meaningful; diagnostics "
+        "provide the reason. Historical anchors are context, not price targets."
+    )
 
-
-def render_info_section(landing_config: LandingPageConfig) -> None:
-    col1, col2 = st.columns([3, 2])
-    with col1:
-        st.subheader("📜 The Quality Core Strategy")
-        if landing_config.strategy is not None:
-            etf_strategy = landing_config.strategy.foundation
-            st.markdown(f"### {etf_strategy.name}")
-            st.markdown(etf_strategy.description)
-            for component in etf_strategy.components:
-                st.markdown(f"**{component.name}:** {component.detail}")
-
-            stock_strategy = landing_config.strategy.quality_core
-            st.markdown(f"### {stock_strategy.name}")
-            st.markdown(stock_strategy.description)
-            for pillar in stock_strategy.pillars:
-                st.markdown(f"**{pillar.name}:** {pillar.detail}")
-        execution_rules = landing_config.execution
-        if execution_rules is not None:
-            st.markdown("### 📐 The Execution Rules")
-            for rule in execution_rules:
-                st.markdown(f"**{rule.title}:** {rule.text}")
-
-    with col2:
-        st.subheader("📊 The Quality Factors")
-        for _, factor in landing_config.factors.items():
-            st.markdown(f"### {factor.icon} {factor.title}")
-            st.markdown(f"**Description:** {factor.description}")
-            st.markdown(f"**Test Question:** {factor.test_question}")
-            st.markdown(f"**Indicators:** {factor.indicators}")
-            st.markdown(f"**Examples:** {factor.examples}")
-
-
-def render_price_alarms_section(df_price_alarms: pl.DataFrame, display_all: bool = True) -> None:
-    if not display_all:
-        df_price_alarms = df_price_alarms.filter(pl.col("trigger_level").is_not_null())
-    if df_price_alarms.is_empty():
-        st.info("No price alarms set or triggered.")
-    else:
-        df_price_alarms_pandas = df_price_alarms.to_pandas()
-        style_map = {
-            ("positive", 2): COLOR_SCALE_GREEN_RED[0],  # Strong Positive
-            ("positive", 1): COLOR_SCALE_GREEN_RED[1],  # Weak Positive
-            ("negative", 2): COLOR_SCALE_GREEN_RED[4],  # Strong Negative
-            ("negative", 1): COLOR_SCALE_GREEN_RED[3],  # Weak Negative
-        }
-        sentiment_styles = []
-        for sent, level in zip(
-            df_price_alarms_pandas["sentiment"],
-            df_price_alarms_pandas["trigger_level"],
-            strict=False,
-        ):
-            color = style_map.get((sent, level), Colors.white)
-            sentiment_styles.append(f"background-color: {color}; color: black")
-        if not display_all:
-            styler = df_price_alarms_pandas.style.apply(
-                lambda _: sentiment_styles,
-                subset=["price_to_check"],
-            )
-            st.dataframe(
-                styler,
-                hide_index=True,
-                column_order=[
-                    "ticker",
-                    "price_type",
-                    "direction",
-                    "price_to_check",
-                ],
-                column_config={
-                    "ticker": st.column_config.TextColumn("Ticker", width="small"),
-                    "price_to_check": st.column_config.NumberColumn(
-                        "Price to Check €", format="%.1f"
-                    ),
-                    "price_type": st.column_config.TextColumn("Price Type", width="small"),
-                    "direction": st.column_config.TextColumn("Direction", width="small"),
-                },
-            )
-        else:
-            styler = df_price_alarms_pandas.style.apply(
-                lambda _: sentiment_styles,
-                subset=["sentiment", "trigger_level"],
-            )
-            st.dataframe(
-                styler,
-                hide_index=True,
-                column_order=[
-                    "ticker",
-                    "price_type",
-                    "direction",
-                    "price_to_check",
-                    "level_1",
-                    "level_2",
-                    "trigger_level",
-                    "sentiment",
-                ],
-                column_config={
-                    "ticker": st.column_config.TextColumn("Ticker", width="small"),
-                    "price_to_check": st.column_config.NumberColumn(
-                        "Price to Check €", format="%.1f", width="small"
-                    ),
-                    "price_type": st.column_config.TextColumn("Price Type", width="small"),
-                    "direction": st.column_config.TextColumn("Direction", width="small"),
-                    "level_1": st.column_config.NumberColumn("Level 1", format="%.1f"),
-                    "level_2": st.column_config.NumberColumn("Level 2", format="%.1f"),
-                    "trigger_level": st.column_config.NumberColumn(
-                        "Actual Trigger Level", format="%i"
-                    ),
-                },
-            )
+    with st.expander("Model and curated valuation anchor details"):
+        pe_tab, fcf_tab = st.tabs(["P/E", "FCF yield"])
+        with pe_tab:
+            _render_anchor_details(df_snapshot, "pe")
+        with fcf_tab:
+            _render_anchor_details(df_snapshot, "fcf")

@@ -1,125 +1,133 @@
-from typing import Any
+"""Pure Startpage portfolio and configured-priority watchlist projections.
+
+The watchlist uses the shared valuation baseline as its source of truth and strict
+EUR conversion for prices. Missing prices, baselines, or ineligible metrics remain
+visible with neutral status rather than disappearing or inheriting a favorable signal.
+"""
 
 import polars as pl
 from loguru import logger
 
 from src.analysis.fx import FXEngine
 from src.analysis.portfolio import PortfolioEngine
+from src.analysis.valuation_baseline import Metric
 from src.app.logic.common import COUNTRY_REGION_MAP
 from src.app.logic.data_loader import DashboardData
 from src.app.logic.etf import calculate_etf_weighted_exposure
 from src.app.logic.portfolio import get_portfolio_kpis, get_portfolio_performance
-from src.config.landing_page import PriceAlarmDefinition
 from src.config.models import Portfolio
 from src.core.domain_models import AssetType
 from src.core.etf_loader import ETFLoader
-from src.core.strategy_engine import StrategyEngine
+
+_BASELINE_COLUMNS = (
+    "good",
+    "fair",
+    "anchor_source",
+    "status",
+    "diagnostic_flags",
+    "model_good",
+    "model_fair",
+    "curated_good",
+    "curated_fair",
+    "curated_rationale",
+    "curated_review_date",
+    "curated_expiry_date",
+    "current_source",
+    "current_data_lag_days",
+    "p20",
+    "p35",
+    "p50",
+    "p65",
+    "p80",
+    "observation_count",
+    "report_count",
+    "first_observation_date",
+    "last_observation_date",
+)
 
 
-def _check_watch_list_row(row: dict[str, str | int | float | None]) -> str | None:
-    raw_metric = row["metric"]
-    if not isinstance(raw_metric, str):
-        return None
-
-    metric = raw_metric
-    if raw_metric in ["price"]:
-        raw_value = row.get("close_EUR")
-    else:
-        raw_value = row.get(metric)
-
-    raw_threshold_fair = row.get("fair_threshold")
-    raw_threshold_good = row.get("good_threshold")
-
-    if raw_value is None or raw_threshold_good is None:
-        return None
-    if raw_threshold_fair is None:
-        raw_threshold_fair = raw_threshold_good
-    try:
-        fair_threshold = float(raw_threshold_fair)
-        good_threshold = float(raw_threshold_good)
-        value = float(raw_value)
-    except (TypeError, ValueError):
-        return None
-
-    gt_metrics = ["fcf_yield"]
-    lt_metrics = ["pe_ratio", "price", "forward_pe"]
-    all_metrics = gt_metrics + lt_metrics
-    if metric not in all_metrics:
-        logger.warning(f"Unknown metric '{metric}' in watch list alert.")
-        return None
-
-    action = row.get("action")
-    if action is None:
-        return None
-
-    if action == "buy":
-        if metric in gt_metrics:
-            if value >= good_threshold:
-                return f"GOOD: {metric} > {good_threshold}"
-            if value >= fair_threshold:
-                return f"FAIR: {metric} > {fair_threshold}"
-        if metric in lt_metrics:
-            if value <= good_threshold:
-                return f"GOOD: {metric} < {good_threshold}"
-            if value <= fair_threshold:
-                return f"FAIR: {metric} < {fair_threshold}"
-    if action == "sell":
-        if metric in gt_metrics:
-            if value <= good_threshold:
-                return f"GOOD: {metric} < {good_threshold}"
-            if value <= fair_threshold:
-                return f"FAIR: {metric} < {fair_threshold}"
-        if metric in lt_metrics:
-            if value >= good_threshold:
-                return f"GOOD: {metric} > {good_threshold}"
-            if value >= fair_threshold:
-                return f"FAIR: {metric} > {fair_threshold}"
-
-    return None
-
-
-def check_watch_list(
-    df_latest: pl.DataFrame,
-    watch_list: list[dict[str, Any]],
-    fx_engine: FXEngine,
+def _baseline_projection(
+    baselines: pl.DataFrame,
+    metric: Metric,
+    prefix: str,
 ) -> pl.DataFrame:
-    """Check which assets from the watch list are present in the latest data."""
+    return baselines.filter(pl.col("metric") == metric).select(
+        "ticker",
+        pl.col("current_value").alias(metric),
+        *[pl.col(column).alias(f"{prefix}_{column}") for column in _BASELINE_COLUMNS],
+    )
 
-    df_latest = (
-        df_latest.filter(pl.col("asset_type") == AssetType.STOCK)
+
+def prepare_startpage_watchlist(
+    data: DashboardData,
+    fx_engine: FXEngine,
+    selected_tickers: list[str],
+) -> pl.DataFrame:
+    """Return one row per configured ticker, preserving priority and data gaps."""
+    if not selected_tickers:
+        return pl.DataFrame()
+
+    priorities = pl.DataFrame({"ticker": selected_tickers}).with_row_index("priority", offset=1)
+    latest_prices = (
+        data.prices.filter(pl.col("ticker").is_in(selected_tickers))
         .sort(["ticker", "date"])
         .group_by("ticker")
         .last()
-        .select(
-            [
-                "ticker",
-                "name",
-                "close",
-                "date",
-                "pe_ratio",
-                "currency",
-                "forward_pe",
-                "fcf_yield",
-            ]
-        )
-        .with_columns(pl.col("fcf_yield") * 100)
+        .select("ticker", "date", "close", "currency")
         .pipe(
-            fx_engine.convert_multiple_to_target,
-            amount_cols=["close"],
-            source_currency_col="currency",
+            lambda df: fx_engine.convert_to_target(
+                df,
+                "close",
+                "currency",
+                strict=True,
+            )
+        )
+        .select(
+            "ticker",
+            pl.col("date").alias("price_date"),
+            pl.col("close_EUR").alias("price_eur"),
+            pl.col("close_EUR_reason").alias("price_fx_reason"),
         )
     )
-    df_watch = (
-        pl.DataFrame(watch_list)
-        .join(df_latest, on="ticker", how="left")
-        .with_columns(
-            pl.struct(pl.all())
-            .map_elements(_check_watch_list_row, return_dtype=pl.Utf8)
-            .alias("alert")
-        )
+    names = data.metadata.select(
+        "ticker",
+        pl.coalesce(pl.col("display_name"), pl.col("short_name"), pl.col("name")).alias("name"),
     )
 
-    return df_watch
+    return (
+        priorities.join(names, on="ticker", how="left")
+        .join(latest_prices, on="ticker", how="left")
+        .join(
+            _baseline_projection(data.valuation_baselines, "pe_ratio", "pe"),
+            on="ticker",
+            how="left",
+        )
+        .join(
+            _baseline_projection(data.valuation_baselines, "fcf_yield", "fcf"),
+            on="ticker",
+            how="left",
+        )
+        .with_columns(
+            pl.coalesce(pl.col("name"), pl.col("ticker")).alias("name"),
+            pl.col("pe_status").fill_null("neutral").alias("pe_status"),
+            pl.col("fcf_status").fill_null("neutral").alias("fcf_status"),
+            pl.col("pe_anchor_source").fill_null("none").alias("pe_anchor_source"),
+            pl.col("fcf_anchor_source").fill_null("none").alias("fcf_anchor_source"),
+            pl.when(pl.col("pe_diagnostic_flags").is_null())
+            .then(pl.concat_list(pl.lit("missing_valuation_baseline")))
+            .otherwise(pl.col("pe_diagnostic_flags"))
+            .alias("pe_diagnostic_flags"),
+            pl.when(pl.col("fcf_diagnostic_flags").is_null())
+            .then(pl.concat_list(pl.lit("missing_valuation_baseline")))
+            .otherwise(pl.col("fcf_diagnostic_flags"))
+            .alias("fcf_diagnostic_flags"),
+            pl.when(pl.col("price_date").is_null() & pl.col("price_fx_reason").is_null())
+            .then(pl.lit("missing price data"))
+            .otherwise(pl.col("price_fx_reason"))
+            .alias("price_diagnostic"),
+        )
+        .sort("priority")
+    )
 
 
 def calculate_multiple_portfolio_metrics(
@@ -127,7 +135,6 @@ def calculate_multiple_portfolio_metrics(
     portfolios: list[Portfolio],
     fx_engine: FXEngine,
     portfolio_engine: PortfolioEngine,
-    strategy_engine: StrategyEngine,
     etf_loader: ETFLoader,
 ) -> pl.DataFrame:
     portfolio_data = []
@@ -144,14 +151,6 @@ def calculate_multiple_portfolio_metrics(
                 .last()
                 .join(data.metadata, on="ticker", how="left")
             )
-            factors = strategy_engine.calculate_portfolio_exposure(
-                df_latest, value_column="position_value_EUR"
-            )
-            total_real = factors.filter(pl.col("key") == "real").select("proportion").item() * 100
-            total_stab = factors.filter(pl.col("key") == "stab").select("proportion").item() * 100
-            total_price = factors.filter(pl.col("key") == "price").select("proportion").item() * 100
-            total_tech = factors.filter(pl.col("key") == "tech").select("proportion").item() * 100
-
             stock_percentage = (
                 df_latest.filter(pl.col("asset_type") == AssetType.STOCK)
                 .select(pl.col("position_value_EUR"))
@@ -217,10 +216,6 @@ def calculate_multiple_portfolio_metrics(
                     "usa_percentage": usa_percentage,
                     "europe_percentage": europe_percentage,
                     "stock_percentage": stock_percentage,
-                    "real": total_real,
-                    "stab": total_stab,
-                    "price": total_price,
-                    "tech": total_tech,
                 }
             )
         except Exception as e:
@@ -232,83 +227,3 @@ def calculate_multiple_portfolio_metrics(
 
     df_portfolio = pl.DataFrame(portfolio_data)
     return df_portfolio
-
-
-def check_price_alarms(
-    df_prices_raw: pl.DataFrame,
-    price_alarms_raw: list[PriceAlarmDefinition],
-    fx_engine: FXEngine,
-) -> pl.DataFrame:
-    """
-    Check which price alarms are triggered based on the latest price data.
-    """
-    df_price = (
-        df_prices_raw.sort(["ticker", "date"])
-        .group_by("ticker")
-        .last()
-        .select(
-            [
-                "ticker",
-                "currency",
-                "date",
-                "close",
-                "high",
-                "low",
-            ]
-        )
-    )
-    price_alarms = [alert.model_dump() for alert in price_alarms_raw]
-    df_price_alarms = (
-        pl.DataFrame(price_alarms)
-        .join(df_price, on="ticker", how="left")
-        .pipe(
-            fx_engine.convert_multiple_to_target,
-            amount_cols=["close", "high", "low"],
-            source_currency_col="currency",
-        )
-        .with_columns(
-            pl.coalesce(pl.col("close_EUR"), pl.col("close")).alias("close"),
-            pl.coalesce(pl.col("high_EUR"), pl.col("high")).alias("high"),
-            pl.coalesce(pl.col("low_EUR"), pl.col("low")).alias("low"),
-        )
-        .drop(
-            [
-                "currency",
-                "close_EUR",
-                "high_EUR",
-                "low_EUR",
-            ]
-        )
-        .with_columns(
-            pl.coalesce(pl.col("level_2"), pl.col("level_1")).alias("level_2"),
-            # Get which price to check based on price_type
-            pl.when(pl.col("price_type") == "high")
-            .then(pl.col("high"))
-            .when(pl.col("price_type") == "low")
-            .then(pl.col("low"))
-            .otherwise(pl.col("close"))
-            .alias("price_to_check"),
-        )
-        .with_columns(
-            # Determine trigger_level
-            pl.when(pl.col("direction") == "above")
-            .then(
-                pl.when(pl.col("price_to_check") >= pl.col("level_2"))
-                .then(pl.lit(2))
-                .when(pl.col("price_to_check") >= pl.col("level_1"))
-                .then(pl.lit(1))
-                .otherwise(None)
-            )
-            .when(pl.col("direction") == "below")
-            .then(
-                pl.when(pl.col("price_to_check") <= pl.col("level_2"))
-                .then(pl.lit(2))
-                .when(pl.col("price_to_check") <= pl.col("level_1"))
-                .then(pl.lit(1))
-                .otherwise(None)
-            )
-            .otherwise(None)
-            .alias("trigger_level")
-        )
-    )
-    return df_price_alarms

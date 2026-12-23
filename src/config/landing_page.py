@@ -1,7 +1,13 @@
-### src/config/landing_page.py
+"""Landing-page watchlist, valuation anchors, and legacy strategy configuration.
+
+Existing strategy/factor definitions remain parseable so local YAML keeps loading.
+Legacy alert/alarm payloads are discarded before validation; the Startpage exposes
+one deprecation warning without rendering strategy definitions or acting on them.
+"""
+
 from datetime import date
 from pathlib import Path
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
 import yaml
 from loguru import logger
@@ -66,28 +72,6 @@ class ExecutionRule(BaseModel):
     model_config = ConfigDict(frozen=True)
     title: str
     text: str
-
-
-# --- Data Models (Existing) ---
-class AlertDefinition(BaseModel):
-    model_config = ConfigDict(frozen=True)
-    ticker: str
-    action: Literal["buy", "sell", "hold"]
-    metric: str
-    fair_threshold: float | None = None
-    good_threshold: float
-    comment: str | None = None
-
-
-class PriceAlarmDefinition(BaseModel):
-    model_config = ConfigDict(frozen=True)
-    ticker: str
-    level_1: float
-    # Optionally set two levels
-    level_2: float | None = None
-    direction: Literal["above", "below"]
-    sentiment: Literal["negative", "neutral", "positive"] = "neutral"
-    price_type: Literal["close", "low", "high"] = "close"
 
 
 # --- Valuation baseline ---
@@ -172,10 +156,27 @@ class LandingPageConfig(BaseModel):
     execution: list[ExecutionRule] = Field(default_factory=list)
 
     watchlist_tickers: list[str] = Field(default_factory=list)
-    alerts: list[AlertDefinition] = Field(default_factory=list)
-    price_alarms: list[PriceAlarmDefinition] = Field(default_factory=list)
+    legacy_alerts_ignored: bool = Field(default=False, exclude=True, repr=False)
     valuation_baseline: ValuationBaselineConfig = Field(default_factory=ValuationBaselineConfig)
     valuation_overrides: dict[str, TickerValuationOverrides] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def ignore_legacy_alert_keys(cls, raw_data: Any) -> Any:
+        """Drop obsolete alert/alarm payloads before they can invalidate other settings."""
+        if not isinstance(raw_data, dict):
+            return raw_data
+        legacy_keys = {"alerts", "price_alarms"}
+        if not legacy_keys.intersection(raw_data):
+            return raw_data
+        filtered = {key: value for key, value in raw_data.items() if key not in legacy_keys}
+        filtered["legacy_alerts_ignored"] = True
+        return filtered
+
+    @property
+    def has_legacy_alerts(self) -> bool:
+        """Whether deprecated threshold-alert or price-alarm keys were supplied."""
+        return self.legacy_alerts_ignored
 
     @model_validator(mode="after")
     def validate_override_tickers(self) -> Self:

@@ -10,24 +10,18 @@ from loguru import logger
 
 from src.analysis.portfolio import PortfolioEngine
 from src.app.logic.data_loader import GlobalDataLoader, load_all_stock_data
-from src.app.logic.screener import prepare_screener_snapshot
 from src.app.logic.startpage import (
     calculate_multiple_portfolio_metrics,
-    check_price_alarms,
-    check_watch_list,
+    prepare_startpage_watchlist,
 )
 from src.app.views.startpage import (
-    render_info_section,
     render_portfolio_overview_table,
-    render_price_alarms_section,
     render_recent_reports_section,
     render_stocks_to_watch_table,
-    render_watch_list_alert_tables,
 )
 from src.config.landing_page import load_landing_page_config
 from src.config.models import PortfolioType
 from src.core.etf_loader import ETFLoader
-from src.core.strategy_engine import StrategyEngine
 
 st.set_page_config(
     page_title="Quality Core Dashboard",
@@ -53,8 +47,9 @@ data, _, fx_engine = load_all_stock_data()
 portfolios_config = loader.load_portfolios()
 
 landing_config = load_landing_page_config()
+if landing_config.has_legacy_alerts:
+    st.warning("Legacy threshold alerts and price alarms are ignored.")
 portfolio_engine = PortfolioEngine()
-strategy_engine = StrategyEngine()
 
 
 try:
@@ -80,11 +75,10 @@ df_portfolio = calculate_multiple_portfolio_metrics(
     list(relevant_portfolios.values()),
     fx_engine,
     portfolio_engine,
-    strategy_engine,
     etf_loader,
 )
 
-selected_ticker = landing_config.watchlist_tickers
+watchlist_tickers = landing_config.watchlist_tickers
 
 col1, col2 = st.columns([5, 2])
 with col1:
@@ -99,52 +93,9 @@ with col1:
     render_portfolio_overview_table(df_portfolio)
 with col2:
     st.header("📅 Recent Earnings")
-    render_recent_reports_section(data, selected_ticker)
+    render_recent_reports_section(data, watchlist_tickers)
 
-df_screener_snapshot = (
-    prepare_screener_snapshot(
-        data.prices,
-        data.fundamentals,
-        data.metadata,
-        fx_engine,
-        selected_ticker,
-        data.valuation_baselines,
-    )
-    .join(data.metadata, on="ticker", how="left")
-    .filter(pl.col("ticker").is_in(selected_ticker))
-    .with_columns(pl.col("ticker").cast(pl.Enum(selected_ticker)).alias("ticker_enum"))
-    .sort("ticker_enum")
-)
+df_watchlist = prepare_startpage_watchlist(data, fx_engine, watchlist_tickers)
 
-st.header("🔔 Stocks to Watch")
-col1, col2 = st.columns([3, 2])
-with col1:
-    render_stocks_to_watch_table(df_screener_snapshot)
-with col2:
-    watch_list = [alert.model_dump() for alert in landing_config.alerts]
-    df_watch = check_watch_list(
-        data.prices.join(
-            data.metadata.select("ticker", "name", "asset_type", "forward_pe"),
-            on="ticker",
-            how="left",
-        ),
-        watch_list,
-        fx_engine,
-    )
-    render_watch_list_alert_tables(df_watch)
-
-    df_price_alarms = check_price_alarms(data.prices, landing_config.price_alarms, fx_engine)
-    subcol1, subcol2 = st.columns([3, 1])
-    with subcol1:
-        st.subheader("⏰ Price Alarms")
-    with subcol2:
-        display_all = st.toggle(
-            "Show All",
-            value=False,
-            help="Toggle to show all price alarms or only triggered ones.",
-        )
-    render_price_alarms_section(df_price_alarms, display_all=display_all)
-
-
-st.header("📖 Strategy Manifest and Factor Definitions")
-render_info_section(landing_config)
+st.header("📋 Stocks to Watch")
+render_stocks_to_watch_table(df_watchlist)
