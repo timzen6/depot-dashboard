@@ -13,7 +13,7 @@ import pytest
 from src.analysis.fx import FXEngine
 from src.analysis.valuation_baseline import empty_baseline
 from src.app.logic.data_loader import DashboardData
-from src.app.logic.startpage import prepare_startpage_watchlist
+from src.app.logic.startpage import prepare_recent_reports, prepare_startpage_watchlist
 from tests.conftest import AppHarness
 
 
@@ -24,6 +24,9 @@ def _dashboard_for_prices(prices: pl.DataFrame, tickers: list[str]) -> Dashboard
             "display_name": [None] * len(tickers),
             "short_name": tickers,
             "name": tickers,
+            "country": ["United States"] * len(tickers),
+            "sector": ["Technology"] * len(tickers),
+            "asset_type": ["stock"] * len(tickers),
         }
     )
     return DashboardData(
@@ -117,3 +120,103 @@ def test_nonfinite_converted_close_is_null_with_a_diagnostic() -> None:
     row = result.table.row(0, named=True)
     assert row["price_eur"] is None
     assert "invalid EUR close after conversion" in row["price_diagnostic"]
+
+
+def test_watchlist_projection_preserves_details_outside_compact_view(
+    app_harness: AppHarness,
+) -> None:
+    result = prepare_startpage_watchlist(
+        app_harness.data,
+        FXEngine(app_harness.data.prices),
+        ["Z_NEGATIVE", "MISSING", "TEST"],
+    )
+
+    rows = result.table.to_dicts()
+    assert [row["ticker"] for row in rows] == ["Z_NEGATIVE", "MISSING", "TEST"]
+    unsupported = rows[0]
+    assert unsupported["price_eur"] is None
+    assert "unsupported currency AUD" in unsupported["price_diagnostic"]
+    assert unsupported["pe_status"] == "neutral"
+    assert unsupported["fcf_status"] == "neutral"
+    assert "missing valuation baseline" in unsupported["pe_diagnostics"]
+
+    missing = rows[1]
+    assert missing["price_eur"] is None
+    assert missing["price_diagnostic"] == "missing price data"
+    assert missing["pe_status"] == "neutral"
+    assert missing["fcf_status"] == "neutral"
+
+    test = rows[2]
+    assert test["price_diagnostic"] is None
+    assert test["pe_ratio"] == 24.0
+    assert test["pe_good"] == 19.0
+    assert test["pe_fair"] == 20.0
+    assert test["pe_anchor_source"] == "model"
+    assert test["pe_status"] == "outside"
+    assert test["pe_diagnostics"] == "—"
+    assert test["fcf_yield"] == 5.0
+    assert test["fcf_good"] == 4.5
+    assert test["fcf_fair"] == 4.0
+    assert test["fcf_anchor_source"] == "model"
+    assert test["fcf_status"] == "good"
+    assert test["fcf_diagnostics"] == "—"
+    assert test["price_eur"] == pytest.approx(118.76)
+    assert test["pe_good_price_eur"] == pytest.approx(118.76 * 19 / 24)
+    assert test["pe_fair_price_eur"] == pytest.approx(118.76 * 20 / 24)
+    assert test["fcf_good_price_eur"] == pytest.approx(118.76 * 0.05 / 0.045)
+    assert test["fcf_fair_price_eur"] == pytest.approx(118.76 * 0.05 / 0.04)
+    assert unsupported["pe_good_price_eur"] is None
+    assert unsupported["fcf_good_price_eur"] is None
+    assert missing["pe_fair_price_eur"] is None
+    assert missing["fcf_fair_price_eur"] is None
+
+
+def test_recent_reports_are_compact_bounded_and_use_clean_names() -> None:
+    tickers = ["BNR.DE", "TEST", "OVERDUE", "FUTURE"]
+    data = DashboardData(
+        prices=pl.DataFrame(),
+        metadata=pl.DataFrame(
+            {
+                "ticker": tickers,
+                "display_name": [None] * len(tickers),
+                "short_name": [
+                    "Brenntag SE                   N",
+                    "Test Corp",
+                    "Overdue Corp",
+                    "Future Corp",
+                ],
+                "name": tickers,
+            }
+        ),
+        fundamentals=pl.DataFrame(
+            {
+                "ticker": tickers,
+                "date": [
+                    date(2025, 12, 31),
+                    date(2026, 12, 15),
+                    date(2024, 12, 31),
+                    date(2027, 1, 15),
+                ],
+                "period_type": ["annual"] * len(tickers),
+            }
+        ),
+        valuation_baselines=empty_baseline(),
+    )
+
+    result = prepare_recent_reports(data, tickers, today=date(2026, 12, 23))
+
+    assert result.upcoming.to_dicts() == [
+        {"name": "Brenntag SE", "est_next_annual_earning": date(2026, 12, 31)}
+    ]
+    assert result.recent.to_dicts() == [
+        {"name": "Test Corp", "last_annual_earning": date(2026, 12, 15)}
+    ]
+
+
+def test_recent_reports_handle_configured_tickers_without_annual_files() -> None:
+    data = _dashboard_for_prices(pl.DataFrame(), ["TEST"])
+
+    result = prepare_recent_reports(data, ["TEST"], today=date(2026, 12, 23))
+
+    assert result.upcoming.is_empty()
+    assert result.recent.is_empty()

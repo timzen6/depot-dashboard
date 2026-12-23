@@ -775,17 +775,23 @@ def test_fcf_chart_marks_missing_or_nonfinite_latest_yield_na(
     assert "Current: N/A" in figures[0].layout.title.text
 
 
-def test_pe_chart_uses_current_model_references_not_local_price_statistics(
+def test_pe_chart_has_unlabeled_references_and_explainer_below(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    figures = []
+    figures: list[Any] = []
     captions: list[str] = []
-    monkeypatch.setattr(
-        stock_detail_view.st,
-        "plotly_chart",
-        lambda fig, **kwargs: figures.append(fig),
-    )
-    monkeypatch.setattr(stock_detail_view.st, "caption", captions.append)
+    render_order: list[str] = []
+
+    def capture_chart(fig: Any, **kwargs: Any) -> None:
+        figures.append(fig)
+        render_order.append("chart")
+
+    def capture_caption(text: str) -> None:
+        captions.append(text)
+        render_order.append("caption")
+
+    monkeypatch.setattr(stock_detail_view.st, "plotly_chart", capture_chart)
+    monkeypatch.setattr(stock_detail_view.st, "caption", capture_caption)
     prices = pl.DataFrame(
         {
             "date": [date(2026, 1, 1), date(2026, 1, 2)],
@@ -804,12 +810,12 @@ def test_pe_chart_uses_current_model_references_not_local_price_statistics(
     figure = figures[0]
     assert list(figure.data[0].y) == [200.0]
     assert sorted(shape.y0 for shape in figure.layout.shapes) == [18.0, 20.0, 24.0]
-    assert any(
-        "Current model P50 reference" in annotation.text for annotation in figure.layout.annotations
-    )
-    assert "P35 19.0x" in captions[0]
-    assert "P65 22.0x" in captions[0]
-    assert "36 monthly observations from 3 reports" in captions[0]
+    assert not figure.layout.annotations
+    assert captions == [
+        "The dotted and dashed lines mark the model's P20, median (P50), and P80 "
+        "P/E reference levels."
+    ]
+    assert render_order == ["chart", "caption"]
 
 
 def test_fcf_chart_uses_shared_model_p50_for_reference_line(

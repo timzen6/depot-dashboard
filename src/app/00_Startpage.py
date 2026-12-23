@@ -12,6 +12,7 @@ from src.analysis.portfolio import PortfolioEngine
 from src.app.logic.data_loader import GlobalDataLoader, load_all_stock_data
 from src.app.logic.startpage import (
     calculate_multiple_portfolio_metrics,
+    prepare_recent_reports,
     prepare_startpage_watchlist,
 )
 from src.app.views.startpage import (
@@ -79,23 +80,19 @@ df_portfolio = calculate_multiple_portfolio_metrics(
 )
 
 watchlist_tickers = landing_config.watchlist_tickers
+reports = prepare_recent_reports(data, watchlist_tickers)
 
-col1, col2 = st.columns([5, 2])
-with col1:
-    subcol1, subcol2 = st.columns([3, 1])
-    with subcol1:
-        st.header("📁 Portfolio Overview")
-    with subcol2:
-        st.metric(label="📊 Current 10Y Treasury Yield", value=f"{treasury_yield:.1f}%")
+overview_header, treasury_column = st.columns([3, 1])
+with overview_header:
+    st.header("📁 Portfolio Overview")
+with treasury_column:
+    treasury_label = f"{treasury_yield:.1f}%" if treasury_yield is not None else "N/A"
+    st.metric(label="📊 Current 10Y Treasury Yield", value=treasury_label)
+render_portfolio_overview_table(df_portfolio)
 
-    # leave some vertical space
-    st.subheader("")
-    render_portfolio_overview_table(df_portfolio)
-with col2:
-    st.header("📅 Recent Earnings")
-    render_recent_reports_section(data, watchlist_tickers)
+st.header("📅 Recent Earnings")
+render_recent_reports_section(reports)
 
 watchlist = prepare_startpage_watchlist(data, fx_engine, watchlist_tickers)
-
 st.header("📋 Stocks to Watch")
 render_stocks_to_watch_table(watchlist)

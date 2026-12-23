@@ -1,3 +1,9 @@
+"""Streamlit views for screener filters, selection, and financial comparison tables.
+
+Row selection resolves against the current frame, discards out-of-bounds stale indices, and
+returns canonical tickers from the selected current rows.
+"""
+
 import pandas as pd
 import plotly.express as px
 import polars as pl
@@ -7,6 +13,7 @@ from src.app.logic.common import get_strategy_factor_profiles
 from src.app.logic.data_loader import DashboardData
 from src.app.views.colors import COLOR_SCALE_CONTRAST, COLOR_SCALE_GREEN_RED, Colors
 from src.app.views.constants import CURRENCY_SYMBOLS, get_valid_portfolios
+from src.app.views.tables import selected_row_indices
 from src.core.strategy_engine import StrategyEngine
 
 
@@ -166,10 +173,7 @@ def color_cash_conversion_warning(val: float) -> str:
 def key_to_selected_tickers(
     key_name: str, filtered_metadata: pl.DataFrame, return_all_if_none: bool = True
 ) -> list[str]:
-    selected_rows = st.session_state.get(key_name, {}).get("selection", {}).get("rows", [])
-
-    # Filter out-of-bounds indices (selection can become stale when the dataframe changes)
-    valid_rows = [i for i in selected_rows if 0 <= i < len(filtered_metadata)]
+    valid_rows = selected_row_indices(key_name, len(filtered_metadata))
 
     selected_tickers = (
         filtered_metadata.select(pl.col("ticker").gather(valid_rows)).to_series().to_list()

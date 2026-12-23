@@ -1,11 +1,12 @@
-"""Pure Startpage portfolio and display-ready watchlist projections.
+"""Pure Startpage portfolio, report-calendar, and watchlist projections.
 
 The watchlist uses the shared valuation baseline as its source of truth and strict
 EUR conversion for prices. Missing or invalid prices, baselines, and ineligible metrics
-remain visible with neutral status rather than disappearing or inheriting a signal.
+remain available with neutral status rather than disappearing or inheriting a signal.
 """
 
 from dataclasses import dataclass
+from datetime import date, timedelta
 from typing import Literal
 
 import polars as pl
@@ -19,7 +20,8 @@ from src.app.logic.data_loader import DashboardData
 from src.app.logic.etf import calculate_etf_weighted_exposure
 from src.app.logic.portfolio import get_portfolio_kpis, get_portfolio_performance
 from src.config.models import Portfolio
-from src.core.domain_models import AssetType
+from src.core.company_names import normalize_company_names
+from src.core.domain_models import AssetType, ReportType
 from src.core.etf_loader import ETFLoader
 
 
@@ -30,6 +32,14 @@ class StartpageWatchlistData:
     table: pl.DataFrame
     pe_details: pl.DataFrame
     fcf_details: pl.DataFrame
+
+
+@dataclass(frozen=True)
+class RecentReportsData:
+    """Upcoming and recent annual report tables in display order."""
+
+    upcoming: pl.DataFrame
+    recent: pl.DataFrame
 
 
 _BASELINE_COLUMNS = (
@@ -81,6 +91,7 @@ _ANCHOR_DETAIL_COLUMNS = (
     "curated_expiry_date",
 )
 AnchorPrefix = Literal["pe", "fcf"]
+_INFORMATIONAL_DIAGNOSTIC_FLAGS = ("annual_fcf_fallback", "mixed_fcf_source_history")
 
 
 def _baseline_projection(
@@ -164,29 +175,78 @@ def _anchor_details(rows: pl.DataFrame, prefix: AnchorPrefix) -> pl.DataFrame:
     return details
 
 
+def _diagnostic_text(flags: pl.Expr) -> pl.Expr:
+    return (
+        pl.when(flags.list.len() == 0)
+        .then(pl.lit("—"))
+        .otherwise(flags.list.join(", ").str.replace_all("_", " "))
+    )
+
+
+def _flags_by_severity(flags: pl.Expr, *, informational: bool) -> pl.Expr:
+    is_informational = pl.element().is_in(_INFORMATIONAL_DIAGNOSTIC_FLAGS)
+    return flags.list.filter(is_informational if informational else ~is_informational)
+
+
+def _has_warning_diagnostics(flags: pl.Expr) -> pl.Expr:
+    return _flags_by_severity(flags, informational=False).list.len() > 0
+
+
+def _positive_inputs(*columns: str) -> pl.Expr:
+    return pl.all_horizontal(
+        [
+            pl.col(column).is_not_null() & pl.col(column).is_finite() & (pl.col(column) > 0)
+            for column in columns
+        ]
+    )
+
+
 def _display_table(rows: pl.DataFrame) -> pl.DataFrame:
+    """Prepare compact values, diagnostic severity, and implied EUR anchor prices.
+
+    Current EPS in EUR is price / P/E; current FCF per share in EUR is price × FCF yield.
+    Anchor prices use those current fundamentals and remain unavailable for neutral/invalid rows.
+    """
+    pe_inputs_valid = (pl.col("pe_status") != "neutral") & _positive_inputs(
+        "price_eur", "pe_ratio", "pe_good", "pe_fair"
+    )
+    fcf_inputs_valid = (pl.col("fcf_status") != "neutral") & _positive_inputs(
+        "price_eur", "fcf_yield", "fcf_good", "fcf_fair"
+    )
     return rows.with_columns(
         (pl.col("fcf_yield") * 100).alias("fcf_yield"),
         (pl.col("fcf_good") * 100).alias("fcf_good"),
         (pl.col("fcf_fair") * 100).alias("fcf_fair"),
-        pl.when(pl.col("pe_diagnostic_flags").list.len() == 0)
-        .then(pl.lit("—"))
-        .otherwise(
-            pl.format(
-                "⚠ {}",
-                pl.col("pe_diagnostic_flags").list.join(", ").str.replace_all("_", " "),
-            )
-        )
-        .alias("pe_diagnostics"),
-        pl.when(pl.col("fcf_diagnostic_flags").list.len() == 0)
-        .then(pl.lit("—"))
-        .otherwise(
-            pl.format(
-                "⚠ {}",
-                pl.col("fcf_diagnostic_flags").list.join(", ").str.replace_all("_", " "),
-            )
-        )
-        .alias("fcf_diagnostics"),
+        _diagnostic_text(
+            _flags_by_severity(pl.col("pe_diagnostic_flags"), informational=False)
+        ).alias("pe_diagnostics"),
+        _diagnostic_text(
+            _flags_by_severity(pl.col("pe_diagnostic_flags"), informational=True)
+        ).alias("pe_notes"),
+        _diagnostic_text(
+            _flags_by_severity(pl.col("fcf_diagnostic_flags"), informational=False)
+        ).alias("fcf_diagnostics"),
+        _diagnostic_text(
+            _flags_by_severity(pl.col("fcf_diagnostic_flags"), informational=True)
+        ).alias("fcf_notes"),
+        _has_warning_diagnostics(pl.col("pe_diagnostic_flags")).alias("pe_has_warnings"),
+        _has_warning_diagnostics(pl.col("fcf_diagnostic_flags")).alias("fcf_has_warnings"),
+        pl.when(pe_inputs_valid)
+        .then(pl.col("price_eur") * pl.col("pe_good") / pl.col("pe_ratio"))
+        .otherwise(pl.lit(None, dtype=pl.Float64))
+        .alias("pe_good_price_eur"),
+        pl.when(pe_inputs_valid)
+        .then(pl.col("price_eur") * pl.col("pe_fair") / pl.col("pe_ratio"))
+        .otherwise(pl.lit(None, dtype=pl.Float64))
+        .alias("pe_fair_price_eur"),
+        pl.when(fcf_inputs_valid)
+        .then(pl.col("price_eur") * pl.col("fcf_yield") / pl.col("fcf_good"))
+        .otherwise(pl.lit(None, dtype=pl.Float64))
+        .alias("fcf_good_price_eur"),
+        pl.when(fcf_inputs_valid)
+        .then(pl.col("price_eur") * pl.col("fcf_yield") / pl.col("fcf_fair"))
+        .otherwise(pl.lit(None, dtype=pl.Float64))
+        .alias("fcf_fair_price_eur"),
     )
 
 
@@ -195,14 +255,17 @@ def prepare_startpage_watchlist(
     fx_engine: FXEngine,
     selected_tickers: list[str],
 ) -> StartpageWatchlistData:
-    """Prepare configured-priority tables while preserving all data gaps."""
+    """Prepare configured-order tables while preserving all data gaps."""
     if not selected_tickers:
         return StartpageWatchlistData(pl.DataFrame(), pl.DataFrame(), pl.DataFrame())
 
     priorities = pl.DataFrame({"ticker": selected_tickers}).with_row_index("priority", offset=1)
-    names = data.metadata.select(
+    names = data.metadata.pipe(normalize_company_names).select(
         "ticker",
         pl.coalesce(pl.col("display_name"), pl.col("short_name"), pl.col("name")).alias("name"),
+        "country",
+        "sector",
+        "asset_type",
     )
     rows = (
         priorities.join(names, on="ticker", how="left")
@@ -241,11 +304,68 @@ def prepare_startpage_watchlist(
             .alias("price_diagnostic"),
         )
         .sort("priority")
+        .drop("priority")
     )
     return StartpageWatchlistData(
         table=_display_table(rows),
         pe_details=_anchor_details(rows, "pe"),
         fcf_details=_anchor_details(rows, "fcf"),
+    )
+
+
+def prepare_recent_reports(
+    data: DashboardData,
+    selected_tickers: list[str],
+    today: date | None = None,
+) -> RecentReportsData:
+    """Prepare compact annual-report tables with bounded upcoming/recent windows."""
+    if not selected_tickers or data.fundamentals.is_empty():
+        return RecentReportsData(pl.DataFrame(), pl.DataFrame())
+
+    current_date = today or date.today()
+    metadata = data.metadata.pipe(normalize_company_names)
+    names = metadata.filter(pl.col("ticker").is_in(selected_tickers)).select(
+        "ticker",
+        pl.coalesce(
+            pl.col("display_name"),
+            pl.col("short_name"),
+            pl.col("name"),
+            pl.col("ticker"),
+        ).alias("name"),
+    )
+    annual_reports = (
+        data.fundamentals.filter(pl.col("ticker").is_in(selected_tickers))
+        .select("ticker", "date", "period_type")
+        .filter(pl.col("period_type") == ReportType.ANNUAL)
+        .sort(["ticker", "date"])
+        .group_by("ticker")
+        .agg(pl.col("date").last())
+        .with_columns(
+            # Estimated next fiscal year end keeps annual report alerts consistent.
+            (pl.col("date") + pl.duration(days=365)).alias("est_next_annual_earning")
+        )
+        .rename({"date": "last_annual_earning"})
+    )
+    reports = names.join(annual_reports, on="ticker", how="left").sort(
+        ["est_next_annual_earning", "ticker"]
+    )
+    upcoming = reports.filter(
+        pl.col("est_next_annual_earning").is_between(
+            current_date,
+            current_date + timedelta(days=30),
+            closed="both",
+        )
+    ).select("name", "est_next_annual_earning")
+    recent = reports.filter(
+        pl.col("last_annual_earning").is_between(
+            current_date - timedelta(days=90),
+            current_date,
+            closed="both",
+        )
+    ).sort(["last_annual_earning", "ticker"], descending=True)
+    return RecentReportsData(
+        upcoming=upcoming,
+        recent=recent.select("name", "last_annual_earning"),
     )
 
 

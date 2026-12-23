@@ -1,19 +1,35 @@
-"""Streamlit rendering for the portfolio overview, earnings, and valuation watchlist.
+"""Streamlit rendering for the compact Startpage overview and progressive details.
 
-The watchlist always shows configured priority, strict EUR price, current P/E and FCF
-yield, active anchors, status, and diagnostics. Additional model/curated evidence is
-collapsed into details so unavailable values remain neutral rather than decorative.
+The watchlist keeps identity, current values, and semantic color in the main table. Active
+anchors, sources, diagnostics, and historical evidence appear only for the selected row.
 """
 
-from datetime import date, timedelta
+import math
+from typing import Any
 
 import polars as pl
 import streamlit as st
 
-from src.app.logic.data_loader import DashboardData
-from src.app.logic.startpage import AnchorPrefix, StartpageWatchlistData
-from src.app.views.colors import Colors
-from src.core.domain_models import ReportType
+from src.app.logic.startpage import AnchorPrefix, RecentReportsData, StartpageWatchlistData
+from src.app.views.constants import assign_info_emojis
+from src.app.views.tables import (
+    reconcile_row_selection,
+    selected_row_indices,
+    style_valuation_cells,
+)
+
+_WATCHLIST_KEY = "startpage_watchlist"
+_WATCHLIST_IDENTITIES_KEY = "startpage_watchlist_identities"
+_REPORT_TABLE_HEIGHT = 240
+_WATCHLIST_COLUMNS = (
+    "ticker_emoji",
+    "name",
+    "info",
+    "price_eur",
+    "pe_ratio",
+    "fcf_yield",
+    "details",
+)
 
 
 def render_portfolio_overview_table(
@@ -21,6 +37,8 @@ def render_portfolio_overview_table(
 ) -> None:
     st.dataframe(
         df_portfolio,
+        hide_index=True,
+        height="content",
         column_config={
             "portfolio_name": "Name",
             "current": st.column_config.NumberColumn("Current Value", format="%.0f"),
@@ -35,82 +53,46 @@ def render_portfolio_overview_table(
     )
 
 
-def render_recent_reports_section(data: DashboardData, selected_ticker: list[str]) -> None:
-    tmp_meta = (
-        data.metadata.filter(pl.col("ticker").is_in(selected_ticker))
-        .select(["ticker", "display_name", "short_name", "earnings_date", "dividend_date"])
-        .with_columns(pl.coalesce(pl.col("display_name"), pl.col("short_name")).alias("name"))
-        .drop("short_name", "display_name")
-    )
-    tmp_fund = (
-        (
-            data.fundamentals.filter(pl.col("ticker").is_in(selected_ticker))
-            .select(["ticker", "date", "period_type"])
-            .sort(["ticker", "date"], descending=False)
-        )
-        .filter(pl.col("period_type") == ReportType.ANNUAL)
-        .group_by("ticker")
-        .agg(pl.col("date").last())
-        .with_columns(
-            # eastimated next fiscal year end by adding 1 year
-            (pl.col("date") + pl.duration(days=365)).alias("est_next_annual_earning")
-        )
-        .rename({"date": "last_annual_earning"})
+def _render_report_table(
+    reports: pl.DataFrame,
+    date_column: str,
+    date_label: str,
+    empty_message: str,
+) -> None:
+    if reports.is_empty():
+        st.info(empty_message)
+        return
+    st.dataframe(
+        reports,
+        column_order=["name", date_column],
+        hide_index=True,
+        height=_REPORT_TABLE_HEIGHT,
+        column_config={
+            "name": st.column_config.TextColumn("Name", width="medium"),
+            date_column: st.column_config.DateColumn(date_label, format="YYYY-MM-DD"),
+        },
     )
 
-    tmp = tmp_meta.join(tmp_fund, on="ticker", how="left").sort(
-        ["est_next_annual_earning", "ticker"]
-    )
-    # for now we take the estimated next annual earning to
-    # have annual report alerts consistently
-    # (quarterly reports are not always available and less relevant in general)
-    today = date.today()
-    end_lookup = today + timedelta(days=30)
-    tmp_next_earnings = tmp.filter(pl.col("est_next_annual_earning") <= end_lookup)
-    if tmp_next_earnings.is_empty():
-        st.info("No upcoming earnings dates in the next 30 days.")
-    else:
+
+def render_recent_reports_section(reports: RecentReportsData) -> None:
+    """Render report tables side by side, stacking in reading order on narrow screens."""
+    upcoming_column, recent_column = st.columns(2)
+    with upcoming_column:
         st.subheader("Upcoming Earnings Dates")
-        st.dataframe(
-            tmp_next_earnings,
-            column_order=["ticker", "name", "est_next_annual_earning"],
-            column_config={
-                "est_next_annual_earning": st.column_config.DateColumn(
-                    "Next Annual Earnings",
-                    format="YYYY-MM-DD",
-                ),
-                "ticker": "Ticker",
-                "name": "Company Name",
-            },
+        _render_report_table(
+            reports.upcoming,
+            "est_next_annual_earning",
+            "Next Annual Earnings",
+            "No upcoming earnings dates in the next 30 days.",
         )
-    tmp_recent_earnings = tmp.filter(
-        pl.col("last_annual_earning") >= today - timedelta(days=90)
-    ).sort(["last_annual_earning", "ticker"], descending=True)
-    if tmp_recent_earnings.is_empty():
-        st.info("No recent earnings reports.")
-    else:
+    with recent_column:
         st.subheader("Recently Reported Earnings")
-        st.dataframe(
-            tmp_recent_earnings,
-            column_order=["ticker", "name", "last_annual_earning"],
-            column_config={
-                "last_annual_earning": st.column_config.DateColumn(
-                    "Last Annual Earnings",
-                    format="YYYY-MM-DD",
-                ),
-                "ticker": "Ticker",
-                "name": "Company Name",
-            },
+        _render_report_table(
+            reports.recent,
+            "last_annual_earning",
+            "Last Annual Earnings",
+            "No recent earnings reports.",
         )
-
-
-def _valuation_status_style(value: object) -> str:
-    color = {
-        "good": Colors.light_green,
-        "fair": Colors.light_blue,
-        "outside": Colors.light_red,
-    }.get(str(value))
-    return f"background-color: {color}; color: black" if color else ""
 
 
 def _render_anchor_details(
@@ -165,90 +147,176 @@ def _render_anchor_details(
     )
 
 
+def _format_detail_value(value: object, suffix: str = "") -> str:
+    if value is None or (isinstance(value, float) and not math.isfinite(value)):
+        return "—"
+    if isinstance(value, (int, float)):
+        return f"{value:.2f}{suffix}"
+    return str(value)
+
+
+def _format_eur_price(value: object) -> str:
+    formatted = _format_detail_value(value)
+    return "—" if formatted == "—" else f"€{formatted}"
+
+
+def _render_active_valuation(row: dict[str, Any], prefix: AnchorPrefix) -> None:
+    is_fcf = prefix == "fcf"
+    label = "FCF Yield" if is_fcf else "P/E"
+    current_column = "fcf_yield" if is_fcf else "pe_ratio"
+    suffix = "%" if is_fcf else ""
+    summary = pl.DataFrame(
+        {
+            "Field": ["Current", "Good", "Fair", "Source", "Status"],
+            "Value": [
+                _format_detail_value(row[current_column], suffix),
+                _format_detail_value(row[f"{prefix}_good"], suffix),
+                _format_detail_value(row[f"{prefix}_fair"], suffix),
+                _format_detail_value(row[f"{prefix}_anchor_source"]),
+                _format_detail_value(row[f"{prefix}_status"]),
+            ],
+            "EUR price": [
+                _format_eur_price(row["price_eur"]),
+                _format_eur_price(row[f"{prefix}_good_price_eur"]),
+                _format_eur_price(row[f"{prefix}_fair_price_eur"]),
+                "—",
+                "—",
+            ],
+        }
+    )
+    st.markdown(f"**{label}**")
+    st.dataframe(
+        summary,
+        hide_index=True,
+        height="content",
+        column_order=["Field", "Value", "EUR price"],
+        column_config={
+            "Field": st.column_config.TextColumn(width="small"),
+            "Value": st.column_config.TextColumn("Mark / value", width="small"),
+            "EUR price": st.column_config.TextColumn(width="small"),
+        },
+    )
+    diagnostics = row[f"{prefix}_diagnostics"]
+    if diagnostics and diagnostics != "—":
+        st.warning(str(diagnostics))
+    notes = row[f"{prefix}_notes"]
+    if notes and notes != "—":
+        st.caption(f"Note: {notes}")
+
+
+def _render_selected_watchlist_details(
+    watchlist: StartpageWatchlistData,
+    row: dict[str, Any],
+) -> None:
+    ticker = str(row["ticker"])
+    with st.container(border=True):
+        st.subheader(f"{row['ticker_emoji']} {row['name']} · {ticker}")
+        price_diagnostic = row["price_diagnostic"]
+        if price_diagnostic:
+            st.warning(f"Price data: {price_diagnostic}")
+
+        pe_column, fcf_column = st.columns(2)
+        with pe_column:
+            _render_active_valuation(row, "pe")
+        with fcf_column:
+            _render_active_valuation(row, "fcf")
+
+        st.markdown("**Historical model and curated anchors**")
+        pe_tab, fcf_tab = st.tabs(["P/E", "FCF yield"])
+        with pe_tab:
+            _render_anchor_details(
+                watchlist.pe_details.filter(pl.col("ticker") == ticker),
+                "pe",
+            )
+        with fcf_tab:
+            _render_anchor_details(
+                watchlist.fcf_details.filter(pl.col("ticker") == ticker),
+                "fcf",
+            )
+
+
+@st.fragment()
 def render_stocks_to_watch_table(
     watchlist: StartpageWatchlistData,
 ) -> None:
     if watchlist.table.is_empty():
+        reconcile_row_selection(_WATCHLIST_KEY, _WATCHLIST_IDENTITIES_KEY, [])
         st.info("No watchlist tickers configured.")
         return
 
-    df_display = watchlist.table.to_pandas()
-
-    styler = df_display.style.apply(
-        lambda _: df_display["pe_status"].map(_valuation_status_style),
-        subset=["pe_ratio", "pe_status"],
-    ).apply(
-        lambda _: df_display["fcf_status"].map(_valuation_status_style),
-        subset=["fcf_yield", "fcf_status"],
+    df_with_icons = watchlist.table.pipe(
+        assign_info_emojis, "sector", "country", "asset_type", "name"
+    ).with_columns(
+        pl.when(
+            pl.col("price_diagnostic").is_not_null()
+            | pl.col("pe_has_warnings")
+            | pl.col("fcf_has_warnings")
+        )
+        .then(pl.lit("⚠️"))
+        .otherwise(pl.lit(""))
+        .alias("details")
     )
-    column_order = [
-        "priority",
-        "ticker",
-        "name",
-        "price_eur",
-        "pe_ratio",
-        "pe_good",
-        "pe_fair",
-        "pe_anchor_source",
-        "pe_status",
-        "pe_diagnostics",
-        "fcf_yield",
-        "fcf_good",
-        "fcf_fair",
-        "fcf_anchor_source",
-        "fcf_status",
-        "fcf_diagnostics",
-    ]
-    if df_display["price_diagnostic"].notna().any():
-        column_order.insert(4, "price_diagnostic")
-
+    reconcile_row_selection(
+        _WATCHLIST_KEY,
+        _WATCHLIST_IDENTITIES_KEY,
+        df_with_icons.get_column("ticker").to_list(),
+    )
+    df_display = df_with_icons.to_pandas()
+    styler = style_valuation_cells(
+        df_display,
+        {"pe_ratio": "pe_status", "fcf_yield": "fcf_status"},
+        visible_columns=_WATCHLIST_COLUMNS,
+    )
     st.dataframe(
         styler,
         hide_index=True,
-        column_order=column_order,
+        column_order=_WATCHLIST_COLUMNS,
         height="content",
+        key=_WATCHLIST_KEY,
+        on_select="rerun",
+        selection_mode="single-row",
         column_config={
-            "priority": st.column_config.NumberColumn("Priority", format="%d", width="small"),
-            "ticker": st.column_config.TextColumn("Ticker", width="small"),
+            "ticker_emoji": st.column_config.TextColumn("", width="small", help="Company emoji"),
             "name": st.column_config.TextColumn("Name", width="medium"),
-            "price_eur": st.column_config.NumberColumn("Price (€)", format="%.2f"),
-            "price_diagnostic": st.column_config.TextColumn("Price Note", width="medium"),
-            "pe_ratio": st.column_config.NumberColumn("Current P/E", format="%.2f"),
-            "pe_good": st.column_config.NumberColumn(
-                "P/E Good", format="%.2f", help="Active Good anchor; lower P/E is better."
+            "info": st.column_config.TextColumn(
+                "", width="small", help="Country flag followed by sector emoji"
             ),
-            "pe_fair": st.column_config.NumberColumn(
-                "P/E Fair", format="%.2f", help="Active Fair anchor; lower P/E is better."
+            "price_eur": st.column_config.NumberColumn(
+                "Price (€)",
+                format="%.2f",
+                width="small",
+                help="Strict EUR close; select details for any price warning.",
             ),
-            "pe_anchor_source": st.column_config.TextColumn("P/E Anchor Source"),
-            "pe_status": st.column_config.TextColumn("P/E Status"),
-            "pe_diagnostics": st.column_config.TextColumn("P/E Diagnostics", width="large"),
-            "fcf_yield": st.column_config.NumberColumn("Current FCF Yield", format="%.2f%%"),
-            "fcf_good": st.column_config.NumberColumn(
-                "FCF Good",
+            "pe_ratio": st.column_config.NumberColumn(
+                "P/E",
+                format="%.2f",
+                width="small",
+                help="P/E details: Good/Fair EUR prices, source, and diagnostics.",
+            ),
+            "fcf_yield": st.column_config.NumberColumn(
+                "FCF Yield",
                 format="%.2f%%",
-                help="Active Good anchor; higher FCF yield is better.",
+                width="small",
+                help="FCF details: Good/Fair EUR prices, source, and diagnostics.",
             ),
-            "fcf_fair": st.column_config.NumberColumn(
-                "FCF Fair",
-                format="%.2f%%",
-                help="Active Fair anchor; higher FCF yield is better.",
+            "details": st.column_config.TextColumn(
+                "",
+                width="small",
+                help="Click for details; ⚠️ marks price or severe valuation warnings",
             ),
-            "fcf_anchor_source": st.column_config.TextColumn("FCF Anchor Source"),
-            "fcf_status": st.column_config.TextColumn("FCF Status"),
-            "fcf_diagnostics": st.column_config.TextColumn("FCF Diagnostics", width="large"),
         },
     )
-    st.caption(
-        "Priority follows the configured YAML order and is not a buy/sell ranking. "
-        "Anchors use the active source shown. Neutral means the current value is missing, "
-        "stale, incomparable, non-positive, tied, or otherwise not meaningful; diagnostics "
-        "provide the reason. Historical anchors are context, not price targets."
-    )
 
-    with st.expander("Model and curated valuation anchor details"):
-        pe_tab, fcf_tab = st.tabs(["P/E", "FCF yield"])
-        with pe_tab:
-            _render_anchor_details(watchlist.pe_details, "pe")
-        with fcf_tab:
-            _render_anchor_details(watchlist.fcf_details, "fcf")
+    selected_rows = selected_row_indices(_WATCHLIST_KEY, df_with_icons.height)
+    if selected_rows:
+        _render_selected_watchlist_details(
+            watchlist,
+            df_with_icons.row(selected_rows[0], named=True),
+        )
+    else:
+        st.caption(
+            "Select details for thresholds, EUR prices, sources, and diagnostics; "
+            "⚠️ marks price or severe valuation warnings. "
+            "Green means Good; red means Outside. Fair and Neutral intentionally have no fill. "
+            "Historical anchors are context, not price targets."
+        )

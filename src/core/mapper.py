@@ -132,8 +132,6 @@ def map_ticker_info_to_asset_metadata(
     asset_type = map_asset_type(info)
     sector = map_sector(_safe_str(info, ["sector", "sectorDisp", "sectorKey"]))
     short_name = _safe_str(info, ["shortName", "displayName"])
-    if short_name:
-        short_name = short_name.replace("   I", "").strip()
     name = _safe_str(info, ["longName", "shortName", "displayName", "name", "ticker"])
     if calendar is not None:
         dividend_date = _safe_date(calendar, ["Dividend Date", "dividendDate"])
@@ -141,9 +139,7 @@ def map_ticker_info_to_asset_metadata(
     else:
         dividend_date = None
         earnings_date = None
-    if name:
-        name = name.replace("   I", "").strip()
-    else:
+    if not name:
         name = "Unknown"
     asset_metadata = AssetMetadata(
         ticker=_safe_str(info, ["symbol", "ticker"]) or "UNKNOWN",

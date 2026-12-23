@@ -266,36 +266,23 @@ def render_pe_ratio_chart(
         color_discrete_sequence=[Colors.blue],
     )
     if model_reference is not None:
-        for key, label, color, dash in (
-            ("p20", "Current model P20 reference", COLOR_SCALE_GREEN_RED[0], "dot"),
-            ("p50", "Current model P50 reference", COLOR_SCALE_GREEN_RED[2], "dash"),
-            ("p80", "Current model P80 reference", COLOR_SCALE_GREEN_RED[4], "dot"),
+        for key, color, dash in (
+            ("p20", COLOR_SCALE_GREEN_RED[0], "dot"),
+            ("p50", COLOR_SCALE_GREEN_RED[2], "dash"),
+            ("p80", COLOR_SCALE_GREEN_RED[4], "dot"),
         ):
-            value = float(model_reference[key])
             fig.add_hline(
-                y=value,
+                y=float(model_reference[key]),
                 line_dash=dash,
                 line_color=color,
-                annotation_text=f"{label}: {value:.1f}x",
-                annotation_position="bottom right",
             )
-        st.caption(
-            f"Current model references as of {model_reference['as_of_date']}: "
-            f"P20 {float(model_reference['p20']):.1f}x, "
-            f"P35 {float(model_reference['p35']):.1f}x, "
-            f"P50 {float(model_reference['p50']):.1f}x, "
-            f"P65 {float(model_reference['p65']):.1f}x, "
-            f"P80 {float(model_reference['p80']):.1f}x; "
-            f"{model_reference['observation_count']} monthly observations from "
-            f"{model_reference['report_count']} reports."
-        )
-    else:
-        st.caption(
-            "Current model references unavailable: reliable monthly history is insufficient "
-            "or tied."
-        )
     fig.update_layout(template="plotly_white", height=400, legend_title_text="")
     st.plotly_chart(fig, use_container_width=True)
+    if model_reference is not None:
+        st.caption(
+            "The dotted and dashed lines mark the model's P20, median (P50), and P80 "
+            "P/E reference levels."
+        )
 
 
 def render_fcf_yield_chart(

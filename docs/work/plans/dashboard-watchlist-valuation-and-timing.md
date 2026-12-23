@@ -241,6 +241,18 @@ uv run just app
 - Moved main/detail data preparation into `StartpageWatchlistData` in the logic layer. Added direct neutral-styling and ineligible-FCF value/anchor visibility assertions.
 - Final independent re-review confirmed every earlier finding resolved and no remaining correctness blocker or significant regression. Its delivery note about `tests/test_startpage.py` being untracked was stale: the file is tracked in `4bff8b0` and appears as **ADDED** in PR #114.
 
+#### Visual compaction follow-up (2026-12-23)
+
+- Replaced the 16–17-column main watchlist with seven transmitted columns: company emoji, Name, country/sector info, EUR price, current P/E, current FCF yield, and a narrow row-details icon (`⚠️` only for severe diagnostics, blank otherwise). Priority, ticker, active anchors, statuses, sources, and diagnostics are absent from the widget payload, not merely hidden by `column_order`; configured order is preserved internally.
+- Good is green and Outside is red. Fair and Neutral intentionally have no fill, with the exact state and reason disclosed in selected-row details. Row selection runs in a fragment and reveals active summaries plus the selected ticker's model/curated history. Ordered ticker identities are tracked and selection clears on reorders/filter changes, including same-count reorders.
+- Selected details show Good/Fair marks beside implied EUR prices: current EUR price × anchor P/E ÷ current P/E, or current EUR price × current FCF yield ÷ anchor yield. Neutral/invalid inputs show `—`. `annual_fcf_fallback` and `mixed_fcf_source_history` remain plain informational notes and never trigger warning icons/boxes; severe diagnostics still warn.
+- Added requested company symbols for ASSA ABLOY, Geberit, both Atlas Copco classes, ITOCHU, Mettler-Toledo, Thermo Fisher, Henkel, Ingredion, and both Alphabet classes.
+- Portfolio Overview and Report Dates now use the full content width in reading order Overview → Reports → Watchlist. Upcoming and recent report tables use plain `st.columns(2)`, stack in the same order on narrow screens, contain only Name and Date, and have a fixed 240px height with vertical scrolling. Upcoming is bounded to today through +30 days; recent is bounded to −90 days through today. Schema-less empty annual data returns both empty states safely.
+- Restored predefined company emojis and shared country/sector icons. Missing metadata shows unknown icons rather than appearing to be an ETF.
+- Added shared provider-name cleanup at Pydantic ingestion and existing-Parquet load boundaries. After trimming outer whitespace, this removes spaced trailing `N` (Namensaktien) and legacy `I` markers, including the observed `BNR.DE` short name and markers followed by whitespace.
+- Extracted reusable table styling/selection helpers and documented the visual lessons in `docs/knowledge/streamlit-visual-patterns.md` as template candidates.
+- Raised the declared Streamlit floor to **1.62** in `pyproject.toml` and `uv.lock`, covering fragments and current layout/dataframe APIs. Removed redundant `wrap=` arguments; plain columns retain responsive stacking.
+
 #### Verification completed
 
 - `uv run pytest tests/test_startpage.py tests/test_app_pages.py tests/test_valuation_baseline.py` — **79 passed**, covering configured order, missing/invalid prices, strict FX gaps, neutral diagnostics and styling, active curated/model anchors, empty/new/legacy configs, malformed legacy payloads, marker injection/round-trips, preserved portfolio/earnings, and removed alert/Manifest/factor displays.
@@ -248,6 +260,8 @@ uv run just app
 - Real local `AppTest` — **24 rows**, configured order preserved, **zero exceptions**, exactly **one** legacy warning, all four legacy factor definitions still loaded, and config round-trip preserved the warning.
 - Local data projection — main table **24×56**, each detail table **24×20**, zero null EUR prices, 6 neutral P/E and 8 neutral FCF-yield rows. No Parquet files were written.
 - Streamlit startup smoke test passed on port 8501 with process-group termination after 15 seconds.
+- Visual follow-up and review hardening: `uv run just verify` passed with **314 tests**, including compact transmitted payloads, applied styles, same-count selection reorders, schema-less annual data, bounded report windows, and trailing suffix whitespace. Real local `AppTest` rendered **28 rows** with exactly seven transmitted watchlist columns, clean `BNR.DE` naming, compact report tables, and correct selected-row historical details. Streamlit startup also passed for 15 seconds on port 8502 (8501 was already in use).
+- Requested visual polish: `uv run just verify` passed with **317 tests**. Non-warning watchlist detail cells are blank; severe-diagnostic regressions still produce `⚠️` and warning boxes, with mixed severe/informational flags separated into warnings versus plain notes. The P/E chart removes inline reference labels and places one explanatory caption below the plot. Report tables use a tested fixed 240px scroll height.
 
 ## 6. Next-Session Handoff
 
@@ -274,10 +288,11 @@ uv run just app
   - LLM valuation metrics are numeric or JSON `null`; other export categories keep their previous sanitization. Legacy `_ttm` keys may reflect annual fallback.
 - Feature 4 contracts to preserve:
   - `StartpageWatchlistData` contains logic-prepared main and P/E/FCF detail tables in configured ticker order. Every configured ticker remains visible; native/converted prices must be finite and positive, strict FX/data failures stay null with reasons, and missing or ineligible valuations remain neutral with diagnostics.
-  - Main rows show current baseline P/E and FCF yield, active Good/Fair anchors/source, and status. Detail tables retain model/curated anchors and the full model spread; FCF percent conversion occurs only in logic display projections.
-  - Startpage no longer calculates threshold alerts, price alarms, Manifest/factor definitions, or portfolio factor exposures. The shared factor engine's other callers, portfolio overview, and earnings calendar remain unchanged.
+  - Main rows transmit only company emoji, Name, country/sector info, strict EUR price, current baseline P/E/FCF yield, and a details icon. Configured order is preserved without a priority column. Selected-row details retain active Good/Fair anchors/source/status/diagnostics, implied EUR anchor prices, and model/curated history; FCF percent conversion occurs only in logic display projections.
+  - Good/Outside use green/red metric-cell styling; Fair/Neutral have no fill and remain explicit in details. Informational FCF basis notes never warn; severe diagnostics and price/FX failures do. Selection clears when ordered ticker identities change. Reports follow Overview with fixed-height scrolling Name/Date tables bounded to their labelled windows. Startpage no longer calculates threshold alerts, price alarms, Manifest/factor definitions, or portfolio factor exposures; other factor-engine callers remain unchanged.
+  - Provider name suffixes are cleaned after outer-whitespace trimming during metadata validation and existing-Parquet loading. Shared visual helpers and lessons live in `src/app/views/tables.py` and `docs/knowledge/streamlit-visual-patterns.md`.
   - Legacy alert/alarm keys are unvalidated extras ignored by consumers. `has_legacy_alerts` detects actual keys for one Startpage warning and survives config round-trips; other YAML remains validated/preserved. The local `config/landing_page.yaml` was not edited or translated into overrides.
-- All untracked local config, portfolio, knowledge, task, and scratch files are user work. Do not stage, delete, or overwrite them without an explicit request. In particular, `config/landing_page.yaml` contains legacy alerts/alarms and must continue loading; do not translate those alerts into overrides.
+- Pre-existing untracked local config, portfolio, knowledge, task, and scratch files are user work. Do not stage, delete, or overwrite them without an explicit request. The new `docs/knowledge/streamlit-visual-patterns.md` is part of this follow-up. In particular, `config/landing_page.yaml` contains legacy alerts/alarms and must continue loading; do not translate those alerts into overrides.
 
 ### Next step
 

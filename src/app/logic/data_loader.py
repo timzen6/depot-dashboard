@@ -23,6 +23,7 @@ from src.config.landing_page import LandingPageConfig, load_landing_page_config
 from src.config.models import Portfolio
 from src.config.settings import Config, load_config
 from src.core.admin_engine import AdminEngine
+from src.core.company_names import normalize_company_names
 
 
 @st.cache_resource
@@ -202,8 +203,10 @@ def _load_cached_raw_data(
         Tuple of (prices, fundamentals) DataFrames
     """
     logger.info("Loading price and fundamental data from disk")
-    # Load metadata
-    df_metadata = pl.read_parquet(metadata_dir / "asset_metadata.parquet")
+    # Normalize existing lake data as well as newly validated ingestion records.
+    df_metadata = pl.read_parquet(metadata_dir / "asset_metadata.parquet").pipe(
+        normalize_company_names
+    )
 
     # Load all price files
     price_files = sorted(prices_dir.glob("*.parquet"))

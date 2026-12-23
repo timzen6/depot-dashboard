@@ -1,3 +1,9 @@
+"""Strict domain entities and schemas for financial dashboard data.
+
+Pydantic models validate unstable provider data at ingestion, while derived Polars schemas
+keep Parquet storage consistent with those domain contracts.
+"""
+
 from datetime import date
 from enum import StrEnum
 from typing import Any, get_args
@@ -5,7 +11,9 @@ from typing import Any, get_args
 import polars as pl
 from loguru import logger
 from polars.datatypes import DataTypeClass
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from src.core.company_names import clean_company_name
 
 # --- Constants & Schemas ---
 
@@ -267,6 +275,12 @@ class AssetMetadata(BaseModel):
     earnings_date: date | None = None
 
     last_updated: date | None = None
+
+    @field_validator("name", "short_name", "display_name")
+    @classmethod
+    def strip_provider_name_suffix(cls, value: str | None) -> str | None:
+        """Keep provider share-class markers out of every display-name variant."""
+        return clean_company_name(value)
 
     def to_dict(self) -> dict[str, str | None]:
         """Convert AssetMetadata to a dictionary for easy serialization."""
