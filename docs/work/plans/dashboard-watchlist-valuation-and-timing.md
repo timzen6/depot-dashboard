@@ -224,7 +224,7 @@ uv run just app
 
 ### Feature 4 — Simplified Startpage watchlist (2026-12-23)
 
-**Status:** Implemented and verified; independent review and manual merge pending. Issue: [#113](https://github.com/timzen6/depot-dashboard/issues/113). Branch: `feat/113-simplify-startpage`. Draft PR: [#114](https://github.com/timzen6/depot-dashboard/pull/114). Features 5–7 have not been started.
+**Status:** Implemented and verified; independent review complete with no blockers; manual merge pending. Issue: [#113](https://github.com/timzen6/depot-dashboard/issues/113). Branch: `feat/113-simplify-startpage`. Draft PR: [#114](https://github.com/timzen6/depot-dashboard/pull/114). Features 5–7 have not been started.
 
 #### Decisions and implementation notes
 
@@ -239,6 +239,7 @@ uv run just app
 - Independent review found no blockers. Its medium-severity price finding was fixed by validating both native and converted closes as finite and positive, nulling invalid EUR output, and adding explicit diagnostics for null, NaN, zero, negative, infinite, and nonfinite-conversion cases.
 - Raw legacy fixtures now use `LandingPageConfig.model_validate()`. The review's injectable/excluded marker concern was removed entirely in favor of actual unvalidated extra keys, with injection and round-trip regression coverage.
 - Moved main/detail data preparation into `StartpageWatchlistData` in the logic layer. Added direct neutral-styling and ineligible-FCF value/anchor visibility assertions.
+- Final independent re-review confirmed every earlier finding resolved and no remaining correctness blocker or significant regression. Its delivery note about `tests/test_startpage.py` being untracked was stale: the file is tracked in `4bff8b0` and appears as **ADDED** in PR #114.
 
 #### Verification completed
 
@@ -255,7 +256,7 @@ uv run just app
 - **Feature 1 is complete and merged.** PR [#105](https://github.com/timzen6/depot-dashboard/pull/105) was squash-merged as `684be10641ba4f74eae8a3e0784a3a1bff2afdf3`; issue [#104](https://github.com/timzen6/depot-dashboard/issues/104) is closed.
 - **Feature 2 is complete and merged.** PR [#107](https://github.com/timzen6/depot-dashboard/pull/107) was squash-merged as `025c1f19608e26a21458b75561931de00027bd0a`; issue [#106](https://github.com/timzen6/depot-dashboard/issues/106) is closed.
 - **Feature 3 is complete and merged.** PR [#112](https://github.com/timzen6/depot-dashboard/pull/112) was squash-merged as `be6b288`; issue [#111](https://github.com/timzen6/depot-dashboard/issues/111) is closed.
-- **Feature 4 is implemented and verified; independent review/manual merge is pending.** Issue: [#113](https://github.com/timzen6/depot-dashboard/issues/113). Branch: `feat/113-simplify-startpage`. Draft PR: [#114](https://github.com/timzen6/depot-dashboard/pull/114). Features 5–7 have not been started.
+- **Feature 4 is implemented and verified; independent review is complete with no blockers; manual merge is pending.** Issue: [#113](https://github.com/timzen6/depot-dashboard/issues/113). Branch: `feat/113-simplify-startpage`. Draft PR: [#114](https://github.com/timzen6/depot-dashboard/pull/114). Features 5–7 have not been started.
 - Feature 3 verification: **87 + 124 focused tests passed**, **278 full-suite tests passed**, `uv run just check` passed, and the 15-second app startup succeeded. The local enriched daily frame remains **577,178×54** and `DashboardData.valuation_baselines` remains **770×35**.
 - Feature 4 verification: **79 focused tests passed**, **291 full-suite tests passed**, `uv run just verify` passed, the 15-second app startup succeeded, and real local `AppTest` rendered all 24 configured rows with zero exceptions and one legacy warning.
 - Feature 1 contracts preserved:
@@ -280,4 +281,4 @@ uv run just app
 
 ### Next step
 
-Stop for the user's Feature 4 independent-review resolution and manual merge confirmation. After PR [#114](https://github.com/timzen6/depot-dashboard/pull/114) is merged, start Feature 5 from a freshly fetched `origin/main` using the same one-feature issue/branch/draft-PR workflow and section 3 step 5. Do not start Feature 5 while Feature 4 is under review.
+Stop for the user's Feature 4 manual merge confirmation; independent review is complete with no blockers. After PR [#114](https://github.com/timzen6/depot-dashboard/pull/114) is merged, start Feature 5 from a freshly fetched `origin/main` using the same one-feature issue/branch/draft-PR workflow and section 3 step 5. Do not start Feature 5 before Feature 4 is merged.
