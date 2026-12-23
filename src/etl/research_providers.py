@@ -319,8 +319,8 @@ def generate_summary_report(results_df: pl.DataFrame, price_df: pl.DataFrame) ->
     if international_stocks.height > 0 and us_stocks.height > 0:
         intl_mean = international_stocks["data_completeness_pct"].mean()
         us_mean = us_stocks["data_completeness_pct"].mean()
-        intl_avg_complete = cast(float, intl_mean) if intl_mean is not None else 0.0
-        us_avg_complete = cast(float, us_mean) if us_mean is not None else 0.0
+        intl_avg_complete = cast("float", intl_mean) if intl_mean is not None else 0.0
+        us_avg_complete = cast("float", us_mean) if us_mean is not None else 0.0
         print(f"\n🌍 International Coverage: {intl_avg_complete:.1f}% complete")
         print(f"🇺🇸 US Coverage: {us_avg_complete:.1f}% complete")
 

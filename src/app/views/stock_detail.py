@@ -144,7 +144,7 @@ def render_title_section(
                 delta_color="inverse",
                 delta_arrow="off",
             )
-            next_earnings_date = metadata.get("earnings_date", None)
+            next_earnings_date = metadata.get("earnings_date")
             if next_earnings_date:
                 st.metric(
                     value=str(next_earnings_date),
@@ -161,7 +161,7 @@ def render_title_section(
                 delta="  ⚠️ Warning: Data Lag  " if data_lag_days > 180 else None,
                 delta_arrow="off",
             )
-            next_dividend_date = metadata.get("dividend_date", None)
+            next_dividend_date = metadata.get("dividend_date")
             if next_dividend_date:
                 st.metric(
                     value=str(next_dividend_date),

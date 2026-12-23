@@ -77,7 +77,7 @@ def map_asset_type(info: dict[str, str]) -> AssetType:
     Returns:
         Corresponding AssetType enum value
     """
-    quote_type_raw = info.get("quoteType", None)
+    quote_type_raw = info.get("quoteType")
     if not quote_type_raw:
         logger.warning(
             f"Missing quoteType in ticker info for {info.get('symbol', 'unknown')}. "
@@ -97,7 +97,7 @@ def map_asset_type(info: dict[str, str]) -> AssetType:
     quote_type = quote_type_raw.lower()
     if not quote_type:
         return AssetType.STOCK
-    simple_type = direct_type_mapping.get(quote_type, None)
+    simple_type = direct_type_mapping.get(quote_type)
     if simple_type is not None:
         return simple_type
 
@@ -266,9 +266,7 @@ def map_fundamentals_to_domain(
     for report_date, row in pdf_transposed.iterrows():
         try:
             # Parse date (yfinance returns datetime-like index)
-            if isinstance(report_date, pd.Timestamp):
-                parsed_date = report_date.date()
-            elif isinstance(report_date, datetime):
+            if isinstance(report_date, pd.Timestamp) or isinstance(report_date, datetime):
                 parsed_date = report_date.date()
             else:
                 parsed_date = pd.to_datetime(report_date).date()
@@ -488,12 +486,12 @@ def _get_int(data: dict[str, Any], keys: list[str]) -> int | None:
 
 
 def _safe_date(data: dict[str, Any], keys: list[str]) -> date | None:
-    lookup_map = {idx.strip().lower(): idx for idx in data.keys() if isinstance(idx, str)}
+    lookup_map = {idx.strip().lower(): idx for idx in data if isinstance(idx, str)}
     for key in keys:
         key_clean = key.strip().lower()
         if key_clean in lookup_map:
             original_key = lookup_map[key_clean]
-            value = data.get(original_key, None)
+            value = data.get(original_key)
             # 1. Handle Nulls / NaNs
             if value is None:
                 continue
@@ -534,13 +532,13 @@ def _safe_str(data: dict[str, str], keys: list[str]) -> str | None:
         String value if found, None otherwise
     """
     # Create lowercase index for case-insensitive lookup
-    lookup_map = {idx.strip().lower(): idx for idx in data.keys() if isinstance(idx, str)}
+    lookup_map = {idx.strip().lower(): idx for idx in data if isinstance(idx, str)}
 
     for key in keys:
         key_clean = key.strip().lower()
         if key_clean in lookup_map:
             original_key = lookup_map[key_clean]
-            value = data.get(original_key, None)
+            value = data.get(original_key)
             if pd.notna(value):
                 return str(value)
     return None
