@@ -155,7 +155,7 @@ uv run just app
 
 ### Feature 2 — Strict FX and local timing basis (2026-12-23)
 
-**Status:** Implemented and verified; manual review pending. Issue: [#106](https://github.com/timzen6/depot-dashboard/issues/106). Branch: `feat/106-strict-fx-timing`. Draft PR: to be linked after creation. Features 3–7 have not been started.
+**Status:** Implemented and verified; manual review pending. Issue: [#106](https://github.com/timzen6/depot-dashboard/issues/106). Branch: `feat/106-strict-fx-timing`. Draft PR: [#107](https://github.com/timzen6/depot-dashboard/pull/107). Features 3–7 have not been started.
 
 #### Decisions and implementation notes
 
@@ -187,7 +187,7 @@ uv run just app
 ### Verified state (2026-12-23)
 
 - **Feature 1 is complete and merged.** PR [#105](https://github.com/timzen6/depot-dashboard/pull/105) was squash-merged as `684be10641ba4f74eae8a3e0784a3a1bff2afdf3`; issue [#104](https://github.com/timzen6/depot-dashboard/issues/104) is closed.
-- **Feature 2 is implemented and verified; manual review/merge is pending.** Issue: [#106](https://github.com/timzen6/depot-dashboard/issues/106). Branch: `feat/106-strict-fx-timing`. Draft PR: to be linked after creation. Features 3–7 have not been started.
+- **Feature 2 is implemented and verified; manual review/merge is pending.** Issue: [#106](https://github.com/timzen6/depot-dashboard/issues/106). Branch: `feat/106-strict-fx-timing`. Draft PR: [#107](https://github.com/timzen6/depot-dashboard/pull/107). Features 3–7 have not been started.
 - Feature 2 verification: **126 focused tests passed**, **194 full-suite tests passed**, `uv run just check` passed, the required app startup succeeded, and direct Streamlit page smoke checks reported no exceptions. The enriched daily frame remains **577,076×57** and `DashboardData.valuation_baselines` remains **770×35** on the local snapshot.
 - Feature 1 contracts preserved:
   - `BASELINE_SCHEMA` has 35 columns, and the baseline table has two rows per ticker (one per metric). Display quantiles stay P20/P35/P50/P65/P80; Good/Fair anchor quantiles default to `0.20/0.50` for P/E and `0.80/0.50` for FCF.
