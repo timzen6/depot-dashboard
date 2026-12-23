@@ -423,7 +423,7 @@ def display_input_form(data: CurrentStockData) -> DCFInputs:
 
     # --- Cash Conversion guardrail (FCF = Net Income * CC) ---
     cc_mode = cast(
-        Literal["constant", "linear"],
+        "Literal['constant', 'linear']",
         st.segmented_control(
             "Cash Conversion Mode",
             options=["constant", "linear"],
