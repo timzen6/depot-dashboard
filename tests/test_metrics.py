@@ -257,6 +257,26 @@ def test_fcf_provenance_and_share_basis_are_independent_from_eps() -> None:
     assert row["fcf_yield"] == pytest.approx(0.2)
 
 
+def test_missing_fcf_currency_only_withholds_fcf_ratio() -> None:
+    annual = make_annual_df(currency=None, report_date=date(2024, 12, 31))
+    quarterly = make_quarterly_df().with_columns(
+        pl.lit(None, dtype=pl.Float64).alias("free_cash_flow")
+    )
+
+    result = MetricsEngine().calculate_valuation_metrics(
+        metadata=make_metadata_df(),
+        df_prices=make_prices_df(),
+        df_annual=annual,
+        df_quarterly=quarterly,
+    )
+    row = result.row(0, named=True)
+    assert row["valuation_currency_status"] == "unknown"
+    assert row["eps_currency"] == "USD"
+    assert row["fcf_currency"] is None
+    assert row["pe_ratio"] == pytest.approx(25.0 / 4.6)
+    assert row["fcf_yield"] is None
+
+
 def test_compatible_gbp_and_gbp_pence_are_normalized() -> None:
     prices = make_prices_df(
         ticker="TEST.L",
@@ -287,8 +307,7 @@ def test_compatible_gbp_and_gbp_pence_are_normalized() -> None:
     assert row["fcf"] == 10.0
     assert row["eps_currency"] == "GBP"
     assert row["fcf_currency"] == "GBP"
-    assert row["pe_currency_status"] == "comparable"
-    assert row["fcf_currency_status"] == "comparable"
+    assert row["valuation_currency_status"] == "comparable"
     assert row["pe_ratio"] == pytest.approx(25.0)
     assert row["fcf_yield"] == pytest.approx(0.04)
 
@@ -305,8 +324,7 @@ def test_unresolved_currency_mismatch_withholds_valuation_ratios() -> None:
     assert row["currency"] == "USD"
     assert row["eps_currency"] == "GBP"
     assert row["fcf_currency"] == "GBP"
-    assert row["pe_currency_status"] == "mismatch"
-    assert row["fcf_currency_status"] == "mismatch"
+    assert row["valuation_currency_status"] == "mismatch"
     assert row["pe_ratio"] is None
     assert row["fcf_yield"] is None
 
@@ -381,9 +399,12 @@ def test_mixed_report_currencies_conflict_even_without_quarterly_ttm() -> None:
     row = result.row(0, named=True)
     assert row["valuation_source"] == "Annual"
     assert row["fcf_source"] == "Annual"
-    assert row["fundamental_currency_conflict"] is True
-    assert row["pe_currency_status"] == "mismatch"
-    assert row["fcf_currency_status"] == "mismatch"
+    assert row["valuation_currency_status"] == "mismatch"
+    assert "fundamental_currency_conflict" not in row
+    assert "currency_annual" not in row
+    assert "currency_ttm" not in row
+    assert "pe_currency_status" not in row
+    assert "fcf_currency_status" not in row
     assert row["pe_ratio"] is None
     assert row["fcf_yield"] is None
 
@@ -432,7 +453,6 @@ def test_unknown_fundamental_currency_withholds_valuation_ratios() -> None:
         df_annual=make_annual_df(currency=None),
     )
     row = result.row(0, named=True)
-    assert row["pe_currency_status"] == "unknown"
-    assert row["fcf_currency_status"] == "unknown"
+    assert row["valuation_currency_status"] == "unknown"
     assert row["pe_ratio"] is None
     assert row["fcf_yield"] is None

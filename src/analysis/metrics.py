@@ -28,6 +28,16 @@ def _currency_status(
     )
 
 
+def _consolidated_currency_status(pe_status: pl.Expr, fcf_status: pl.Expr) -> pl.Expr:
+    return (
+        pl.when((pe_status == "mismatch") | (fcf_status == "mismatch"))
+        .then(pl.lit("mismatch"))
+        .when((pe_status == "unknown") | (fcf_status == "unknown"))
+        .then(pl.lit("unknown"))
+        .otherwise(pl.lit("comparable"))
+    )
+
+
 def _currency_conflict_frame(
     prices: pl.DataFrame, *fundamentals: pl.DataFrame | None
 ) -> pl.DataFrame:
@@ -635,6 +645,20 @@ class MetricsEngine:
                     (pl.col("dividend_annual") / shares_expr / pl.col("close")).alias(
                         "div_yield_calc"
                     ),
+                ]
+            )
+            .with_columns(
+                _consolidated_currency_status(
+                    pl.col("pe_currency_status"), pl.col("fcf_currency_status")
+                ).alias("valuation_currency_status")
+            )
+            .drop(
+                [
+                    "currency_annual",
+                    "currency_ttm",
+                    "fundamental_currency_conflict",
+                    "pe_currency_status",
+                    "fcf_currency_status",
                 ]
             )
             .with_columns(

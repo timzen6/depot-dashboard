@@ -66,8 +66,7 @@ ENRICHED_SCHEMA = {
     "fcf_source": pl.Utf8,
     "eps_currency": pl.Utf8,
     "fcf_currency": pl.Utf8,
-    "pe_currency_status": pl.Utf8,
-    "fcf_currency_status": pl.Utf8,
+    "valuation_currency_status": pl.Utf8,
 }
 
 
@@ -93,8 +92,7 @@ def price_row(
         "fcf_source": "TTM" if report_date else "N/A",
         "eps_currency": "USD",
         "fcf_currency": "USD",
-        "pe_currency_status": "comparable",
-        "fcf_currency_status": "comparable",
+        "valuation_currency_status": "comparable",
     }
     row.update(overrides)
     return row
@@ -375,6 +373,39 @@ def test_fcf_source_flags_distinguish_current_fallback_from_mixed_history() -> N
     assert "annual_fcf_fallback" in annual_row["diagnostic_flags"]
 
 
+def test_consolidated_unknown_preserves_metric_specific_eligibility() -> None:
+    prices = history(
+        [float(value) for value in range(10, 33, 2)], TWELVE_MONTHS, TWELVE_REPORTS
+    ).with_columns(
+        pl.lit("unknown").alias("valuation_currency_status"),
+        pl.lit(None, dtype=pl.Utf8).alias("fcf_currency"),
+    )
+
+    pe = baseline_row(prices, "pe_ratio")
+    assert pe["observation_count"] == 12
+    assert pe["current_eligible"] is True
+    assert "currency_unknown" not in pe["diagnostic_flags"]
+
+    fcf = baseline_row(prices, "fcf_yield")
+    assert fcf["observation_count"] == 0
+    assert fcf["current_eligible"] is False
+    assert fcf["status"] == "neutral"
+    assert "currency_unknown" in fcf["diagnostic_flags"]
+
+
+def test_consolidated_mismatch_withholds_both_metrics() -> None:
+    prices = history(
+        [float(value) for value in range(10, 33, 2)], TWELVE_MONTHS, TWELVE_REPORTS
+    ).with_columns(pl.lit("mismatch").alias("valuation_currency_status"))
+
+    for metric in ("pe_ratio", "fcf_yield"):
+        row = baseline_row(prices, metric)
+        assert row["observation_count"] == 0
+        assert row["current_eligible"] is False
+        assert row["status"] == "neutral"
+        assert "currency_mismatch" in row["diagnostic_flags"]
+
+
 def test_sparse_and_tied_model_bands_are_neutral() -> None:
     sparse = history(
         [float(value) for value in range(10, 31, 2)],
@@ -544,8 +575,8 @@ def test_override_cannot_make_ineligible_current_metric_actionable(case: str) ->
         prices = prices.with_columns(
             pl.when(pl.col("date") == as_of)
             .then(pl.lit("mismatch"))
-            .otherwise(pl.col("pe_currency_status"))
-            .alias("pe_currency_status"),
+            .otherwise(pl.col("valuation_currency_status"))
+            .alias("valuation_currency_status"),
             pl.when(pl.col("date") == as_of)
             .then(pl.lit(None, dtype=pl.Float64))
             .otherwise(pl.col("pe_ratio"))

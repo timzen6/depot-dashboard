@@ -55,8 +55,7 @@ _REQUIRED_PRICE_COLUMNS = {
     "fcf_source",
     "eps_currency",
     "fcf_currency",
-    "pe_currency_status",
-    "fcf_currency_status",
+    "valuation_currency_status",
 }
 
 BASELINE_SCHEMA: dict[str, Any] = {
@@ -223,14 +222,13 @@ class ValuationBaselineEngine:
         report_column = "metric_date" if metric == "pe_ratio" else "fcf_metric_date"
         source_column = "valuation_source" if metric == "pe_ratio" else "fcf_source"
         currency_column = "eps_currency" if metric == "pe_ratio" else "fcf_currency"
-        status_column = "pe_currency_status" if metric == "pe_ratio" else "fcf_currency_status"
 
         price_date = _as_date(latest.get("date"))
         report_date = _as_date(latest.get(report_column))
         raw_current = latest.get(value_column)
         current_value = _finite_float(raw_current)
         current_lag = _days_between(price_date, report_date)
-        currency_status = latest.get(status_column) or "unknown"
+        currency_status = _metric_currency_status(latest, metric)
         current_source = latest.get(source_column) or "N/A"
         close = _finite_float(latest.get("close"))
         shares = _finite_float(latest.get("fcf_shares"))
@@ -321,16 +319,35 @@ class ValuationBaselineEngine:
         }
 
 
+def _metric_currency_status(latest: Mapping[str, Any], metric: Metric) -> str:
+    consolidated = latest.get("valuation_currency_status")
+    if consolidated == "mismatch":
+        return "mismatch"
+    if consolidated not in {"comparable", "unknown"}:
+        return "unknown"
+    price_currency = latest.get("currency")
+    fundamental_currency = latest.get("eps_currency" if metric == "pe_ratio" else "fcf_currency")
+    if price_currency is None or fundamental_currency is None:
+        return "unknown"
+    return "comparable" if price_currency == fundamental_currency else "mismatch"
+
+
 def _monthly_samples(prices: pl.DataFrame, metric: Metric) -> pl.DataFrame:
     report_column = "metric_date" if metric == "pe_ratio" else "fcf_metric_date"
-    status_column = "pe_currency_status" if metric == "pe_ratio" else "fcf_currency_status"
+    currency_column = "eps_currency" if metric == "pe_ratio" else "fcf_currency"
+    comparable_currency = (
+        pl.col("valuation_currency_status").is_in(["comparable", "unknown"])
+        & pl.col("currency").is_not_null()
+        & pl.col(currency_column).is_not_null()
+        & (pl.col("currency") == pl.col(currency_column))
+    )
     valid = (
         pl.col(metric).is_not_null()
         & pl.col(metric).is_finite()
         & (pl.col("close") > 0)
         & pl.col("close").is_finite()
         & pl.col(report_column).is_not_null()
-        & (pl.col(status_column) == "comparable")
+        & comparable_currency
     )
     if metric == "pe_ratio":
         valid &= pl.col(metric) > 0
