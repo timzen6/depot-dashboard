@@ -12,6 +12,77 @@ from src.analysis.split_normalization import normalize_fundamentals_for_splits
 from src.analysis.ttm import TTMEngine
 
 
+def _currency_status(
+    price_currency: pl.Expr,
+    fundamental_currency: pl.Expr,
+    conflict: pl.Expr,
+) -> pl.Expr:
+    return (
+        pl.when(conflict)
+        .then(pl.lit("mismatch"))
+        .when(price_currency.is_null() | fundamental_currency.is_null())
+        .then(pl.lit("unknown"))
+        .when(price_currency == fundamental_currency)
+        .then(pl.lit("comparable"))
+        .otherwise(pl.lit("mismatch"))
+    )
+
+
+def _consolidated_currency_status(pe_status: pl.Expr, fcf_status: pl.Expr) -> pl.Expr:
+    return (
+        pl.when((pe_status == "mismatch") | (fcf_status == "mismatch"))
+        .then(pl.lit("mismatch"))
+        .when((pe_status == "unknown") | (fcf_status == "unknown"))
+        .then(pl.lit("unknown"))
+        .otherwise(pl.lit("comparable"))
+    )
+
+
+def _currency_conflict_frame(
+    prices: pl.DataFrame, *fundamentals: pl.DataFrame | None
+) -> pl.DataFrame:
+    """Detect inconsistent currency labels without inferring numeric FX conversions."""
+    price_currencies = (
+        prices.select("ticker", pl.col("currency").cast(pl.Utf8))
+        .group_by("ticker")
+        .agg(pl.col("currency").drop_nulls().unique().alias("price_currencies"))
+    )
+    fundamental_frames = [
+        frame.select("ticker", pl.col("currency").cast(pl.Utf8))
+        for frame in fundamentals
+        if frame is not None
+        and not frame.is_empty()
+        and {"ticker", "currency"}.issubset(frame.columns)
+    ]
+    if not fundamental_frames:
+        return price_currencies.select(
+            "ticker", pl.lit(False).alias("fundamental_currency_conflict")
+        ).sort("ticker")
+
+    fundamental_currencies = (
+        pl.concat(fundamental_frames, how="diagonal_relaxed")
+        .group_by("ticker")
+        .agg(pl.col("currency").drop_nulls().unique().alias("fundamental_currencies"))
+    )
+    price_set = pl.col("price_currencies")
+    fundamental_set = pl.col("fundamental_currencies")
+    return (
+        price_currencies.join(fundamental_currencies, on="ticker", how="left")
+        .with_columns(
+            pl.when(
+                fundamental_set.is_null()
+                | (fundamental_set.list.len() == 0)
+                | (price_set.list.len() == 0)
+            )
+            .then(pl.lit(False))
+            .otherwise((price_set.list.len() > 1) | (price_set != fundamental_set))
+            .alias("fundamental_currency_conflict")
+        )
+        .select("ticker", "fundamental_currency_conflict")
+        .sort("ticker")
+    )
+
+
 class MetricsEngine:
     """Calculates financial metrics from raw price and fundamental data.
 
@@ -271,15 +342,11 @@ class MetricsEngine:
         return df_fund
 
     def _pound_fix(self, df: pl.DataFrame, value_cols: list[str] | None = None) -> pl.DataFrame:
-        """
-        There are two problems with LSE data:
-        1. Prices are in pence, need to convert to pounds
-        2. Currency column is 'GBp' but should be 'GBP'
-        """
+        """Normalize pence-denominated prices to pounds."""
         expr = []
         for col in value_cols or []:
             expr.append(
-                pl.when((pl.col("currency") == "GBp") & (pl.col("ticker").str.ends_with(".L")))
+                pl.when(pl.col("currency") == "GBp")
                 .then(pl.col(col) / 100)
                 .otherwise(pl.col(col))
                 .alias(col)
@@ -291,6 +358,15 @@ class MetricsEngine:
             .alias("currency")
         )
         return df.with_columns(expr)
+
+    def _normalize_fundamental_currency(self, df: pl.DataFrame) -> pl.DataFrame:
+        """Align labels only; local GBp fundamentals are already major-unit values."""
+        return df.with_columns(
+            pl.when(pl.col("currency") == "GBp")
+            .then(pl.lit("GBP"))
+            .otherwise(pl.col("currency"))
+            .alias("currency")
+        )
 
     def calculate_valuation_metrics(
         self,
@@ -320,14 +396,10 @@ class MetricsEngine:
             logger.warning("Price DataFrame is empty, skipping valuation metrics")
             return df_prices
 
-        # Before we do anything, prices from London Stock Exchange (LSE) need special handling
-        # They are reported in pence, so we convert to pounds here
-        # when currency GBP and ticker ends with .L
-        if "currency" in df_prices.columns:
-            df_prices = df_prices.pipe(
-                self._pound_fix,
-                value_cols=["open", "high", "low", "close", "adj_close", "dividend"],
-            )
+        df_prices = self._ensure_schema(df_prices, ["currency"]).pipe(
+            self._pound_fix,
+            value_cols=["open", "high", "low", "close", "adj_close", "dividend"],
+        )
 
         # A. Annual Data
         if not df_annual.is_empty():
@@ -337,6 +409,7 @@ class MetricsEngine:
                     # fmt: off
                     "ticker",
                     "report_date",
+                    "currency",
                     "diluted_eps",
                     "diluted_average_shares",
                     "revenue",
@@ -347,11 +420,14 @@ class MetricsEngine:
                 ],
             )
             # Align EPS/share counts with the split-adjusted close (raw data stays untouched)
-            df_annual = normalize_fundamentals_for_splits(df_annual, df_prices, metadata)
+            df_annual = normalize_fundamentals_for_splits(df_annual, df_prices, metadata).pipe(
+                self._normalize_fundamental_currency
+            )
             q_annual = df_annual.select(
                 [
                     pl.col("ticker"),
                     pl.col("report_date"),
+                    pl.col("currency").alias("currency_annual"),
                     pl.col("diluted_eps").alias("eps_annual"),
                     pl.col("revenue").alias("revenue_annual"),
                     pl.col("free_cash_flow").alias("fcf_annual"),
@@ -373,6 +449,7 @@ class MetricsEngine:
                     # fmt: off
                     "ticker",
                     "report_date",
+                    "currency",
                     "diluted_eps",
                     "diluted_average_shares",
                     "revenue",
@@ -382,38 +459,48 @@ class MetricsEngine:
                 ],
             )
             # Must run per quarter, before TTM sums EPS across a split boundary
-            df_quarterly = normalize_fundamentals_for_splits(df_quarterly, df_prices, metadata)
+            df_quarterly = normalize_fundamentals_for_splits(
+                df_quarterly, df_prices, metadata
+            ).pipe(self._normalize_fundamental_currency)
             ttm_tmp = self.ttm_engine.calculate_ttm_history(df_quarterly)
-            q_ttm = (
-                ttm_tmp.select(
-                    [
-                        pl.col("ticker"),
-                        pl.col("report_date"),
-                        # Rename to avoid collision
-                        pl.col("net_income_ttm").alias("net_income_ttm"),
-                        pl.col("diluted_eps_ttm").alias("eps_ttm"),
-                        pl.col("revenue_ttm"),
-                        pl.col("free_cash_flow_ttm").alias("fcf_ttm"),
-                        # Prefer diluted TTM
+            if ttm_tmp.is_empty():
+                q_ttm = pl.DataFrame()
+            else:
+                q_ttm = (
+                    ttm_tmp.select(
+                        [
+                            pl.col("ticker"),
+                            pl.col("report_date"),
+                            pl.col("currency").alias("currency_ttm"),
+                            # Rename to avoid collision
+                            pl.col("net_income_ttm").alias("net_income_ttm"),
+                            pl.col("diluted_eps_ttm").alias("eps_ttm"),
+                            pl.col("revenue_ttm"),
+                            pl.col("free_cash_flow_ttm").alias("fcf_ttm"),
+                            # Prefer diluted TTM
+                            pl.coalesce(
+                                pl.col("share_issued_ttm"),
+                                pl.col("diluted_average_shares_ttm"),
+                                pl.col("basic_average_shares_ttm"),
+                            ).alias("shares_ttm"),
+                        ]
+                    )
+                    .with_columns(
                         pl.coalesce(
-                            pl.col("share_issued_ttm"),
-                            pl.col("diluted_average_shares_ttm"),
-                            pl.col("basic_average_shares_ttm"),
-                        ).alias("shares_ttm"),
-                    ]
+                            pl.col("eps_ttm"),
+                            pl.col("net_income_ttm") / pl.col("shares_ttm"),
+                        ).alias("eps_ttm")
+                    )
+                    .sort("report_date")
                 )
-                .with_columns(
-                    pl.coalesce(
-                        pl.col("eps_ttm"),
-                        pl.col("net_income_ttm") / pl.col("shares_ttm"),
-                    ).alias("eps_ttm")
-                )
-                .sort("report_date")
-            )
         else:
             q_ttm = pl.DataFrame()
 
-        df_p = df_prices.sort(["ticker", "date"])
+        df_p = df_prices.sort(["ticker", "date"]).join(
+            _currency_conflict_frame(df_prices, df_annual, df_quarterly),
+            on="ticker",
+            how="left",
+        )
         if not q_annual.is_empty():
             df_p = df_p.join_asof(
                 q_annual,
@@ -438,6 +525,7 @@ class MetricsEngine:
             "fcf_ttm",
             "shares_ttm",
             "report_date_ttm",
+            "currency_ttm",
         ]
         df_p = self._ensure_schema(df_p, expected_ttm_cols)
         expected_annual_cols = [
@@ -447,44 +535,140 @@ class MetricsEngine:
             "shares_annual",
             "dividend_annual",
             "report_date",
+            "currency_annual",
         ]
         df_p = self._ensure_schema(df_p, expected_annual_cols)
 
         eps_expr = pl.coalesce(pl.col("eps_ttm"), pl.col("eps_annual"))
-        report_date_expr = pl.coalesce(pl.col("report_date_ttm"), pl.col("report_date"))
+        report_date_expr = (
+            pl.when(pl.col("eps_ttm").is_not_null())
+            .then(pl.col("report_date_ttm"))
+            .when(pl.col("eps_annual").is_not_null())
+            .then(pl.col("report_date"))
+            .otherwise(None)
+        )
+        eps_currency_expr = (
+            pl.when(pl.col("eps_ttm").is_not_null())
+            .then(pl.col("currency_ttm"))
+            .when(pl.col("eps_annual").is_not_null())
+            .then(pl.col("currency_annual"))
+            .otherwise(None)
+        )
+        fallback_shares = (
+            pl.col("shares") if "shares" in df_p.columns else pl.lit(None, dtype=pl.Float64)
+        )
         shares_expr = pl.coalesce(
-            pl.col("shares_ttm"),
-            pl.col("shares_annual"),
-            pl.col("shares") if "shares" in df_p.columns else pl.lit(None),
+            pl.when(pl.col("eps_ttm").is_not_null())
+            .then(pl.col("shares_ttm"))
+            .when(pl.col("eps_annual").is_not_null())
+            .then(pl.col("shares_annual"))
+            .otherwise(None),
+            fallback_shares,
         )
 
         rev_expr = pl.coalesce(pl.col("revenue_ttm"), pl.col("revenue_annual"))
         rps_expr = rev_expr / shares_expr
 
         fcf_val_expr = pl.coalesce(pl.col("fcf_ttm"), pl.col("fcf_annual"))
-        fcfps_expr = fcf_val_expr / shares_expr
+        fcf_report_date_expr = (
+            pl.when(pl.col("fcf_ttm").is_not_null())
+            .then(pl.col("report_date_ttm"))
+            .when(pl.col("fcf_annual").is_not_null())
+            .then(pl.col("report_date"))
+            .otherwise(None)
+        )
+        fcf_currency_expr = (
+            pl.when(pl.col("fcf_ttm").is_not_null())
+            .then(pl.col("currency_ttm"))
+            .when(pl.col("fcf_annual").is_not_null())
+            .then(pl.col("currency_annual"))
+            .otherwise(None)
+        )
+        fcf_shares_expr = pl.coalesce(
+            pl.when(pl.col("fcf_ttm").is_not_null())
+            .then(pl.col("shares_ttm"))
+            .when(pl.col("fcf_annual").is_not_null())
+            .then(pl.col("shares_annual"))
+            .otherwise(None),
+            fallback_shares,
+        )
+        fcfps_expr = fcf_val_expr / fcf_shares_expr
 
-        df_enriched = df_p.with_columns(
-            [
-                # --- Valuation Ratios ---
-                (pl.col("close") / eps_expr).alias("pe_ratio"),
-                (pl.col("close") / rps_expr).alias("ps_ratio"),
-                (pl.col("close") * shares_expr).alias("market_cap"),
-                (fcfps_expr / pl.col("close")).alias("fcf_yield"),
-                # Dividend Yield (Using Annual Dividend for safety)
-                (pl.col("dividend_annual") / shares_expr / pl.col("close")).alias("div_yield_calc"),
-                # --- Data Quality / Metadata ---
-                pl.when(pl.col("eps_ttm").is_not_null())
-                .then(pl.lit("TTM"))
-                .when(pl.col("eps_annual").is_not_null())
-                .then(pl.lit("Annual"))
-                .otherwise(pl.lit("N/A"))
-                .alias("valuation_source"),
-                report_date_expr.alias("metric_date"),
-                shares_expr.alias("diluted_average_shares"),
-            ]
-        ).with_columns(
-            [(pl.col("date") - pl.col("metric_date")).dt.total_days().alias("data_lag_days")]
+        df_enriched = (
+            df_p.with_columns(
+                [
+                    eps_expr.alias("eps"),
+                    eps_currency_expr.alias("eps_currency"),
+                    fcf_val_expr.alias("fcf"),
+                    fcf_currency_expr.alias("fcf_currency"),
+                    fcf_shares_expr.alias("fcf_shares"),
+                    _currency_status(
+                        pl.col("currency"),
+                        eps_currency_expr,
+                        pl.col("fundamental_currency_conflict"),
+                    ).alias("pe_currency_status"),
+                    _currency_status(
+                        pl.col("currency"),
+                        fcf_currency_expr,
+                        pl.col("fundamental_currency_conflict"),
+                    ).alias("fcf_currency_status"),
+                    pl.when(pl.col("eps_ttm").is_not_null())
+                    .then(pl.lit("TTM"))
+                    .when(pl.col("eps_annual").is_not_null())
+                    .then(pl.lit("Annual"))
+                    .otherwise(pl.lit("N/A"))
+                    .alias("valuation_source"),
+                    pl.when(pl.col("fcf_ttm").is_not_null())
+                    .then(pl.lit("TTM"))
+                    .when(pl.col("fcf_annual").is_not_null())
+                    .then(pl.lit("Annual"))
+                    .otherwise(pl.lit("N/A"))
+                    .alias("fcf_source"),
+                    report_date_expr.alias("metric_date"),
+                    fcf_report_date_expr.alias("fcf_metric_date"),
+                    shares_expr.alias("diluted_average_shares"),
+                ]
+            )
+            .with_columns(
+                [
+                    pl.when(pl.col("pe_currency_status") == "comparable")
+                    .then(pl.col("close") / pl.col("eps"))
+                    .otherwise(None)
+                    .alias("pe_ratio"),
+                    (pl.col("close") / rps_expr).alias("ps_ratio"),
+                    (pl.col("close") * pl.col("diluted_average_shares")).alias("market_cap"),
+                    pl.when(pl.col("fcf_currency_status") == "comparable")
+                    .then(fcfps_expr / pl.col("close"))
+                    .otherwise(None)
+                    .alias("fcf_yield"),
+                    # Dividend Yield (Using Annual Dividend for safety)
+                    (pl.col("dividend_annual") / shares_expr / pl.col("close")).alias(
+                        "div_yield_calc"
+                    ),
+                ]
+            )
+            .with_columns(
+                _consolidated_currency_status(
+                    pl.col("pe_currency_status"), pl.col("fcf_currency_status")
+                ).alias("valuation_currency_status")
+            )
+            .drop(
+                [
+                    "currency_annual",
+                    "currency_ttm",
+                    "fundamental_currency_conflict",
+                    "pe_currency_status",
+                    "fcf_currency_status",
+                ]
+            )
+            .with_columns(
+                [
+                    (pl.col("date") - pl.col("metric_date")).dt.total_days().alias("data_lag_days"),
+                    (pl.col("date") - pl.col("fcf_metric_date"))
+                    .dt.total_days()
+                    .alias("fcf_data_lag_days"),
+                ]
+            )
         )
         # also add dividends
 
@@ -521,6 +705,7 @@ class MetricsEngine:
                         "forward_pe",
                         "forward_eps",
                         "trailing_eps",
+                        "trailing_pe",
                         "trailing_peg_ratio",
                         "revenue_growth",
                     ]
@@ -528,10 +713,16 @@ class MetricsEngine:
                 on="ticker",
                 how="left",
             )
-            .rename({"revenue_growth": "revenue_growth_meta"})
+            .rename(
+                {
+                    "revenue_growth": "revenue_growth_meta",
+                    "trailing_eps": "metadata_trailing_eps",
+                    "trailing_pe": "metadata_trailing_pe",
+                }
+            )
             .with_columns(
                 # trailing eps: the split-normalized calculation wins over the yfinance value
-                pl.coalesce(eps_expr, pl.col("trailing_eps")).alias("trailing_eps"),
+                pl.coalesce(eps_expr, pl.col("metadata_trailing_eps")).alias("trailing_eps"),
             )
             .with_columns(
                 # implied growth

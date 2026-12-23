@@ -4,7 +4,7 @@ Handles loading and enriching price and fundamental data for the UI.
 Uses Streamlit caching to avoid reloading data on every interaction.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import polars as pl
@@ -14,6 +14,12 @@ from loguru import logger
 from src.analysis.fx import FXEngine
 from src.analysis.metrics import MetricsEngine
 from src.analysis.portfolio import PortfolioEngine
+from src.analysis.valuation_baseline import (
+    CuratedAnchor,
+    ValuationBaselineEngine,
+    empty_baseline,
+)
+from src.config.landing_page import LandingPageConfig, load_landing_page_config
 from src.config.models import Portfolio
 from src.config.settings import Config, load_config
 from src.core.admin_engine import AdminEngine
@@ -34,6 +40,7 @@ class DashboardData:
     metadata: pl.DataFrame
 
     fundamentals_quarterly: pl.DataFrame | None = None
+    valuation_baselines: pl.DataFrame = field(default_factory=empty_baseline)
 
 
 class GlobalDataLoader:
@@ -51,6 +58,7 @@ class GlobalDataLoader:
         """
         self.config = load_config(config_path)
         self.metrics_engine = MetricsEngine()
+        self.valuation_baseline_engine = ValuationBaselineEngine()
         self.admin_engine = AdminEngine()
 
     def load_portfolios(self) -> dict[str, Portfolio]:
@@ -84,12 +92,51 @@ class GlobalDataLoader:
             metrics_engine=self.metrics_engine,
         )
 
+        landing_page_config = load_landing_page_config()
+        baseline_config = landing_page_config.valuation_baseline
+        valuation_baselines = self.valuation_baseline_engine.calculate(
+            prices,
+            overrides=_analysis_overrides(landing_page_config),
+            pe_good_quantile=baseline_config.pe_good_quantile,
+            pe_fair_quantile=baseline_config.pe_fair_quantile,
+            fcf_good_quantile=baseline_config.fcf_good_quantile,
+            fcf_fair_quantile=baseline_config.fcf_fair_quantile,
+        )
+
         return DashboardData(
             prices=prices,
             fundamentals=fundamentals,
             metadata=raw_data.metadata,
             fundamentals_quarterly=raw_data.fundamentals_quarterly,
+            valuation_baselines=valuation_baselines,
         )
+
+
+def _analysis_overrides(config: LandingPageConfig) -> dict[str, dict[str, CuratedAnchor]]:
+    result: dict[str, dict[str, CuratedAnchor]] = {}
+    for ticker, overrides in config.valuation_overrides.items():
+        anchors: dict[str, CuratedAnchor] = {}
+        if overrides.pe_ratio is not None:
+            pe_anchor = overrides.pe_ratio
+            anchors["pe_ratio"] = CuratedAnchor(
+                good=pe_anchor.good,
+                fair=pe_anchor.fair,
+                rationale=pe_anchor.rationale,
+                review_date=pe_anchor.review_date,
+                expiry_date=pe_anchor.expiry_date,
+            )
+        if overrides.fcf_yield is not None:
+            fcf_anchor = overrides.fcf_yield
+            anchors["fcf_yield"] = CuratedAnchor(
+                good=fcf_anchor.good_ratio,
+                fair=fcf_anchor.fair_ratio,
+                rationale=fcf_anchor.rationale,
+                review_date=fcf_anchor.review_date,
+                expiry_date=fcf_anchor.expiry_date,
+            )
+        if anchors:
+            result[ticker] = anchors
+    return result
 
 
 def _calculate_metrics(
