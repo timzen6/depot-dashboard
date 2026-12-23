@@ -45,21 +45,23 @@ packages = ["src"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-# Docs are prose; ruff-format would otherwise reformat python snippets inside markdown files
-extend-exclude = ["docs"]
-
+extend-exclude = ["docs", "experiments"]
 
 [tool.ruff.lint]
-select = ["E", "W", "F", "I", "B", "UP", "N"]
+select = ["E", "W", "F", "I", "B", "UP", "N", "C901", "SIM", "TC"]
 ignore = []
 
-[tool.ruff.lint.per-file-ignores]
-"src/app/00_Startpage.py" = ["N999"]
+[tool.ruff.lint.mccabe]
+max-complexity = 15
 
 [tool.mypy]
 python_version = "3.11"
 strict = true
 warn_unused_configs = true
+exclude = ["^experiments/"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/app/00_Startpage.py" = ["N999"]
 
 [[tool.mypy.overrides]]
 module = [
