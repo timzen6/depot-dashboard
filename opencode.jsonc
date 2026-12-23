@@ -39,7 +39,7 @@
     { "action": "read", "resource": ".env.example", "effect": "allow" },
     { "action": "read", "resource": "**/.env.example", "effect": "allow" },
 
-    { "action": "edit", "resource": "*", "effect": "ask" },
+    { "action": "edit", "resource": "*", "effect": "allow" },
     { "action": "edit", "resource": ".env", "effect": "deny" },
     { "action": "edit", "resource": ".env.*", "effect": "deny" },
     { "action": "edit", "resource": "**/.env", "effect": "deny" },
