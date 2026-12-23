@@ -13,6 +13,7 @@ from src.analysis.valuation_baseline import (
     CuratedAnchor,
     ValuationBaselineEngine,
     empty_baseline,
+    reliable_model_references,
 )
 from src.app.logic.data_loader import _analysis_overrides
 from src.config.landing_page import LandingPageConfig, load_landing_page_config
@@ -471,6 +472,25 @@ def test_sparse_and_tied_model_bands_are_neutral() -> None:
     assert tied_row["model_reliable"] is False
     assert tied_row["status"] == "neutral"
     assert "tied_baseline" in tied_row["diagnostic_flags"]
+
+
+def test_reliable_model_references_gate_p50_and_ignore_curated_anchors() -> None:
+    prices = history([float(value) for value in range(10, 33, 2)], TWELVE_MONTHS, TWELVE_REPORTS)
+    baselines = ValuationBaselineEngine().calculate(
+        prices,
+        overrides={"TEST": {"pe_ratio": curated(good=1.0, fair=2.0)}},
+    )
+
+    reference = reliable_model_references(baselines, "pe_ratio")
+
+    assert reference.height == 1
+    assert reference["model_p50"].item() == pytest.approx(21.0)
+    assert {"good", "fair", "curated_good", "curated_fair"}.isdisjoint(reference.columns)
+    assert reliable_model_references(
+        ValuationBaselineEngine().calculate(history([20.0] * 12, TWELVE_MONTHS, TWELVE_REPORTS)),
+        "pe_ratio",
+    ).is_empty()
+    assert reliable_model_references(empty_baseline(), "pe_ratio").is_empty()
 
 
 def test_negative_fcf_yield_remains_in_sample_but_cannot_be_favorable() -> None:

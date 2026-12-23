@@ -1,5 +1,6 @@
 from contextlib import nullcontext
 from datetime import date, timedelta
+from typing import Any
 
 import polars as pl
 import pytest
@@ -13,6 +14,25 @@ from src.app.logic.stock_detail import aggregate_yearly_price_metrics
 from src.app.views import entry as entry_view
 from src.app.views import screener as screener_view
 from src.app.views import stock_detail as stock_detail_view
+
+
+def make_model_reference(**overrides: Any) -> dict[str, Any]:
+    reference: dict[str, Any] = {
+        "ticker": "TEST",
+        "as_of_date": date(2026, 1, 8),
+        "p20": 18.0,
+        "p35": 19.0,
+        "p50": 20.0,
+        "p65": 22.0,
+        "p80": 24.0,
+        "model_p50": 20.0,
+        "observation_count": 36,
+        "first_observation_date": date(2024, 1, 31),
+        "last_observation_date": date(2026, 1, 8),
+        "report_count": 3,
+    }
+    reference.update(overrides)
+    return reference
 
 
 def make_usd_engine(rates: list[tuple[date, float | None]]) -> FXEngine:
@@ -515,7 +535,6 @@ def test_screener_strict_eur_gap_keeps_native_currency_and_nulls_valuation(
                 "date": date(2026, 1, 8),
                 "currency": "AUD",
                 "close": 100.0,
-                "fair_value": 120.0,
                 "dividend_yield": 0.01,
                 "fcf_yield": 0.05,
                 "pe_ratio": 20.0,
@@ -561,10 +580,12 @@ def test_screener_strict_eur_gap_keeps_native_currency_and_nulls_valuation(
 
     assert row["currency"] == "AUD"
     assert row["close"] is None
-    assert row["fair_value"] is None
-    assert row["upside"] is None
+    assert row["median_pe"] is None
+    assert row["median_fcf_yield"] is None
     assert "unsupported currency AUD" in row["close_fx_reason"]
-    assert "fair_value_fx_reason" not in snapshot.columns
+    assert {"fair_value", "fair_value_EUR", "fair_value_EUR_reason", "upside"}.isdisjoint(
+        snapshot.columns
+    )
 
     column_orders = []
     monkeypatch.setattr(
@@ -652,7 +673,6 @@ def test_yearly_dividend_total_is_unavailable_when_any_fx_conversion_fails() -> 
             "dividend_yield": [0.01, 0.01, 0.02, 0.02],
             "pe_ratio": [20.0, 20.0, 21.0, 21.0],
             "diluted_average_shares": [100.0, 100.0, 100.0, 100.0],
-            "fair_value_EUR": [15.0, 15.0, 16.0, None],
         }
     )
 
@@ -683,7 +703,6 @@ def test_yearly_dividend_distinguishes_native_nulls_from_fx_failures() -> None:
             "dividend_yield": [0.02, 0.02, 0.01, 0.01],
             "pe_ratio": [21.0, 21.0, 22.0, 22.0],
             "diluted_average_shares": [100.0, 100.0, 100.0, 100.0],
-            "fair_value_EUR": [16.0, 16.0, 17.0, 17.0],
         }
     )
 
@@ -754,3 +773,117 @@ def test_fcf_chart_marks_missing_or_nonfinite_latest_yield_na(
 
     assert len(figures) == 1
     assert "Current: N/A" in figures[0].layout.title.text
+
+
+def test_pe_chart_uses_current_model_references_not_local_price_statistics(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    figures = []
+    captions: list[str] = []
+    monkeypatch.setattr(
+        stock_detail_view.st,
+        "plotly_chart",
+        lambda fig, **kwargs: figures.append(fig),
+    )
+    monkeypatch.setattr(stock_detail_view.st, "caption", captions.append)
+    prices = pl.DataFrame(
+        {
+            "date": [date(2026, 1, 1), date(2026, 1, 2)],
+            "pe_ratio": [100.0, 200.0],
+        }
+    )
+
+    stock_detail_view.render_pe_ratio_chart(
+        prices,
+        "TEST",
+        start_date=date(2026, 1, 2),
+        model_reference=make_model_reference(),
+    )
+
+    assert len(figures) == 1
+    figure = figures[0]
+    assert list(figure.data[0].y) == [200.0]
+    assert sorted(shape.y0 for shape in figure.layout.shapes) == [18.0, 20.0, 24.0]
+    assert any(
+        "Current model P50 reference" in annotation.text for annotation in figure.layout.annotations
+    )
+    assert "P35 19.0x" in captions[0]
+    assert "P65 22.0x" in captions[0]
+    assert "36 monthly observations from 3 reports" in captions[0]
+
+
+def test_fcf_chart_uses_shared_model_p50_for_reference_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    figures = []
+    captions: list[str] = []
+    monkeypatch.setattr(
+        stock_detail_view.st,
+        "plotly_chart",
+        lambda fig, **kwargs: figures.append(fig),
+    )
+    monkeypatch.setattr(stock_detail_view.st, "caption", captions.append)
+    prices = pl.DataFrame(
+        {
+            "ticker": ["TEST", "TEST"],
+            "date": [date(2026, 1, 1), date(2026, 1, 2)],
+            "currency": ["EUR", "EUR"],
+            "close": [100.0, 101.0],
+            "fcf_yield": [0.01, 0.09],
+        }
+    )
+    reference = make_model_reference(
+        p20=0.03,
+        p35=0.035,
+        p50=0.04,
+        p65=0.045,
+        p80=0.05,
+        model_p50=0.04,
+    )
+
+    stock_detail_view.render_fcf_yield_chart(
+        prices,
+        "TEST",
+        FXEngine(prices),
+        use_log=False,
+        model_reference=reference,
+    )
+
+    assert len(figures) == 1
+    figure = figures[0]
+    assert [shape.y0 for shape in figure.layout.shapes] == [4.0]
+    assert any(
+        "Current model P50 reference: 4.0%" in annotation.text
+        for annotation in figure.layout.annotations
+    )
+    assert any("P20 3.0%" in caption and "P80 5.0%" in caption for caption in captions)
+
+
+def test_simple_price_chart_does_not_require_or_plot_mechanical_fair_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    figures = []
+    monkeypatch.setattr(
+        stock_detail_view.st,
+        "plotly_chart",
+        lambda fig, **kwargs: figures.append(fig),
+    )
+    prices = pl.DataFrame(
+        {
+            "ticker": ["TEST", "TEST"],
+            "date": [date(2026, 1, 1), date(2026, 1, 2)],
+            "currency": ["EUR", "EUR"],
+            "close": [100.0, 101.0],
+        }
+    )
+
+    stock_detail_view.render_price_chart(
+        prices,
+        "TEST",
+        simple_display_mode=True,
+        fx_engine=FXEngine(prices),
+        use_euro=False,
+    )
+
+    assert len(figures) == 1
+    assert {trace.name for trace in figures[0].data} == {"Closing Price", "MA200"}

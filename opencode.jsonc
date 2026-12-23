@@ -7,15 +7,13 @@
     "title": {
       "model": "mistral/mistral-5-nano"
     },
-    // The build agent may edit project files without an extra prompt.
+    // Inherit scoped project edit permissions and repeat sensitive denies explicitly.
     "build": {
       "permissions": [
-        { "action": "edit", "resource": "*", "effect": "allow" },
-        // Last-match agent rules override the wildcard; repeat sensitive denies explicitly.
         { "action": "edit", "resource": ".env", "effect": "deny" },
         { "action": "edit", "resource": ".env.*", "effect": "deny" },
-        { "action": "edit", "resource": ".env.example", "effect": "allow" },
         { "action": "edit", "resource": "**/.env*", "effect": "deny" },
+        { "action": "edit", "resource": ".env.example", "effect": "allow" },
         { "action": "edit", "resource": "**/.git/**", "effect": "deny" },
         { "action": "edit", "resource": "~/.ssh/**", "effect": "deny" },
         { "action": "edit", "resource": "~/.aws/**", "effect": "deny" },
@@ -40,6 +38,20 @@
     { "action": "read", "resource": "**/.env.example", "effect": "allow" },
 
     { "action": "edit", "resource": "*", "effect": "ask" },
+    // Daily implementation edits are limited to normal code and documentation paths.
+    { "action": "edit", "resource": "src/**", "effect": "allow" },
+    { "action": "edit", "resource": "docs/**", "effect": "allow" },
+    { "action": "edit", "resource": "tests/**", "effect": "allow" },
+
+    // Workflow and guardrail changes still require confirmation.
+    { "action": "edit", "resource": "AGENTS.md", "effect": "ask" },
+    { "action": "edit", "resource": "justfile", "effect": "ask" },
+    { "action": "edit", "resource": "opencode.jsonc", "effect": "ask" },
+    { "action": "edit", "resource": ".github/**", "effect": "ask" },
+    { "action": "edit", "resource": ".opencode/**", "effect": "ask" },
+    { "action": "edit", "resource": ".pre-commit-config.yaml", "effect": "ask" },
+
+    // Sensitive files remain denied even inside allowed implementation paths.
     { "action": "edit", "resource": ".env", "effect": "deny" },
     { "action": "edit", "resource": ".env.*", "effect": "deny" },
     { "action": "edit", "resource": "**/.env", "effect": "deny" },
@@ -76,8 +88,9 @@
     { "action": "shell", "resource": "git remote -v", "effect": "allow" },
     { "action": "shell", "resource": "git branch --show-current", "effect": "allow" },
     { "action": "shell", "resource": "git ls-files *", "effect": "allow" },
-    // Approved workflow mutation: fetching the integration branch is not read-only.
+    // Fetching main is allowed; branch creation and upstream pushes require confirmation.
     { "action": "shell", "resource": "git fetch origin main", "effect": "allow" },
+    { "action": "shell", "resource": "just new-branch *", "effect": "ask" },
     { "action": "shell", "resource": "gh issue list*", "effect": "allow" },
     { "action": "shell", "resource": "gh issue view *", "effect": "allow" },
     { "action": "shell", "resource": "gh pr status*", "effect": "allow" },

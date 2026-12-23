@@ -1,6 +1,20 @@
 """Stock detail logic package."""
 
+from typing import Any
+
 import polars as pl
+
+from src.analysis.valuation_baseline import Metric, reliable_model_references
+
+
+def get_model_reference(
+    baselines: pl.DataFrame,
+    ticker: str,
+    metric: Metric,
+) -> dict[str, Any] | None:
+    """Return the current reliable model reference, excluding curated anchors."""
+    reference = reliable_model_references(baselines, metric).filter(pl.col("ticker") == ticker)
+    return None if reference.is_empty() else reference.row(0, named=True)
 
 
 def aggregate_yearly_price_metrics(df_price: pl.DataFrame) -> pl.DataFrame:
@@ -26,7 +40,6 @@ def aggregate_yearly_price_metrics(df_price: pl.DataFrame) -> pl.DataFrame:
             pl.mean("dividend_yield").alias("dividend_yield"),
             pl.mean("pe_ratio").alias("pe_ratio"),
             pl.mean("diluted_average_shares").alias("diluted_average_shares"),
-            pl.mean("fair_value_EUR").alias("fair_value_EUR"),
         )
         .sort("year")
     )

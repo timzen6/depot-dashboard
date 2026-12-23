@@ -108,6 +108,7 @@ df_screener_snapshot = (
         data.metadata,
         fx_engine,
         selected_ticker,
+        data.valuation_baselines,
     )
     .join(data.metadata, on="ticker", how="left")
     .filter(pl.col("ticker").is_in(selected_ticker))

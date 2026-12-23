@@ -1,5 +1,10 @@
-"""View components for the Reverse DCF simulation page (pure UI rendering)."""
+"""Pure Streamlit rendering for the Reverse DCF simulation page.
 
+Invalid or missing model median history displays as N/A without changing scenario math;
+terminal-P/E defaults still use a finite positive anchor.
+"""
+
+import math
 from dataclasses import asdict
 from typing import Literal, cast
 
@@ -37,6 +42,28 @@ CC_INPUT_VARS = ["constant_cc"]
 def _clamp(value: float, min_value: float, max_value: float) -> float:
     """Keep slider defaults inside their bounds (Streamlit raises otherwise)."""
     return float(min(max(value, min_value), max_value))
+
+
+def _finite_positive(value: float | None) -> float | None:
+    if value is None or not math.isfinite(value) or value <= 0:
+        return None
+    return value
+
+
+def _format_model_median_pe(value: float | None) -> str:
+    valid_value = _finite_positive(value)
+    return f"{valid_value:.1f}x" if valid_value is not None else "N/A"
+
+
+def _terminal_pe_default(data: CurrentStockData) -> float:
+    """Prefer a valid sector anchor without letting bad history break the slider."""
+    sector_pe = _finite_positive(data.sector_pe)
+    if sector_pe is not None:
+        return _clamp(sector_pe, 5, 50)
+    median_pe = _finite_positive(data.median_pe)
+    if median_pe is not None:
+        return _clamp(median_pe, 5, 50)
+    return 15.0
 
 
 def display_selection_headline(ticker: str, metadata: pl.DataFrame) -> None:
@@ -82,7 +109,7 @@ def display_relevant_data(ticker: str, data: DashboardData, current_data: Curren
                 "Curr Cash Conversion",
                 f"{current_data.cash_conversion_ratio * 100:.1f}%",
             )
-            st.metric("Median PE", f"{current_data.median_pe:.1f}")
+            st.metric("Model Median P/E", _format_model_median_pe(current_data.median_pe))
         with sub_col_2:
             st.metric("Current Revenue Growth", f"{current_growth:.1f}%")
             st.metric(
@@ -121,11 +148,11 @@ def tv_share_status(tv_share: float) -> tuple[str, str]:
 def display_dcf_result(result: DCFResult, data: CurrentStockData) -> None:
     currency_symbol = CURRENCY_SYMBOLS.get(data.currency, data.currency)
     st.subheader("DCF Simulation Result")
-    upside = result.total_value_per_share / data.current_price - 1
+    value_premium = result.total_value_per_share / data.current_price - 1
     st.metric(
         "Value per Share",
         f"{result.total_value_per_share:.2f} {currency_symbol}",
-        delta=f"{upside:+.1%} vs. current {data.current_price:.2f} {currency_symbol}",
+        delta=f"{value_premium:+.1%} vs. current {data.current_price:.2f} {currency_symbol}",
     )
     st.caption(f"Implied PE Ratio: {result.total_value_per_share / data.earnings_per_share:.1f}x")
 
@@ -170,10 +197,10 @@ def display_terminal_pe_check(result: DCFResult, data: CurrentStockData) -> None
         )
     with check_cols[2]:
         st.metric(
-            "Median PE (TTM)",
-            f"{data.median_pe:.1f}x",
-            help="The company's own historical median PE (TTM) as reference — it reflects "
-            "past growth, not perpetual growth.",
+            "Model Median P/E",
+            _format_model_median_pe(data.median_pe),
+            help="Reliable five-year monthly model median P/E (P50) as reference — it reflects "
+            "past growth, not perpetual growth. N/A when unavailable or invalid.",
         )
     status_box = {"ok": st.success, "warn": st.warning, "error": st.error}[pe_check.status]
     if pe_check.implied_g is not None:
@@ -450,7 +477,7 @@ def display_input_form(data: CurrentStockData) -> DCFInputs:
         "Terminal PE Ratio",
         min_value=5,
         max_value=50,
-        value=int(_clamp(data.sector_pe or data.median_pe or 15, 5, 50)),
+        value=int(_terminal_pe_default(data)),
         step=1,
     )
     st.caption("The terminal PE plausibility check (traffic light) is shown below the results →")

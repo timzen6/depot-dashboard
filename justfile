@@ -7,15 +7,19 @@ base_branch := env("BASE_BRANCH", "origin/main")
 default:
     @just --list
 
+# Create and push a new branch from the latest origin/main via devkit
+new-branch name:
+    devkit new-branch {{name}}
+
 # Run pre-commit checks on all files
 pc:
     uv run pre-commit run --all-files
 
-# Run CI quality checks (lint, format, type-check)
+# Run CI quality checks (lint, format, strict type-check)
 check:
     uv run ruff check .
     uv run ruff format --check .
-    uv run mypy src
+    uv run mypy --strict src
 
 # Run the complete quality gate (alias for check + test)
 verify: check test

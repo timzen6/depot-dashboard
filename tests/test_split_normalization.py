@@ -18,6 +18,7 @@ from loguru import logger
 from src.analysis.metrics import MetricsEngine
 from src.analysis.split_normalization import normalize_fundamentals_for_splits
 from src.analysis.ttm import TTMEngine
+from src.analysis.valuation_baseline import ValuationBaselineEngine, reliable_model_references
 from src.core.domain_models import STOCK_PRICE_SCHEMA, AssetMetadata
 from src.core.file_manager import ParquetStorage
 from src.core.mapper import map_prices_to_df, map_ticker_info_to_asset_metadata
@@ -167,11 +168,52 @@ def test_calculated_eps_is_not_overridden_by_metadata_trailing_eps() -> None:
     assert result["trailing_eps"].to_list() == pytest.approx([EPS_PRE * 4 / 5.0] * len(PRICE_DATES))
 
 
-def test_median_pe_and_fair_value_have_no_split_step() -> None:
+def test_shared_model_median_uses_split_normalized_pe_history() -> None:
     result = valuation(5.0, make_quarterly(5.0), make_metadata(None, 5.0))
-    fair = MetricsEngine().calculate_fair_value_history(result, pl.DataFrame())
-    assert fair["median_pe"].to_list() == pytest.approx([ECONOMIC_PE] * len(PRICE_DATES))
-    assert fair["fair_value"].to_list() == pytest.approx(fair["close"].to_list())
+    assert {"median_pe", "implied_eps", "fair_value"}.isdisjoint(result.columns)
+
+    template = result.head(1).row(0, named=True)
+    month_ends = [
+        date(2024, 1, 31),
+        date(2024, 2, 29),
+        date(2024, 3, 31),
+        date(2024, 4, 30),
+        date(2024, 5, 31),
+        SPLIT_DATE,
+        date(2024, 7, 31),
+        date(2024, 8, 31),
+        date(2024, 9, 30),
+        date(2024, 10, 31),
+        date(2024, 11, 30),
+        date(2024, 12, 31),
+    ]
+    pe_values = [48.0, 49.0, 50.0, 51.0, 52.0, 53.0, 54.0, 55.0, 56.0, 57.0, 58.0, 59.0]
+    rows = []
+    for index, (observation_date, pe_ratio) in enumerate(zip(month_ends, pe_values, strict=True)):
+        row = template.copy()
+        report_date = (
+            date(2023, 12, 31) if observation_date < date(2024, 3, 31) else date(2024, 3, 31)
+        )
+        if index == len(month_ends) - 1:
+            report_date = date(2024, 12, 15)
+        row.update(
+            {
+                "date": observation_date,
+                "close": pe_ratio * 5.0,
+                "pe_ratio": pe_ratio,
+                "eps": 5.0,
+                "metric_date": report_date,
+                "fcf_metric_date": report_date,
+            }
+        )
+        rows.append(row)
+
+    baselines = ValuationBaselineEngine().calculate(pl.DataFrame(rows, schema=result.schema))
+    reference = reliable_model_references(baselines, "pe_ratio")
+
+    assert reference.height == 1
+    assert reference["model_p50"].item() == pytest.approx(53.5)
+    assert reference["observation_count"].item() == 12
 
 
 def test_without_normalization_pe_would_step_at_split() -> None:

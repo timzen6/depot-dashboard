@@ -81,6 +81,12 @@ def test_core_pages_initial_render(
 
 def test_startpage_price_alarm_toggle(mock_app_data: AppHarness) -> None:
     at = run_page("00_Startpage.py")
+    watch_table = next(
+        dataframe.value for dataframe in at.dataframe if "median_pe" in dataframe.value.columns
+    )
+    assert watch_table["median_pe"].tolist() == [20.0]
+    assert watch_table["median_fcf_yield"].tolist() == [4.0]
+    assert {"fair_value", "upside"}.isdisjoint(watch_table.columns)
     show_all = next(toggle for toggle in at.toggle if widget_label(toggle) == "Show All")
 
     show_all.set_value(True).run()
@@ -88,6 +94,22 @@ def test_startpage_price_alarm_toggle(mock_app_data: AppHarness) -> None:
     assert_clean(at)
     assert show_all.value is True
     assert any("portfolio_name" in dataframe.value.columns for dataframe in at.dataframe)
+
+
+def test_startpage_legacy_upside_alert_does_not_require_mechanical_values(
+    mock_app_data: AppHarness,
+) -> None:
+    mock_app_data.landing_config.alerts[0] = mock_app_data.landing_config.alerts[0].model_copy(
+        update={"metric": "upside"}
+    )
+
+    at = run_page("00_Startpage.py")
+
+    assert_clean(at)
+    watch_table = next(
+        dataframe.value for dataframe in at.dataframe if "median_pe" in dataframe.value.columns
+    )
+    assert {"fair_value", "upside"}.isdisjoint(watch_table.columns)
 
 
 def test_overview_time_range_control(mock_app_data: AppHarness) -> None:
@@ -107,6 +129,9 @@ def test_asset_detail_negative_missing_metrics_and_native_prices(
 ) -> None:
     at = run_page("pages/02_Asset_Detail.py")
     headers = {subheader.value for subheader in at.subheader}
+    metrics = {metric.label: metric.value for metric in at.metric}
+    assert metrics["Model Median P/E"] == "20.0x"
+    assert "Current Fair Value" not in metrics
     assert {
         "💰 Valuation Metrics",
         "💎 Quality Metrics",
@@ -141,6 +166,12 @@ def test_screener_sector_filter_and_clear(mock_app_data: AppHarness) -> None:
 
     assert_clean(at)
     assert at.dataframe[0].value["ticker"].tolist() == ["TEST"]
+    stats_table = next(
+        dataframe.value for dataframe in at.dataframe if "median_pe" in dataframe.value.columns
+    )
+    assert stats_table["median_pe"].tolist() == [20.0]
+    assert stats_table["median_fcf_yield"].tolist() == [4.0]
+    assert {"fair_value", "upside", "pe_ratio_median"}.isdisjoint(stats_table.columns)
 
     clear_filters = next(button for button in at.button if button.label == "Clear Filters")
     clear_filters.click().run()
