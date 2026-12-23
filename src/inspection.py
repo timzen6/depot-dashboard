@@ -113,6 +113,8 @@ def main() -> None:
     else:
         result = inspect_portfolio(config)
     print(json.dumps(result, indent=2, sort_keys=True))
+    if args.command == "portfolio" and result["missing_defaults"]:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
