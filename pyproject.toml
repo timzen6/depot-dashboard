@@ -77,7 +77,20 @@ python_files = "test_*.py"
 python_functions = "test_*"
 
 [tool.devkit]
-context_docs = ["README.md", "docs/adr/decisions.md"]
+context_docs = [
+    "README.md",
+    "docs/adr/decisions.md",
+    "AGENTS.md",
+    "opencode.jsonc",
+    ".opencode/commands/audit-workflow.md",
+    ".opencode/commands/fix-ci.md",
+    ".opencode/commands/implement-plan.md",
+    ".opencode/commands/plan-feature.md",
+    ".opencode/commands/review.md",
+    ".opencode/commands/ship.md",
+    ".opencode/commands/sync-template.md",
+    ".opencode/skills/streamlit-mvc/SKILL.md",
+]
 output_dir = "llm_inputs"
 pr_diff_excludes = ["uv.lock", "data/*", "llm_inputs/*"]
 base_branch = "origin/main"
