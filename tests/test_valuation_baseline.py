@@ -724,9 +724,12 @@ price_alarms:
     legacy = load_landing_page_config(legacy_path)
     assert legacy.watchlist_tickers == ["MSFT"]
     assert legacy.has_legacy_alerts
-    assert not hasattr(legacy, "alerts")
-    assert not hasattr(legacy, "price_alarms")
+    assert "alerts" not in LandingPageConfig.model_fields
+    assert "price_alarms" not in LandingPageConfig.model_fields
     assert legacy.valuation_overrides == {}
+    restored = LandingPageConfig.model_validate(legacy.model_dump())
+    assert restored.has_legacy_alerts
+    assert restored.watchlist_tickers == ["MSFT"]
 
     config = LandingPageConfig(
         watchlist_tickers=["MSFT"],
@@ -756,6 +759,7 @@ price_alarms:
     assert anchors["fcf_yield"].fair == pytest.approx(0.025)
     assert LandingPageConfig().valuation_overrides == {}
     assert not LandingPageConfig().has_legacy_alerts
+    assert not LandingPageConfig.model_validate({"legacy_alerts_ignored": True}).has_legacy_alerts
 
 
 def test_malformed_legacy_alerts_do_not_block_other_config(tmp_path: Path) -> None:

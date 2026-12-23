@@ -6,12 +6,12 @@ collapsed into details so unavailable values remain neutral rather than decorati
 """
 
 from datetime import date, timedelta
-from typing import Literal
 
 import polars as pl
 import streamlit as st
 
 from src.app.logic.data_loader import DashboardData
+from src.app.logic.startpage import AnchorPrefix, StartpageWatchlistData
 from src.app.views.colors import Colors
 from src.core.domain_models import ReportType
 
@@ -114,8 +114,8 @@ def _valuation_status_style(value: object) -> str:
 
 
 def _render_anchor_details(
-    df_snapshot: pl.DataFrame,
-    prefix: Literal["pe", "fcf"],
+    details: pl.DataFrame,
+    prefix: AnchorPrefix,
 ) -> None:
     number_columns = {
         "model_good": "Model Good",
@@ -128,27 +128,7 @@ def _render_anchor_details(
         "p65": "P65",
         "p80": "P80",
     }
-    columns = [
-        "ticker",
-        *[f"{prefix}_{column}" for column in number_columns],
-        f"{prefix}_anchor_source",
-        f"{prefix}_observation_count",
-        f"{prefix}_report_count",
-        f"{prefix}_first_observation_date",
-        f"{prefix}_last_observation_date",
-        f"{prefix}_current_source",
-        f"{prefix}_current_data_lag_days",
-        f"{prefix}_curated_rationale",
-        f"{prefix}_curated_review_date",
-        f"{prefix}_curated_expiry_date",
-    ]
-    details = df_snapshot.select(columns)
-    value_format = "%.2f"
-    if prefix == "fcf":
-        details = details.with_columns(
-            [(pl.col(f"fcf_{column}") * 100).alias(f"fcf_{column}") for column in number_columns]
-        )
-        value_format = "%.2f%%"
+    value_format = "%.2f%%" if prefix == "fcf" else "%.2f"
 
     st.dataframe(
         details,
@@ -186,35 +166,13 @@ def _render_anchor_details(
 
 
 def render_stocks_to_watch_table(
-    df_snapshot: pl.DataFrame,
+    watchlist: StartpageWatchlistData,
 ) -> None:
-    if df_snapshot.is_empty():
+    if watchlist.table.is_empty():
         st.info("No watchlist tickers configured.")
         return
 
-    df_display = df_snapshot.with_columns(
-        (pl.col("fcf_yield") * 100).alias("fcf_yield"),
-        (pl.col("fcf_good") * 100).alias("fcf_good"),
-        (pl.col("fcf_fair") * 100).alias("fcf_fair"),
-        pl.when(pl.col("pe_diagnostic_flags").list.len() == 0)
-        .then(pl.lit("—"))
-        .otherwise(
-            pl.format(
-                "⚠ {}",
-                pl.col("pe_diagnostic_flags").list.join(", ").str.replace_all("_", " "),
-            )
-        )
-        .alias("pe_diagnostics"),
-        pl.when(pl.col("fcf_diagnostic_flags").list.len() == 0)
-        .then(pl.lit("—"))
-        .otherwise(
-            pl.format(
-                "⚠ {}",
-                pl.col("fcf_diagnostic_flags").list.join(", ").str.replace_all("_", " "),
-            )
-        )
-        .alias("fcf_diagnostics"),
-    ).to_pandas()
+    df_display = watchlist.table.to_pandas()
 
     styler = df_display.style.apply(
         lambda _: df_display["pe_status"].map(_valuation_status_style),
@@ -282,6 +240,7 @@ def render_stocks_to_watch_table(
         },
     )
     st.caption(
+        "Priority follows the configured YAML order and is not a buy/sell ranking. "
         "Anchors use the active source shown. Neutral means the current value is missing, "
         "stale, incomparable, non-positive, tied, or otherwise not meaningful; diagnostics "
         "provide the reason. Historical anchors are context, not price targets."
@@ -290,6 +249,6 @@ def render_stocks_to_watch_table(
     with st.expander("Model and curated valuation anchor details"):
         pe_tab, fcf_tab = st.tabs(["P/E", "FCF yield"])
         with pe_tab:
-            _render_anchor_details(df_snapshot, "pe")
+            _render_anchor_details(watchlist.pe_details, "pe")
         with fcf_tab:
-            _render_anchor_details(df_snapshot, "fcf")
+            _render_anchor_details(watchlist.fcf_details, "fcf")

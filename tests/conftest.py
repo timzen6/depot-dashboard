@@ -324,18 +324,20 @@ def app_harness(tmp_path: Path) -> AppHarness:
         ),
         config=config,
         portfolio=portfolio,
-        landing_config=LandingPageConfig(
-            watchlist_tickers=["TEST"],
-            alerts=[
-                {
-                    "ticker": "TEST",
-                    "action": "buy",
-                    "metric": "pe_ratio",
-                    "fair_threshold": 30.0,
-                    "good_threshold": 25.0,
-                }
-            ],
-            price_alarms=[{"ticker": "TEST", "level_1": 90.0, "direction": "above"}],
+        landing_config=LandingPageConfig.model_validate(
+            {
+                "watchlist_tickers": ["TEST"],
+                "alerts": [
+                    {
+                        "ticker": "TEST",
+                        "action": "buy",
+                        "metric": "pe_ratio",
+                        "fair_threshold": 30.0,
+                        "good_threshold": 25.0,
+                    }
+                ],
+                "price_alarms": [{"ticker": "TEST", "level_1": 90.0, "direction": "above"}],
+            }
         ),
     )
 

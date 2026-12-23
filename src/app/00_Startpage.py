@@ -95,7 +95,7 @@ with col2:
     st.header("📅 Recent Earnings")
     render_recent_reports_section(data, watchlist_tickers)
 
-df_watchlist = prepare_startpage_watchlist(data, fx_engine, watchlist_tickers)
+watchlist = prepare_startpage_watchlist(data, fx_engine, watchlist_tickers)
 
 st.header("📋 Stocks to Watch")
-render_stocks_to_watch_table(df_watchlist)
+render_stocks_to_watch_table(watchlist)

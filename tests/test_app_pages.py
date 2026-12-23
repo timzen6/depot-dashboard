@@ -15,6 +15,7 @@ from streamlit.testing.v1 import AppTest
 
 import src.app.logic.dcf as dcf_logic
 from src.app.logic.dcf import CurrentStockData, DCFInputs, DCFResult
+from src.app.views.startpage import _valuation_status_style
 from src.config.landing_page import LandingPageConfig
 from tests.conftest import AppHarness
 
@@ -137,16 +138,18 @@ def test_startpage_watchlist_valuation_and_legacy_warning(
 def test_startpage_legacy_upside_alert_is_ignored(
     mock_app_data: AppHarness,
 ) -> None:
-    mock_app_data.landing_config = LandingPageConfig(
-        watchlist_tickers=["TEST"],
-        alerts=[
-            {
-                "ticker": "TEST",
-                "action": "buy",
-                "metric": "upside",
-                "good_threshold": 25.0,
-            }
-        ],
+    mock_app_data.landing_config = LandingPageConfig.model_validate(
+        {
+            "watchlist_tickers": ["TEST"],
+            "alerts": [
+                {
+                    "ticker": "TEST",
+                    "action": "buy",
+                    "metric": "upside",
+                    "good_threshold": 25.0,
+                }
+            ],
+        }
     )
 
     at = run_page("00_Startpage.py")
@@ -210,6 +213,13 @@ def test_startpage_empty_watchlist_keeps_portfolio_and_earnings(
     assert all("priority" not in dataframe.value.columns for dataframe in at.dataframe)
 
 
+def test_neutral_valuation_status_has_no_favorable_styling() -> None:
+    assert _valuation_status_style("neutral") == ""
+    assert _valuation_status_style(None) == ""
+    assert _valuation_status_style("good") != ""
+    assert _valuation_status_style("fair") != ""
+
+
 def test_startpage_shows_curated_and_model_anchors_with_diagnostics(
     mock_app_data: AppHarness,
 ) -> None:
@@ -254,6 +264,9 @@ def test_startpage_shows_curated_and_model_anchors_with_diagnostics(
     assert watch["pe_status"].tolist() == ["fair"]
     assert watch["pe_diagnostics"].tolist() == ["⚠ depressed eps"]
     assert watch["fcf_status"].tolist() == ["neutral"]
+    assert watch["fcf_yield"].tolist() == [5.0]
+    assert watch["fcf_good"].tolist() == [4.5]
+    assert watch["fcf_fair"].tolist() == [4.0]
     assert watch["fcf_diagnostics"].tolist() == ["⚠ annual fcf fallback"]
 
     pe_details = next(
