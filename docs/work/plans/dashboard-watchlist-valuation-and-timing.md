@@ -200,7 +200,7 @@ uv run just app
 
 ### Feature 3 — Valuation consumer cutover (2026-12-23)
 
-**Status:** Implemented and verified; independent review and manual merge pending. Issue: [#111](https://github.com/timzen6/depot-dashboard/issues/111). Branch: `feat/111-valuation-consumer-cutover`. Draft PR: [#112](https://github.com/timzen6/depot-dashboard/pull/112). Features 4–7 have not been started.
+**Status:** Complete and merged. Issue: [#111](https://github.com/timzen6/depot-dashboard/issues/111) is closed. PR: [#112](https://github.com/timzen6/depot-dashboard/pull/112) was squash-merged as `be6b288`. Feature 4 is implemented on `feat/113-simplify-startpage`; Features 5–7 have not been started.
 
 #### Decisions and implementation notes
 
@@ -222,14 +222,57 @@ uv run just app
 - Full local loader spot-check used the currently available **2026-12-23** snapshot: **577,178×54** enriched daily rows, **770×35** baseline rows with two rows per ticker, and 342 reliable model P/E references. Mechanical columns are absent and no Parquet files were written.
 - The current local snapshot differs from the plan's earlier 2026-12-22 snapshot. CPG.L annual and quarterly source rows are now all USD, so its former local currency mismatch no longer reproduces; synthetic mismatch/null regression coverage still passes. This is a source-data difference, not a relaxation of the currency checks.
 
+### Feature 4 — Simplified Startpage watchlist (2026-12-23)
+
+**Status:** Implemented and verified; independent review complete with no blockers; manual merge pending. Issue: [#113](https://github.com/timzen6/depot-dashboard/issues/113). Branch: `feat/113-simplify-startpage`. Draft PR: [#114](https://github.com/timzen6/depot-dashboard/pull/114). Features 5–7 have not been started.
+
+#### Decisions and implementation notes
+
+- `prepare_startpage_watchlist()` returns display-ready `StartpageWatchlistData` with one main-table row per configured ticker in YAML priority order, including tickers with missing prices, metadata, or baselines. Latest close uses strict backward-as-of EUR conversion; missing, nonfinite, or non-positive native/converted prices remain null with a visible price note and never fall back to a native value labelled as EUR.
+- Current P/E and FCF yield come from the shared baseline rather than separate daily calculations. The main table permanently shows active Good/Fair anchors, anchor source, status, and readable diagnostic flags. Missing baselines receive `missing_valuation_baseline`; missing or ineligible values use neutral status and no favorable styling.
+- A collapsed details view shows model and curated Good/Fair anchors side by side, the active source, full P20/P35/P50/P65/P80 spread, observation/report counts and dates, current fundamental source/age, and curated rationale/review/expiry. Main/detail projections and FCF ratio-to-percent conversion live in the logic layer; the view only styles and renders prepared tables.
+- Removed Startpage threshold-alert and price-alarm calculations/renderers, the Strategy Manifest/Factor Definitions block, and portfolio factor-exposure calculation/columns. The shared factor engine and its Overview, Asset Detail, and Screener callers are unchanged; portfolio overview rows and recent earnings remain.
+- Legacy `alerts` and `price_alarms` payloads remain unvalidated extra keys that no consumer acts on, so even malformed or obsolete entries cannot block the remaining YAML or inject a warning marker. `has_legacy_alerts` detects the actual keys and drives exactly one brief Startpage warning; `model_dump()` round-trips preserve it. Strategy/factor configuration remains parseable for compatibility but is no longer rendered. The example now documents only the watchlist/valuation configuration and legacy behavior; the local `config/landing_page.yaml` was not edited and no alerts were translated into overrides.
+
+#### Review fixes (2026-12-23)
+
+- Independent review found no blockers. Its medium-severity price finding was fixed by validating both native and converted closes as finite and positive, nulling invalid EUR output, and adding explicit diagnostics for null, NaN, zero, negative, infinite, and nonfinite-conversion cases.
+- Raw legacy fixtures now use `LandingPageConfig.model_validate()`. The review's injectable/excluded marker concern was removed entirely in favor of actual unvalidated extra keys, with injection and round-trip regression coverage.
+- Moved main/detail data preparation into `StartpageWatchlistData` in the logic layer. Added direct neutral-styling and ineligible-FCF value/anchor visibility assertions.
+- Final independent re-review confirmed every earlier finding resolved and no remaining correctness blocker or significant regression. Its delivery note about `tests/test_startpage.py` being untracked was stale: the file is tracked in `4bff8b0` and appears as **ADDED** in PR #114.
+
+#### Visual compaction follow-up (2026-12-23)
+
+- Replaced the 16–17-column main watchlist with seven transmitted columns: company emoji, Name, country/sector info, EUR price, current P/E, current FCF yield, and a narrow row-details icon (`⚠️` only for severe diagnostics, blank otherwise). Priority, ticker, active anchors, statuses, sources, and diagnostics are absent from the widget payload, not merely hidden by `column_order`; configured order is preserved internally.
+- Good is green and Outside is red. Fair and Neutral intentionally have no fill, with the exact state and reason disclosed in selected-row details. Row selection runs in a fragment and reveals active summaries plus the selected ticker's model/curated history. Ordered ticker identities are tracked and selection clears on reorders/filter changes, including same-count reorders.
+- Selected details show Good/Fair marks beside implied EUR prices: current EUR price × anchor P/E ÷ current P/E, or current EUR price × current FCF yield ÷ anchor yield. Neutral/invalid inputs show `—`. `annual_fcf_fallback` and `mixed_fcf_source_history` remain plain informational notes and never trigger warning icons/boxes; severe diagnostics still warn.
+- Added requested company symbols for ASSA ABLOY, Geberit, both Atlas Copco classes, ITOCHU, Mettler-Toledo, Thermo Fisher, Henkel, Ingredion, and both Alphabet classes.
+- Portfolio Overview and Report Dates now use the full content width in reading order Overview → Reports → Watchlist. Upcoming and recent report tables use plain `st.columns(2)`, stack in the same order on narrow screens, contain only Name and Date, and have a fixed 240px height with vertical scrolling. Upcoming is bounded to today through +30 days; recent is bounded to −90 days through today. Schema-less empty annual data returns both empty states safely.
+- Restored predefined company emojis and shared country/sector icons. Missing metadata shows unknown icons rather than appearing to be an ETF.
+- Added shared provider-name cleanup at Pydantic ingestion and existing-Parquet load boundaries. After trimming outer whitespace, this removes spaced trailing `N` (Namensaktien) and legacy `I` markers, including the observed `BNR.DE` short name and markers followed by whitespace.
+- Extracted reusable table styling/selection helpers and documented the visual lessons in `docs/knowledge/streamlit-visual-patterns.md` as template candidates.
+- Raised the declared Streamlit floor to **1.62** in `pyproject.toml` and `uv.lock`, covering fragments and current layout/dataframe APIs. Removed redundant `wrap=` arguments; plain columns retain responsive stacking.
+
+#### Verification completed
+
+- `uv run pytest tests/test_startpage.py tests/test_app_pages.py tests/test_valuation_baseline.py` — **79 passed**, covering configured order, missing/invalid prices, strict FX gaps, neutral diagnostics and styling, active curated/model anchors, empty/new/legacy configs, malformed legacy payloads, marker injection/round-trips, preserved portfolio/earnings, and removed alert/Manifest/factor displays.
+- `uv run just verify` — Ruff, formatting, strict MyPy, and **291 tests** passed. Existing Polars `join_asof` sortedness warnings and the Entry `Styler.applymap` deprecation remain non-fatal and unchanged in scope.
+- Real local `AppTest` — **24 rows**, configured order preserved, **zero exceptions**, exactly **one** legacy warning, all four legacy factor definitions still loaded, and config round-trip preserved the warning.
+- Local data projection — main table **24×56**, each detail table **24×20**, zero null EUR prices, 6 neutral P/E and 8 neutral FCF-yield rows. No Parquet files were written.
+- Streamlit startup smoke test passed on port 8501 with process-group termination after 15 seconds.
+- Visual follow-up and review hardening: `uv run just verify` passed with **314 tests**, including compact transmitted payloads, applied styles, same-count selection reorders, schema-less annual data, bounded report windows, and trailing suffix whitespace. Real local `AppTest` rendered **28 rows** with exactly seven transmitted watchlist columns, clean `BNR.DE` naming, compact report tables, and correct selected-row historical details. Streamlit startup also passed for 15 seconds on port 8502 (8501 was already in use).
+- Requested visual polish: `uv run just verify` passed with **317 tests**. Non-warning watchlist detail cells are blank; severe-diagnostic regressions still produce `⚠️` and warning boxes, with mixed severe/informational flags separated into warnings versus plain notes. The P/E chart removes inline reference labels and places one explanatory caption below the plot. Report tables use a tested fixed 240px scroll height.
+
 ## 6. Next-Session Handoff
 
 ### Verified state (2026-12-23)
 
 - **Feature 1 is complete and merged.** PR [#105](https://github.com/timzen6/depot-dashboard/pull/105) was squash-merged as `684be10641ba4f74eae8a3e0784a3a1bff2afdf3`; issue [#104](https://github.com/timzen6/depot-dashboard/issues/104) is closed.
 - **Feature 2 is complete and merged.** PR [#107](https://github.com/timzen6/depot-dashboard/pull/107) was squash-merged as `025c1f19608e26a21458b75561931de00027bd0a`; issue [#106](https://github.com/timzen6/depot-dashboard/issues/106) is closed.
-- **Feature 3 is implemented and verified; independent review/manual merge is pending.** Issue: [#111](https://github.com/timzen6/depot-dashboard/issues/111). Branch: `feat/111-valuation-consumer-cutover`. Draft PR: [#112](https://github.com/timzen6/depot-dashboard/pull/112). Features 4–7 have not been started.
-- Feature 3 verification: **87 + 124 focused tests passed**, **278 full-suite tests passed**, `uv run just check` passed, and the 15-second app startup succeeded. The current local enriched daily frame is **577,178×54** and `DashboardData.valuation_baselines` remains **770×35**.
+- **Feature 3 is complete and merged.** PR [#112](https://github.com/timzen6/depot-dashboard/pull/112) was squash-merged as `be6b288`; issue [#111](https://github.com/timzen6/depot-dashboard/issues/111) is closed.
+- **Feature 4 is implemented and verified; independent review is complete with no blockers; manual merge is pending.** Issue: [#113](https://github.com/timzen6/depot-dashboard/issues/113). Branch: `feat/113-simplify-startpage`. Draft PR: [#114](https://github.com/timzen6/depot-dashboard/pull/114). Features 5–7 have not been started.
+- Feature 3 verification: **87 + 124 focused tests passed**, **278 full-suite tests passed**, `uv run just check` passed, and the 15-second app startup succeeded. The local enriched daily frame remains **577,178×54** and `DashboardData.valuation_baselines` remains **770×35**.
+- Feature 4 verification: **79 focused tests passed**, **291 full-suite tests passed**, `uv run just verify` passed, the 15-second app startup succeeded, and real local `AppTest` rendered all 24 configured rows with zero exceptions and one legacy warning.
 - Feature 1 contracts preserved:
   - `BASELINE_SCHEMA` has 35 columns, and the baseline table has two rows per ticker (one per metric). Display quantiles stay P20/P35/P50/P65/P80; Good/Fair anchor quantiles default to `0.20/0.50` for P/E and `0.80/0.50` for FCF.
   - EPS and FCF retain independent source, report date, currency, share count, and age. Staleness limits are 7 days for prices, 180 days for TTM, and 430 days for annual fundamentals.
@@ -241,11 +284,16 @@ uv run just app
 - Feature 3 contracts to preserve:
   - `reliable_model_references()` is model-only and reliability-gated. Missing rows mean unavailable medians; curated anchors never substitute for DCF/export/chart model P50. P/E P50 is positive and FCF P50 may be signed.
   - Mechanical daily `median_pe`/`implied_eps`/`fair_value` and mechanical Upside are removed. No Parquet migration is required.
-  - Startpage temporarily shows model median P/E and FCF yield for compatibility; Feature 4 still owns the full Startpage simplification and legacy alert/alarm removal. The local `config/landing_page.yaml` was not edited.
   - Asset Detail references come from the current unfiltered baseline, not the selected chart window. Strict FX gaps and native captions remain intact.
   - LLM valuation metrics are numeric or JSON `null`; other export categories keep their previous sanitization. Legacy `_ttm` keys may reflect annual fallback.
-- All untracked local config, portfolio, knowledge, task, and scratch files are user work. Do not stage, delete, or overwrite them without an explicit request. In particular, `config/landing_page.yaml` contains legacy alerts/alarms and must continue loading; do not translate those alerts into overrides.
+- Feature 4 contracts to preserve:
+  - `StartpageWatchlistData` contains logic-prepared main and P/E/FCF detail tables in configured ticker order. Every configured ticker remains visible; native/converted prices must be finite and positive, strict FX/data failures stay null with reasons, and missing or ineligible valuations remain neutral with diagnostics.
+  - Main rows transmit only company emoji, Name, country/sector info, strict EUR price, current baseline P/E/FCF yield, and a details icon. Configured order is preserved without a priority column. Selected-row details retain active Good/Fair anchors/source/status/diagnostics, implied EUR anchor prices, and model/curated history; FCF percent conversion occurs only in logic display projections.
+  - Good/Outside use green/red metric-cell styling; Fair/Neutral have no fill and remain explicit in details. Informational FCF basis notes never warn; severe diagnostics and price/FX failures do. Selection clears when ordered ticker identities change. Reports follow Overview with fixed-height scrolling Name/Date tables bounded to their labelled windows. Startpage no longer calculates threshold alerts, price alarms, Manifest/factor definitions, or portfolio factor exposures; other factor-engine callers remain unchanged.
+  - Provider name suffixes are cleaned after outer-whitespace trimming during metadata validation and existing-Parquet loading. Shared visual helpers and lessons live in `src/app/views/tables.py` and `docs/knowledge/streamlit-visual-patterns.md`.
+  - Legacy alert/alarm keys are unvalidated extras ignored by consumers. `has_legacy_alerts` detects actual keys for one Startpage warning and survives config round-trips; other YAML remains validated/preserved. The local `config/landing_page.yaml` was not edited or translated into overrides.
+- Pre-existing untracked local config, portfolio, knowledge, task, and scratch files are user work. Do not stage, delete, or overwrite them without an explicit request. The new `docs/knowledge/streamlit-visual-patterns.md` is part of this follow-up. In particular, `config/landing_page.yaml` contains legacy alerts/alarms and must continue loading; do not translate those alerts into overrides.
 
 ### Next step
 
-Stop for the user's Feature 3 independent-review resolution and manual merge confirmation. After the Feature 3 PR is merged, start Feature 4 from a freshly fetched `origin/main` using the same one-feature issue/branch/draft-PR workflow and section 3 step 4. Do not start Feature 4 while Feature 3 is under review.
+Stop for the user's Feature 4 manual merge confirmation; independent review is complete with no blockers. After PR [#114](https://github.com/timzen6/depot-dashboard/pull/114) is merged, start Feature 5 from a freshly fetched `origin/main` using the same one-feature issue/branch/draft-PR workflow and section 3 step 5. Do not start Feature 5 before Feature 4 is merged.

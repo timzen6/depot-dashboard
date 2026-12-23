@@ -5,25 +5,45 @@ They also verify strict FX gaps and EUR/native toggles without changing timing o
 `run_page` is the main entry point; `tests/conftest.py` supplies isolated synthetic data.
 """
 
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
 import polars as pl
 import pytest
 from streamlit.testing.v1 import AppTest
+from streamlit.testing.v1.element_tree import Dataframe
 
 import src.app.logic.dcf as dcf_logic
 from src.app.logic.dcf import CurrentStockData, DCFInputs, DCFResult
+from src.app.views.tables import valuation_status_style
+from src.config.landing_page import LandingPageConfig
 from tests.conftest import AppHarness
 
 ROOT = Path(__file__).parents[1]
 APP_DIR = ROOT / "src" / "app"
+WATCHLIST_COLUMNS = [
+    "ticker_emoji",
+    "name",
+    "info",
+    "price_eur",
+    "pe_ratio",
+    "fcf_yield",
+    "details",
+]
 
 
-def run_page(page: str, *, select_first_stock: bool = False) -> AppTest:
+def run_page(
+    page: str,
+    *,
+    select_first_stock: bool = False,
+    select_first_watchlist: bool = False,
+) -> AppTest:
     at = AppTest.from_file(APP_DIR / page, default_timeout=30)
     if select_first_stock:
         at.session_state["entry_analysis_selection"] = {"selection": {"rows": [0]}}
+    if select_first_watchlist:
+        at.session_state["startpage_watchlist"] = {"selection": {"rows": [0]}}
     at.run()
     assert_clean(at)
     return at
@@ -57,6 +77,18 @@ def limit_table(at: AppTest) -> pd.DataFrame:
     )
 
 
+def watchlist_element(at: AppTest) -> Dataframe:
+    return next(
+        dataframe
+        for dataframe in at.dataframe
+        if {"ticker_emoji", "info", "details"}.issubset(dataframe.value.columns)
+    )
+
+
+def watchlist_table(at: AppTest) -> pd.DataFrame:
+    return watchlist_element(at).value
+
+
 @pytest.mark.parametrize(
     ("page", "expected_title"),
     [
@@ -79,37 +111,234 @@ def test_core_pages_initial_render(
     assert any(expected_title in title.value for title in at.title)
 
 
-def test_startpage_price_alarm_toggle(mock_app_data: AppHarness) -> None:
-    at = run_page("00_Startpage.py")
-    watch_table = next(
-        dataframe.value for dataframe in at.dataframe if "median_pe" in dataframe.value.columns
-    )
-    assert watch_table["median_pe"].tolist() == [20.0]
-    assert watch_table["median_fcf_yield"].tolist() == [4.0]
-    assert {"fair_value", "upside"}.isdisjoint(watch_table.columns)
-    show_all = next(toggle for toggle in at.toggle if widget_label(toggle) == "Show All")
-
-    show_all.set_value(True).run()
-
-    assert_clean(at)
-    assert show_all.value is True
-    assert any("portfolio_name" in dataframe.value.columns for dataframe in at.dataframe)
-
-
-def test_startpage_legacy_upside_alert_does_not_require_mechanical_values(
+def test_startpage_watchlist_valuation_and_legacy_warning(
     mock_app_data: AppHarness,
 ) -> None:
-    mock_app_data.landing_config.alerts[0] = mock_app_data.landing_config.alerts[0].model_copy(
-        update={"metric": "upside"}
+    at = run_page("00_Startpage.py")
+
+    element = watchlist_element(at)
+    watch = element.value
+    assert list(element.proto.column_order) == WATCHLIST_COLUMNS
+    assert list(watch.columns) == WATCHLIST_COLUMNS
+    assert watch["name"].tolist() == ["Test Corp"]
+    assert watch["ticker_emoji"].tolist() == ["🏢"]
+    assert watch["info"].tolist() == ["🇺🇸💻"]
+    assert watch["details"].tolist() == [""]
+    assert watch["price_eur"].notna().tolist() == [True]
+    assert watch["pe_ratio"].tolist() == [24.0]
+    assert watch["fcf_yield"].tolist() == [5.0]
+
+    assert [warning.value for warning in at.warning] == [
+        "Legacy threshold alerts and price alarms are ignored."
+    ]
+    assert all(widget_label(toggle) != "Show All" for toggle in at.toggle)
+    headers = {header.value for header in at.header}
+    assert {"📁 Portfolio Overview", "📅 Recent Earnings", "📋 Stocks to Watch"}.issubset(headers)
+    assert "📖 Strategy Manifest and Factor Definitions" not in headers
+    assert "⏰ Price Alarms" not in {subheader.value for subheader in at.subheader}
+    portfolio = next(
+        dataframe.value for dataframe in at.dataframe if "portfolio_name" in dataframe.value.columns
+    )
+    assert not portfolio.empty
+    assert {"real", "stab", "price", "tech"}.isdisjoint(portfolio.columns)
+
+
+def test_startpage_legacy_upside_alert_is_ignored(
+    mock_app_data: AppHarness,
+) -> None:
+    mock_app_data.landing_config = LandingPageConfig.model_validate(
+        {
+            "watchlist_tickers": ["TEST"],
+            "alerts": [
+                {
+                    "ticker": "TEST",
+                    "action": "buy",
+                    "metric": "upside",
+                    "good_threshold": 25.0,
+                }
+            ],
+        }
     )
 
     at = run_page("00_Startpage.py")
 
     assert_clean(at)
-    watch_table = next(
-        dataframe.value for dataframe in at.dataframe if "median_pe" in dataframe.value.columns
+    assert len(at.warning) == 1
+    watch = watchlist_table(at)
+    assert {
+        "alert",
+        "action",
+        "fair_threshold",
+        "good_threshold",
+        "fair_value",
+        "upside",
+    }.isdisjoint(watch.columns)
+
+
+def test_startpage_preserves_configured_order_and_marks_data_gaps(
+    mock_app_data: AppHarness,
+) -> None:
+    mock_app_data.landing_config = LandingPageConfig(
+        watchlist_tickers=["Z_NEGATIVE", "MISSING", "TEST"]
     )
-    assert {"fair_value", "upside"}.isdisjoint(watch_table.columns)
+
+    at = run_page("00_Startpage.py")
+
+    assert_clean(at)
+    assert not at.warning
+    watch = watchlist_table(at)
+    assert list(watch.columns) == WATCHLIST_COLUMNS
+    assert watch["name"].tolist() == ["Negative Corp", "MISSING", "Test Corp"]
+    assert watch["details"].tolist() == ["⚠️", "⚠️", ""]
+    assert watch["price_eur"].isna().tolist() == [True, True, False]
+    assert watch.iloc[2]["pe_ratio"] == 24.0
+
+
+def test_startpage_empty_watchlist_keeps_portfolio_and_earnings(
+    mock_app_data: AppHarness,
+) -> None:
+    mock_app_data.landing_config = LandingPageConfig()
+
+    at = run_page("00_Startpage.py")
+
+    assert_clean(at)
+    assert not at.warning
+    assert any(info.value == "No watchlist tickers configured." for info in at.info)
+    assert any("portfolio_name" in dataframe.value.columns for dataframe in at.dataframe)
+    assert "📅 Recent Earnings" in {header.value for header in at.header}
+    assert all("priority" not in dataframe.value.columns for dataframe in at.dataframe)
+
+
+def test_only_actionable_valuation_statuses_have_background_styling() -> None:
+    assert valuation_status_style("neutral") == ""
+    assert valuation_status_style("fair") == ""
+    assert valuation_status_style(None) == ""
+    assert valuation_status_style("good") != ""
+    assert valuation_status_style("outside") != ""
+
+
+def test_watchlist_details_are_hidden_until_a_row_is_selected(
+    mock_app_data: AppHarness,
+) -> None:
+    at = run_page("00_Startpage.py")
+    assert all("pe_model_good" not in dataframe.proto.column_order for dataframe in at.dataframe)
+
+    at.session_state["startpage_watchlist"] = {"selection": {"rows": [0], "columns": []}}
+    at.run()
+
+    assert_clean(at)
+    details = next(
+        dataframe.value for dataframe in at.dataframe if "pe_model_good" in dataframe.value.columns
+    )
+    assert details["ticker"].tolist() == ["TEST"]
+    summaries = [
+        dataframe.value
+        for dataframe in at.dataframe
+        if set(dataframe.value.columns) == {"Field", "Value", "EUR price"}
+    ]
+    assert len(summaries) == 2
+    assert [summary["EUR price"].iloc[0] for summary in summaries] == ["€118.76", "€118.76"]
+    assert any("outside" in summary["Value"].tolist() for summary in summaries)
+    assert any("good" in summary["Value"].tolist() for summary in summaries)
+
+
+def test_informational_fcf_notes_do_not_raise_warnings(
+    mock_app_data: AppHarness,
+) -> None:
+    mock_app_data.landing_config = LandingPageConfig(watchlist_tickers=["TEST"])
+    schema = mock_app_data.data.valuation_baselines.schema
+    rows = mock_app_data.data.valuation_baselines.to_dicts()
+    for row in rows:
+        if row["ticker"] != "TEST":
+            continue
+        row["diagnostic_flags"] = (
+            []
+            if row["metric"] == "pe_ratio"
+            else ["annual_fcf_fallback", "mixed_fcf_source_history"]
+        )
+    mock_app_data.data.valuation_baselines = pl.DataFrame(rows, schema=schema)
+
+    at = run_page("00_Startpage.py")
+    assert watchlist_table(at)["details"].tolist() == [""]
+    assert not at.warning
+
+    at.session_state["startpage_watchlist"] = {
+        "selection": {"rows": [0], "columns": [], "cells": []}
+    }
+    at.run()
+
+    assert_clean(at)
+    assert not at.warning
+    notes = [caption.value for caption in at.caption if caption.value.startswith("Note:")]
+    assert notes == ["Note: annual fcf fallback, mixed fcf source history"]
+
+
+def test_startpage_shows_curated_and_model_anchors_with_diagnostics(
+    mock_app_data: AppHarness,
+) -> None:
+    mock_app_data.landing_config = LandingPageConfig(watchlist_tickers=["TEST"])
+    schema = mock_app_data.data.valuation_baselines.schema
+    rows = mock_app_data.data.valuation_baselines.to_dicts()
+    pe = next(row for row in rows if row["metric"] == "pe_ratio")
+    pe.update(
+        {
+            "model_good": 18.0,
+            "model_fair": 22.0,
+            "curated_good": 21.0,
+            "curated_fair": 26.0,
+            "curated_rationale": "Documented review",
+            "curated_review_date": date(2026, 12, 1),
+            "curated_expiry_date": date(2027, 12, 31),
+            "curated_active": True,
+            "good": 21.0,
+            "fair": 26.0,
+            "anchor_source": "curated",
+            "status": "fair",
+            "diagnostic_flags": ["depressed_eps"],
+        }
+    )
+    fcf = next(row for row in rows if row["metric"] == "fcf_yield")
+    fcf.update(
+        {
+            "current_eligible": False,
+            "status": "neutral",
+            "diagnostic_flags": ["annual_fcf_fallback", "stale_price"],
+        }
+    )
+    mock_app_data.data.valuation_baselines = pl.DataFrame(rows, schema=schema)
+
+    at = run_page("00_Startpage.py", select_first_watchlist=True)
+
+    assert_clean(at)
+    watch = watchlist_table(at)
+    assert list(watch.columns) == WATCHLIST_COLUMNS
+    assert watch["details"].tolist() == ["⚠️"]
+    assert watch["pe_ratio"].tolist() == [24.0]
+    assert watch["fcf_yield"].tolist() == [5.0]
+    summaries = [
+        dataframe.value
+        for dataframe in at.dataframe
+        if set(dataframe.value.columns) == {"Field", "Value", "EUR price"}
+    ]
+    assert len(summaries) == 2
+    assert summaries[0]["Value"].tolist() == ["24.00", "21.00", "26.00", "curated", "fair"]
+    assert summaries[0]["EUR price"].tolist() == ["€118.76", "€103.92", "€128.66", "—", "—"]
+    assert summaries[1]["Value"].tolist() == ["5.00%", "4.50%", "4.00%", "model", "neutral"]
+    assert summaries[1]["EUR price"].tolist() == ["€118.76", "—", "—", "—", "—"]
+    warnings = [warning.value for warning in at.warning]
+    assert "depressed eps" in warnings
+    assert "stale price" in warnings
+    assert all("annual fcf fallback" not in warning for warning in warnings)
+    assert any(caption.value == "Note: annual fcf fallback" for caption in at.caption)
+
+    pe_details = next(
+        dataframe.value for dataframe in at.dataframe if "pe_model_good" in dataframe.value.columns
+    )
+    assert pe_details["pe_model_good"].tolist() == [18.0]
+    assert pe_details["pe_model_fair"].tolist() == [22.0]
+    assert pe_details["pe_curated_good"].tolist() == [21.0]
+    assert pe_details["pe_curated_fair"].tolist() == [26.0]
+    assert pe_details["pe_curated_rationale"].tolist() == ["Documented review"]
 
 
 def test_overview_time_range_control(mock_app_data: AppHarness) -> None:

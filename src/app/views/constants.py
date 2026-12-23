@@ -1,10 +1,8 @@
+"""Shared emoji mappings and compact display-column helpers for financial tables."""
+
 import polars as pl
 
 from src.core.domain_models import AssetType, Sector
-
-""" Constants and mappings for financial sectors, currencies, and countries.
-
-"""
 
 
 def get_sector_emoji_from_str(sector_str: str) -> str:
@@ -74,6 +72,15 @@ COMPANY_EMOJIS = {
     "AAPL": "🍎",
     "MSFT": "🪟",
     "AMZN": "📦",
+    "GOOG": "🔎",
+    "GOOGL": "🔎",
+    "INGR": "🌽",
+    "MTD": "⚖️",
+    "TMO": "🧪",
+    "8001.T": "🚢",
+    "ASSA-B.ST": "🔒",
+    "GEBN.SW": "🚽",
+    "HEN3.DE": "🧺",
     "ASML.AS": "🔬",
     "AI.PA": "💧",
     "SU.PA": "⚡",
@@ -84,7 +91,8 @@ COMPANY_EMOJIS = {
     "MA": "💸",
     "SPGI": "📊",
     "NOVO-B.CO": "💉",
-    "ATCO-A.ST": "🛠️",
+    "ATCO-A.ST": "💨",
+    "ATCO-B.ST": "💨",
     "LISP.SW": "🍫",
     "RO.SW": "💊",
     "SY1.DE": "🌸",
@@ -110,30 +118,40 @@ def assign_info_emojis(
     asset_col: str = "asset_type",
     name_col: str = "name",
 ) -> pl.DataFrame:
-    """Assign an 'info' column with emojis based on sector and country."""
+    """Assign compact company and country/sector icons, preserving unknown metadata."""
+    country_flag = (
+        pl.col(country_col)
+        .cast(pl.String)
+        .replace_strict(COUNTRY_FLAGS, default="🏳️")
+        .fill_null("🏳️")
+    )
+    sector_emoji = (
+        pl.col(sector_col)
+        .cast(pl.String)
+        .replace_strict(SECTOR_EMOJI, default="👻")
+        .fill_null("👻")
+    )
+    stock_info = country_flag + sector_emoji
 
     if asset_col and asset_col in df_data.columns:
-        df_data = df_data.with_columns(
-            pl.when(pl.col(asset_col) == AssetType.STOCK)
-            .then(
-                pl.col(country_col).replace_strict(COUNTRY_FLAGS, default="🏳️")
-                + pl.col(sector_col).replace_strict(SECTOR_EMOJI, default="👻")
-            )
-            .otherwise(
-                pl.lit("📑")
-                + pl.when(pl.col(name_col).str.to_lowercase().str.contains("europe"))
-                .then(pl.lit("🇪🇺"))
-                .otherwise(pl.lit("🌍"))
-            )
-            .alias("info")
+        asset_type = pl.col(asset_col).cast(pl.String)
+        etf_info = pl.lit("📑") + pl.when(
+            pl.col(name_col).cast(pl.String).str.to_lowercase().str.contains("europe")
+        ).then(pl.lit("🇪🇺")).otherwise(pl.lit("🌍"))
+        info = (
+            pl.when(asset_type.is_null())
+            .then(pl.lit("🏳️👻"))
+            .when(asset_type == AssetType.STOCK)
+            .then(stock_info)
+            .otherwise(etf_info)
         )
     else:
-        df_data = df_data.with_columns(
-            (
-                pl.col(country_col).replace_strict(COUNTRY_FLAGS, default="🏳️")
-                + pl.col(sector_col).replace_strict(SECTOR_EMOJI, default="👻")
-            ).alias("info")
-        )
+        info = stock_info
+
     return df_data.with_columns(
-        pl.col("ticker").replace_strict(COMPANY_EMOJIS, default="🏢").alias("ticker_emoji")
+        info.alias("info"),
+        pl.col("ticker")
+        .cast(pl.String)
+        .replace_strict(COMPANY_EMOJIS, default="🏢")
+        .alias("ticker_emoji"),
     )

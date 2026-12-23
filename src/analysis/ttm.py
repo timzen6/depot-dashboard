@@ -2,6 +2,7 @@
 
 Transforms raw quarterly financial data into annualized metrics using rolling windows.
 Crucial for valuation metrics (P/E, P/S) to avoid seasonality and outdated annual data.
+Each window also reports its currency count so consumers can reject mixed-currency sums.
 """
 
 import polars as pl
@@ -110,16 +111,17 @@ class TTMEngine:
                     .alias(f"{col}_ttm")
                 )
 
-        # B. Point Metrics: Last Value
-        # Technically, the raw value IS the value at that date.
-        # But we alias it for consistency in the merging layer later.
+        # B. Point Metrics: Last non-null value within the window. A provider row with
+        # missing share counts must not erase the previous quarter's usable snapshot.
         for col in self.point_metrics:
             if col in df_raw.columns:
-                aggs.append(pl.col(col).last().alias(f"{col}_ttm"))
+                aggs.append(pl.col(col).drop_nulls().last().alias(f"{col}_ttm"))
 
         # C. Metadata passthrough (keep original date)
-        # TTM date is usually the date of the last quarter used.
+        # TTM date is usually the date of the last quarter used. Count currencies over
+        # the same four rows as the flow sums; mixed-currency windows must not be summed.
         aggs.append(pl.col("currency").last())
+        aggs.append(pl.col("currency").tail(4).n_unique().alias("currency_count"))
         aggs.append(pl.col("period_type").last())
         aggs.append(pl.len().alias("_record_count"))  # For debugging / quality checks
 

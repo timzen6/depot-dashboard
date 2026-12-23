@@ -1,6 +1,7 @@
 """Financial metrics calculation engine using Polars.
 
-Provides fundamental and valuation metrics for portfolio analysis.
+Provides fundamental and valuation metrics for portfolio analysis. Currency checks are
+scoped to the selected report or TTM window, and fresh annual data can replace stale TTM.
 """
 
 from typing import Any
@@ -10,17 +11,15 @@ from loguru import logger
 
 from src.analysis.split_normalization import normalize_fundamentals_for_splits
 from src.analysis.ttm import TTMEngine
+from src.analysis.valuation_baseline import (
+    MAX_ANNUAL_FUNDAMENTAL_AGE_DAYS,
+    MAX_TTM_FUNDAMENTAL_AGE_DAYS,
+)
 
 
-def _currency_status(
-    price_currency: pl.Expr,
-    fundamental_currency: pl.Expr,
-    conflict: pl.Expr,
-) -> pl.Expr:
+def _currency_status(price_currency: pl.Expr, fundamental_currency: pl.Expr) -> pl.Expr:
     return (
-        pl.when(conflict)
-        .then(pl.lit("mismatch"))
-        .when(price_currency.is_null() | fundamental_currency.is_null())
+        pl.when(price_currency.is_null() | fundamental_currency.is_null())
         .then(pl.lit("unknown"))
         .when(price_currency == fundamental_currency)
         .then(pl.lit("comparable"))
@@ -35,51 +34,6 @@ def _consolidated_currency_status(pe_status: pl.Expr, fcf_status: pl.Expr) -> pl
         .when((pe_status == "unknown") | (fcf_status == "unknown"))
         .then(pl.lit("unknown"))
         .otherwise(pl.lit("comparable"))
-    )
-
-
-def _currency_conflict_frame(
-    prices: pl.DataFrame, *fundamentals: pl.DataFrame | None
-) -> pl.DataFrame:
-    """Detect inconsistent currency labels without inferring numeric FX conversions."""
-    price_currencies = (
-        prices.select("ticker", pl.col("currency").cast(pl.Utf8))
-        .group_by("ticker")
-        .agg(pl.col("currency").drop_nulls().unique().alias("price_currencies"))
-    )
-    fundamental_frames = [
-        frame.select("ticker", pl.col("currency").cast(pl.Utf8))
-        for frame in fundamentals
-        if frame is not None
-        and not frame.is_empty()
-        and {"ticker", "currency"}.issubset(frame.columns)
-    ]
-    if not fundamental_frames:
-        return price_currencies.select(
-            "ticker", pl.lit(False).alias("fundamental_currency_conflict")
-        ).sort("ticker")
-
-    fundamental_currencies = (
-        pl.concat(fundamental_frames, how="diagonal_relaxed")
-        .group_by("ticker")
-        .agg(pl.col("currency").drop_nulls().unique().alias("fundamental_currencies"))
-    )
-    price_set = pl.col("price_currencies")
-    fundamental_set = pl.col("fundamental_currencies")
-    return (
-        price_currencies.join(fundamental_currencies, on="ticker", how="left")
-        .with_columns(
-            pl.when(
-                fundamental_set.is_null()
-                | (fundamental_set.list.len() == 0)
-                | (price_set.list.len() == 0)
-            )
-            .then(pl.lit(False))
-            .otherwise((price_set.list.len() > 1) | (price_set != fundamental_set))
-            .alias("fundamental_currency_conflict")
-        )
-        .select("ticker", "fundamental_currency_conflict")
-        .sort("ticker")
     )
 
 
@@ -467,7 +421,8 @@ class MetricsEngine:
                 q_ttm = pl.DataFrame()
             else:
                 q_ttm = (
-                    ttm_tmp.select(
+                    ttm_tmp.filter(pl.col("currency_count") == 1)
+                    .select(
                         [
                             pl.col("ticker"),
                             pl.col("report_date"),
@@ -496,11 +451,7 @@ class MetricsEngine:
         else:
             q_ttm = pl.DataFrame()
 
-        df_p = df_prices.sort(["ticker", "date"]).join(
-            _currency_conflict_frame(df_prices, df_annual, df_quarterly),
-            on="ticker",
-            how="left",
-        )
+        df_p = df_prices.sort(["ticker", "date"])
         if not q_annual.is_empty():
             df_p = df_p.join_asof(
                 q_annual,
@@ -539,18 +490,42 @@ class MetricsEngine:
         ]
         df_p = self._ensure_schema(df_p, expected_annual_cols)
 
-        eps_expr = pl.coalesce(pl.col("eps_ttm"), pl.col("eps_annual"))
+        ttm_report_age = (pl.col("date") - pl.col("report_date_ttm")).dt.total_days()
+        annual_report_age = (pl.col("date") - pl.col("report_date")).dt.total_days()
+        annual_report_fresh = (
+            annual_report_age.is_not_null()
+            & (annual_report_age >= 0)
+            & (annual_report_age <= MAX_ANNUAL_FUNDAMENTAL_AGE_DAYS)
+        )
+
+        # Prefer TTM while it is fresh, but do not let it mask a usable annual report.
+        # If neither source is fresh, retain TTM so diagnostics can explain the staleness.
+        use_annual_eps = (
+            pl.col("eps_annual").is_not_null()
+            & (
+                pl.col("eps_ttm").is_null()
+                | ((ttm_report_age > MAX_TTM_FUNDAMENTAL_AGE_DAYS) & annual_report_fresh)
+            )
+        ).fill_null(False)
+        use_ttm_eps = pl.col("eps_ttm").is_not_null() & ~use_annual_eps
+        eps_expr = (
+            pl.when(use_ttm_eps)
+            .then(pl.col("eps_ttm"))
+            .when(use_annual_eps)
+            .then(pl.col("eps_annual"))
+            .otherwise(None)
+        )
         report_date_expr = (
-            pl.when(pl.col("eps_ttm").is_not_null())
+            pl.when(use_ttm_eps)
             .then(pl.col("report_date_ttm"))
-            .when(pl.col("eps_annual").is_not_null())
+            .when(use_annual_eps)
             .then(pl.col("report_date"))
             .otherwise(None)
         )
         eps_currency_expr = (
-            pl.when(pl.col("eps_ttm").is_not_null())
+            pl.when(use_ttm_eps)
             .then(pl.col("currency_ttm"))
-            .when(pl.col("eps_annual").is_not_null())
+            .when(use_annual_eps)
             .then(pl.col("currency_annual"))
             .otherwise(None)
         )
@@ -558,9 +533,9 @@ class MetricsEngine:
             pl.col("shares") if "shares" in df_p.columns else pl.lit(None, dtype=pl.Float64)
         )
         shares_expr = pl.coalesce(
-            pl.when(pl.col("eps_ttm").is_not_null())
+            pl.when(use_ttm_eps)
             .then(pl.col("shares_ttm"))
-            .when(pl.col("eps_annual").is_not_null())
+            .when(use_annual_eps)
             .then(pl.col("shares_annual"))
             .otherwise(None),
             fallback_shares,
@@ -569,25 +544,39 @@ class MetricsEngine:
         rev_expr = pl.coalesce(pl.col("revenue_ttm"), pl.col("revenue_annual"))
         rps_expr = rev_expr / shares_expr
 
-        fcf_val_expr = pl.coalesce(pl.col("fcf_ttm"), pl.col("fcf_annual"))
+        use_annual_fcf = (
+            pl.col("fcf_annual").is_not_null()
+            & (
+                pl.col("fcf_ttm").is_null()
+                | ((ttm_report_age > MAX_TTM_FUNDAMENTAL_AGE_DAYS) & annual_report_fresh)
+            )
+        ).fill_null(False)
+        use_ttm_fcf = pl.col("fcf_ttm").is_not_null() & ~use_annual_fcf
+        fcf_val_expr = (
+            pl.when(use_ttm_fcf)
+            .then(pl.col("fcf_ttm"))
+            .when(use_annual_fcf)
+            .then(pl.col("fcf_annual"))
+            .otherwise(None)
+        )
         fcf_report_date_expr = (
-            pl.when(pl.col("fcf_ttm").is_not_null())
+            pl.when(use_ttm_fcf)
             .then(pl.col("report_date_ttm"))
-            .when(pl.col("fcf_annual").is_not_null())
+            .when(use_annual_fcf)
             .then(pl.col("report_date"))
             .otherwise(None)
         )
         fcf_currency_expr = (
-            pl.when(pl.col("fcf_ttm").is_not_null())
+            pl.when(use_ttm_fcf)
             .then(pl.col("currency_ttm"))
-            .when(pl.col("fcf_annual").is_not_null())
+            .when(use_annual_fcf)
             .then(pl.col("currency_annual"))
             .otherwise(None)
         )
         fcf_shares_expr = pl.coalesce(
-            pl.when(pl.col("fcf_ttm").is_not_null())
+            pl.when(use_ttm_fcf)
             .then(pl.col("shares_ttm"))
-            .when(pl.col("fcf_annual").is_not_null())
+            .when(use_annual_fcf)
             .then(pl.col("shares_annual"))
             .otherwise(None),
             fallback_shares,
@@ -602,25 +591,21 @@ class MetricsEngine:
                     fcf_val_expr.alias("fcf"),
                     fcf_currency_expr.alias("fcf_currency"),
                     fcf_shares_expr.alias("fcf_shares"),
-                    _currency_status(
-                        pl.col("currency"),
-                        eps_currency_expr,
-                        pl.col("fundamental_currency_conflict"),
-                    ).alias("pe_currency_status"),
-                    _currency_status(
-                        pl.col("currency"),
-                        fcf_currency_expr,
-                        pl.col("fundamental_currency_conflict"),
-                    ).alias("fcf_currency_status"),
-                    pl.when(pl.col("eps_ttm").is_not_null())
+                    _currency_status(pl.col("currency"), eps_currency_expr).alias(
+                        "pe_currency_status"
+                    ),
+                    _currency_status(pl.col("currency"), fcf_currency_expr).alias(
+                        "fcf_currency_status"
+                    ),
+                    pl.when(use_ttm_eps)
                     .then(pl.lit("TTM"))
-                    .when(pl.col("eps_annual").is_not_null())
+                    .when(use_annual_eps)
                     .then(pl.lit("Annual"))
                     .otherwise(pl.lit("N/A"))
                     .alias("valuation_source"),
-                    pl.when(pl.col("fcf_ttm").is_not_null())
+                    pl.when(use_ttm_fcf)
                     .then(pl.lit("TTM"))
-                    .when(pl.col("fcf_annual").is_not_null())
+                    .when(use_annual_fcf)
                     .then(pl.lit("Annual"))
                     .otherwise(pl.lit("N/A"))
                     .alias("fcf_source"),
@@ -656,7 +641,6 @@ class MetricsEngine:
                 [
                     "currency_annual",
                     "currency_ttm",
-                    "fundamental_currency_conflict",
                     "pe_currency_status",
                     "fcf_currency_status",
                 ]

@@ -1,7 +1,8 @@
-"""Split / price-basis regression tests (Keyence 5:1, Air Liquide 1.1:1, reverse splits, ...).
+"""Split, price-basis, and currency-label regression tests.
 
-All data is synthetic. Economic P/E is fixed at 50 in every scenario, so any step in the
-computed P/E around the split date is an artefact of a share-basis mismatch.
+All data is synthetic. Economic P/E is fixed at 50 in every split scenario, so any step in
+the computed P/E around the split date is an artefact of a share-basis mismatch. Price
+reload tests also preserve a single consistent currency basis across incremental updates.
 """
 
 import math
@@ -469,6 +470,35 @@ def test_full_reload_triggers_on_dividend_or_split(
     incremental = make_raw_prices(dividend=dividend, split=split, day="2026-01-05")
     extractor = run_incremental_update(tmp_path, incremental)
     assert (ETLPipeline.INITIAL_START_DATE in extractor.calls) is expect_reload
+
+
+@pytest.mark.parametrize(
+    "existing_currencies",
+    [["USD"], ["USD", "EUR"]],
+    ids=["currency_change", "mixed_history"],
+)
+def test_currency_change_or_mixed_labels_trigger_full_reload(
+    tmp_path: Path, existing_currencies: list[str]
+) -> None:
+    storage = ParquetStorage(tmp_path)
+    days = ["2026-01-02", "2026-01-03"][: len(existing_currencies)]
+    existing = pl.concat(
+        [
+            map_prices_to_df(make_raw_prices(day=day), TICKER, currency)
+            for day, currency in zip(days, existing_currencies, strict=True)
+        ]
+    )
+    storage.atomic_write(existing, f"prices_{TICKER}", expected_schema=STOCK_PRICE_SCHEMA)
+    full = pd.concat([make_raw_prices(day=day) for day in [*days, "2026-01-05"]])
+    extractor = FakeExtractor(make_raw_prices(day="2026-01-05"), full)
+    metadata = pl.DataFrame({"ticker": [TICKER], "currency": ["EUR"]})
+
+    ETLPipeline(storage, extractor).run_price_update([TICKER], metadata)  # type: ignore[arg-type]
+
+    assert extractor.calls == [ETLPipeline.INITIAL_START_DATE]
+    stored = storage.read(f"prices_{TICKER}")
+    assert set(stored["currency"].unique().to_list()) == {"EUR"}
+    assert stored.height == len(days) + 1
 
 
 def test_multi_split_cumulative_factors_air_liquide_pattern() -> None:

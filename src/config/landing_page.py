@@ -1,4 +1,10 @@
-### src/config/landing_page.py
+"""Landing-page watchlist, valuation anchors, and legacy strategy configuration.
+
+Existing strategy/factor definitions remain parseable so local YAML keeps loading.
+Legacy alert/alarm payloads remain unvalidated extra keys that no consumer acts on;
+the Startpage exposes one deprecation warning without rendering strategy definitions.
+"""
+
 from datetime import date
 from pathlib import Path
 from typing import Literal, Self
@@ -66,28 +72,6 @@ class ExecutionRule(BaseModel):
     model_config = ConfigDict(frozen=True)
     title: str
     text: str
-
-
-# --- Data Models (Existing) ---
-class AlertDefinition(BaseModel):
-    model_config = ConfigDict(frozen=True)
-    ticker: str
-    action: Literal["buy", "sell", "hold"]
-    metric: str
-    fair_threshold: float | None = None
-    good_threshold: float
-    comment: str | None = None
-
-
-class PriceAlarmDefinition(BaseModel):
-    model_config = ConfigDict(frozen=True)
-    ticker: str
-    level_1: float
-    # Optionally set two levels
-    level_2: float | None = None
-    direction: Literal["above", "below"]
-    sentiment: Literal["negative", "neutral", "positive"] = "neutral"
-    price_type: Literal["close", "low", "high"] = "close"
 
 
 # --- Valuation baseline ---
@@ -165,17 +149,21 @@ class LandingPageConfig(BaseModel):
     Root configuration model for the Dashboard Start Page.
     """
 
-    model_config = ConfigDict(frozen=True)
+    # Legacy keys stay as unvalidated extras so malformed alerts cannot block other YAML.
+    model_config = ConfigDict(frozen=True, extra="allow")
 
     factors: dict[str, FactorDefinition] = Field(default_factory=dict)
     strategy: StrategyConfig | None = None  # Optional to avoid crash if YAML part missing
     execution: list[ExecutionRule] = Field(default_factory=list)
 
     watchlist_tickers: list[str] = Field(default_factory=list)
-    alerts: list[AlertDefinition] = Field(default_factory=list)
-    price_alarms: list[PriceAlarmDefinition] = Field(default_factory=list)
     valuation_baseline: ValuationBaselineConfig = Field(default_factory=ValuationBaselineConfig)
     valuation_overrides: dict[str, TickerValuationOverrides] = Field(default_factory=dict)
+
+    @property
+    def has_legacy_alerts(self) -> bool:
+        """Whether deprecated threshold-alert or price-alarm keys were supplied."""
+        return bool({"alerts", "price_alarms"}.intersection(self.model_extra or {}))
 
     @model_validator(mode="after")
     def validate_override_tickers(self) -> Self:
