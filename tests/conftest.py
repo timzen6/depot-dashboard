@@ -1,3 +1,10 @@
+"""Shared synthetic data and loader fakes for Streamlit AppTest integration tests.
+
+The harness keeps provider I/O and user YAML out of tests while preserving real page logic.
+Fixed calendars and healthy/negative holdings guard rolling metrics, missing fundamentals,
+and strict EUR/native behavior. `app_harness` builds data; `mock_app_data` installs fakes.
+"""
+
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path

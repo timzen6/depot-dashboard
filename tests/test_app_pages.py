@@ -1,3 +1,10 @@
+"""Headless integration coverage for the read-only Streamlit core pages.
+
+These tests guard rendering, widgets, negative/missing metrics, and DCF scenario inputs.
+They also verify strict FX gaps and EUR/native toggles without changing timing or limit semantics.
+`run_page` is the main entry point; `tests/conftest.py` supplies isolated synthetic data.
+"""
+
 from pathlib import Path
 
 import pandas as pd
