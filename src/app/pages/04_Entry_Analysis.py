@@ -117,6 +117,7 @@ if not df_limits.is_empty():
         df_display.style.applymap(view.highlight_valuation_ranks, subset=["valuation_rank"]),
         use_container_width=True,
         hide_index=True,
+        column_order=view.limit_table_column_order(df_limits),
         column_config={
             "ticker": st.column_config.TextColumn("Ticker"),
             "valuation_rank": st.column_config.ProgressColumn(

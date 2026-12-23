@@ -55,7 +55,6 @@ def prepare_screener_snapshot(
             pl.last("close_EUR").alias("close"),
             pl.last("close_EUR_reason").alias("close_fx_reason"),
             pl.last("fair_value_EUR").alias("fair_value"),
-            pl.last("fair_value_EUR_reason").alias("fair_value_fx_reason"),
             pl.last("dividend_yield").alias("dividend_yield"),
             pl.last("fcf_yield").alias("fcf_yield"),
             pl.last("currency").alias("currency"),

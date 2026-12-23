@@ -176,9 +176,9 @@ uv run just app
 
 #### Verification completed
 
-- `uv run pytest tests/test_dashboard_timing_fx.py tests/test_valuation_baseline.py tests/test_metrics.py tests/test_split_normalization.py` — **137 passed**. The 33 new tests cover both FX paths, seven/eight-day boundaries, missing/future/invalid rates, all required unsupported currencies, row/native preservation, legacy fallback, Entry timing/limit invariance, strict gaps, selector displays, Screener/Asset Detail consumers, actual Plotly corridor values, and review edge cases.
+- `uv run pytest tests/test_dashboard_timing_fx.py tests/test_valuation_baseline.py tests/test_metrics.py tests/test_split_normalization.py` — **139 passed**. The 35 new tests cover both FX paths, seven/eight-day boundaries, missing/future/invalid rates, all required unsupported currencies, row/native preservation, legacy fallback, Entry timing/limit invariance, strict gaps, selector displays, Screener/Asset Detail consumers, actual Plotly corridor values, and review edge cases.
 - `uv run just check` — Ruff, formatting, and strict MyPy passed.
-- `uv run just test` — **205 passed**. Existing Polars `join_asof` sortedness warnings remain non-fatal and unchanged in scope.
+- `uv run just test` — **207 passed**. Existing Polars `join_asof` sortedness warnings remain non-fatal and unchanged in scope.
 - `timeout 15s uv run just app` — Streamlit started successfully on port 8502; exit 124 was the expected smoke-test timeout.
 - Streamlit `AppTest` runtime smoke checks completed without exceptions for Entry with a selected ticker and comprehensive charts, Screener, Asset Detail, LLM Context (automatic and manual selection), and the reused Reverse DCF selector.
 
@@ -188,7 +188,15 @@ uv run just app
 - Entry alone excludes metadata tickers without price rows; shared LLM/DCF selectors retain their existing universe. Empty/all-null-date status inputs and empty limit inputs return empty results, and the page shows an informational message instead of subtracting from a missing maximum date. With cleared portfolio filters, local `AppTest` confirmed Entry excludes `AIA.HK`, `FI`, and `PTR` while LLM Context continues to offer them.
 - FCF chart date/FX/finite-data guards now run before yield calculations. Latest null, NaN, or infinite yields display `Current: N/A`; nonfinite yield points become gaps. Local ALFA.ST, ASSA-B.ST, ATCO-A.ST, ATCO-B.ST, and JD all rendered successfully with null latest yields.
 - Strict scalar conversion accepts a null currency and returns `missing source currency`; Asset Detail keeps a renderable native caption. Non-strict overloads again require a date, while runtime legacy EUR/unsupported-currency early returns still precede date inspection.
-- Review-fix verification: **137 focused tests passed**, **205 full-suite tests passed**, strict MyPy/Ruff/formatting passed, and repeated Entry/Asset Detail runtime checks reported no exceptions. Final independent re-review reported no remaining blockers.
+- Review-fix verification: **139 focused tests passed**, **207 full-suite tests passed**, strict MyPy/Ruff/formatting passed, and repeated Entry/Asset Detail runtime checks reported no exceptions. Final independent re-review reported no remaining blockers.
+
+#### Pre-merge cleanup (2026-12-23)
+
+- Removed unreachable negative-rate-age branches; backward-as-of lookup and `date <= on_date` continue to guarantee nonnegative ages and reject future-only rates as missing.
+- LLM timing exports retain only `close_EUR_reason`; Screener snapshots retain only `close_fx_reason`. Engine-level per-amount diagnostics and strict null behavior are unchanged.
+- Asset Detail latest-price captions contain only native values, with one date-specific caption below the metrics row when EUR conversion fails.
+- Entry selector/status/limits and Screener stats include their FX reason column only when the displayed rows contain at least one non-null reason. Clean and failing layouts have regression coverage.
+- Cleanup verification: `uv run pytest tests/test_dashboard_timing_fx.py` — **35 passed**; `uv run just check` passed; `uv run just test` — **207 passed**. Entry `AppTest` also rendered the limits table without exceptions and omitted `fx_reason` for the clean local selection.
 
 ## 6. Next-Session Handoff
 
@@ -196,7 +204,7 @@ uv run just app
 
 - **Feature 1 is complete and merged.** PR [#105](https://github.com/timzen6/depot-dashboard/pull/105) was squash-merged as `684be10641ba4f74eae8a3e0784a3a1bff2afdf3`; issue [#104](https://github.com/timzen6/depot-dashboard/issues/104) is closed.
 - **Feature 2 review fixes are implemented and verified; manual review/merge is pending.** Issue: [#106](https://github.com/timzen6/depot-dashboard/issues/106). Branch: `feat/106-strict-fx-timing`. Draft PR: [#107](https://github.com/timzen6/depot-dashboard/pull/107). Features 3–7 have not been started.
-- Feature 2 verification: **137 focused tests passed**, **205 full-suite tests passed**, `uv run just check` passed, the required app startup succeeded, and direct Streamlit page smoke checks reported no exceptions. The enriched daily frame remains **577,076×57** and `DashboardData.valuation_baselines` remains **770×35** on the local snapshot.
+- Feature 2 verification: **139 focused tests passed**, **207 full-suite tests passed**, `uv run just check` passed, the required app startup succeeded, and direct Streamlit page smoke checks reported no exceptions. The enriched daily frame remains **577,076×57** and `DashboardData.valuation_baselines` remains **770×35** on the local snapshot.
 - Feature 1 contracts preserved:
   - `BASELINE_SCHEMA` has 35 columns, and the baseline table has two rows per ticker (one per metric). Display quantiles stay P20/P35/P50/P65/P80; Good/Fair anchor quantiles default to `0.20/0.50` for P/E and `0.80/0.50` for FCF.
   - EPS and FCF retain independent source, report date, currency, share count, and age. Staleness limits are 7 days for prices, 180 days for TTM, and 430 days for annual fundamentals.

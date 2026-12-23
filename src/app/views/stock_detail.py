@@ -200,41 +200,41 @@ def render_latest_price_info(
             return "N/A"
         return f"{value:,.2f} €"
 
-    def native_caption(label: str, value: float, reason: str | None) -> str:
-        caption = f"{label} (native): {value:,.2f} {symbol}"
-        if reason:
-            caption += f" | EUR unavailable: {reason}"
-        return caption
+    def native_caption(label: str, value: float) -> str:
+        return f"{label} (native): {value:,.2f} {symbol}"
 
-    latest_eur, latest_reason = convert(latest["close"])
-    open_eur, open_reason = convert(latest["open"])
-    high_eur, high_reason = convert(latest["high"])
-    low_eur, low_reason = convert(latest["low"])
-    ath_eur, ath_reason = convert(ath)
+    latest_eur, fx_reason = convert(latest["close"])
+    open_eur, _ = convert(latest["open"])
+    high_eur, _ = convert(latest["high"])
+    low_eur, _ = convert(latest["low"])
+    ath_eur, _ = convert(ath)
 
     cols = st.columns(5)
     with cols[0]:
         st.metric(label="Latest Close (EUR)", value=format_eur(latest_eur))
-        st.caption(native_caption("Latest Close", latest["close"], latest_reason))
+        st.caption(native_caption("Latest Close", latest["close"]))
 
     with cols[1]:
         st.metric(label="Open (EUR)", value=format_eur(open_eur))
-        st.caption(native_caption("Open", latest["open"], open_reason))
+        st.caption(native_caption("Open", latest["open"]))
         st.metric(label="All-Time High (EUR)", value=format_eur(ath_eur))
-        st.caption(native_caption("All-Time High", ath, ath_reason))
+        st.caption(native_caption("All-Time High", ath))
 
     with cols[2]:
         st.metric(label="High (EUR)", value=format_eur(high_eur))
-        st.caption(native_caption("High", latest["high"], high_reason))
+        st.caption(native_caption("High", latest["high"]))
         draw_down = ((ath - latest["close"]) / ath) * 100
         st.metric(label="Drawdown from ATH", value=f"{draw_down:.1f} %")
 
     with cols[3]:
         st.metric(label="Low (EUR)", value=format_eur(low_eur))
-        st.caption(native_caption("Low", latest["low"], low_reason))
+        st.caption(native_caption("Low", latest["low"]))
 
     with cols[4]:
         st.metric(label="Volume", value=f"{latest['volume']:,.0f}")
+
+    if fx_reason:
+        st.caption(f"EUR values unavailable for {latest['date']}: {fx_reason}")
 
 
 def render_pe_ratio_chart(

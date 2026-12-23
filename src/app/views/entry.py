@@ -76,6 +76,23 @@ def classify_z_score(z: float) -> str:
     return "N/A"
 
 
+def limit_table_column_order(df_limits: pl.DataFrame) -> list[str]:
+    columns = [
+        "ticker",
+        "current",
+        "valuation_rank",
+        "sma_200",
+        "z_score",
+        "sma_50",
+        "safe",
+        "balanced",
+        "aggressive",
+    ]
+    if df_limits.select(pl.col("fx_reason").is_not_null().any()).item():
+        columns.append("fx_reason")
+    return columns
+
+
 def render_sidebar_selection(
     dashboard_data: DashboardData,
     portfolio_dict: dict[str, list[str]],
@@ -172,11 +189,12 @@ def render_stock_selection(
     if latest_prices is not None:
         stock_metadata = stock_metadata.join(latest_prices, on="ticker", how="left")
 
-    price_columns = (
-        ["display_price", "display_currency", "price_fx_reason"]
-        if latest_prices is not None
-        else []
-    )
+    price_columns = ["display_price", "display_currency"] if latest_prices is not None else []
+    if (
+        latest_prices is not None
+        and stock_metadata.select(pl.col("price_fx_reason").is_not_null().any()).item()
+    ):
+        price_columns.append("price_fx_reason")
     st.dataframe(
         stock_metadata,
         selection_mode="multi-row" if multi_select else "single-row",
@@ -332,15 +350,11 @@ def render_tactic_strategic_overview_table(
         .map_elements(classify_volatility)
         .alias("volatility_classification"),
     )
-    st.dataframe(
-        df_status,
-        use_container_width=True,
-        hide_index=True,
-        column_order=[
-            "ticker",
-            "price",
-            "price_currency",
-            "price_fx_reason",
+    status_columns = ["ticker", "price", "price_currency"]
+    if df_status.select(pl.col("price_fx_reason").is_not_null().any()).item():
+        status_columns.append("price_fx_reason")
+    status_columns.extend(
+        [
             "draw_down_pct",
             "trend_dist",
             "valuation_rank",
@@ -349,7 +363,13 @@ def render_tactic_strategic_overview_table(
             "tactical_classification",
             "vola_annual_pct",
             "volatility_classification",
-        ],
+        ]
+    )
+    st.dataframe(
+        df_status,
+        use_container_width=True,
+        hide_index=True,
+        column_order=status_columns,
         column_config={
             "ticker": st.column_config.TextColumn("Ticker"),
             "price": st.column_config.NumberColumn("Price", format="%.2f"),

@@ -251,16 +251,11 @@ def render_stats_table(df_prices_latest: pl.DataFrame) -> list[str]:
         )
     )
 
-    st.dataframe(
-        styler,
-        hide_index=True,
-        selection_mode="multi-row",
-        key="plot_selection_table",
-        on_select="rerun",
-        column_order=[
-            "name",
-            "close",
-            "close_fx_reason",
+    stats_columns = ["name", "close"]
+    if df_prices_latest.select(pl.col("close_fx_reason").is_not_null().any()).item():
+        stats_columns.append("close_fx_reason")
+    stats_columns.extend(
+        [
             "data_lag_days",
             "pe_ratio",
             "forward_pe",
@@ -274,7 +269,15 @@ def render_stats_table(df_prices_latest: pl.DataFrame) -> list[str]:
             "revenue_growth",
             "close_30d",
             "ticker",
-        ],
+        ]
+    )
+    st.dataframe(
+        styler,
+        hide_index=True,
+        selection_mode="multi-row",
+        key="plot_selection_table",
+        on_select="rerun",
+        column_order=stats_columns,
         column_config={
             "name": st.column_config.TextColumn("Name", width="medium"),
             "ticker": st.column_config.TextColumn("Ticker", width="small"),

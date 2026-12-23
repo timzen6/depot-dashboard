@@ -7,9 +7,11 @@ import pytest
 from src.analysis.fx import FXEngine
 from src.app.logic import entry as entry_logic
 from src.app.logic.data_loader import DashboardData
+from src.app.logic.llm_context import ContextBuilder
 from src.app.logic.screener import prepare_screener_snapshot
 from src.app.logic.stock_detail import aggregate_yearly_price_metrics
 from src.app.views import entry as entry_view
+from src.app.views import screener as screener_view
 from src.app.views import stock_detail as stock_detail_view
 
 
@@ -242,6 +244,21 @@ def make_entry_prices() -> tuple[pl.DataFrame, pl.DataFrame]:
     return assets, rates
 
 
+def test_llm_timing_export_keeps_only_shared_fx_reason() -> None:
+    assets, rates = make_entry_prices()
+    data = DashboardData(
+        prices=assets,
+        fundamentals=pl.DataFrame(),
+        metadata=pl.DataFrame(),
+    )
+
+    export = ContextBuilder(data, FXEngine(rates)).get_timing(["TEST"])
+
+    assert "close_EUR_reason" in export["columns"]
+    assert "sma_50_EUR_reason" not in export["columns"]
+    assert "sma_200_EUR_reason" not in export["columns"]
+
+
 def test_entry_empty_price_selection_returns_empty_status_and_limits() -> None:
     empty_prices = pl.DataFrame(
         {"ticker": [], "date": []},
@@ -294,11 +311,11 @@ def test_stock_selection_price_filter_is_entry_only(
         metadata=metadata,
     )
     frames = []
-    monkeypatch.setattr(
-        entry_view.st,
-        "dataframe",
-        lambda frame, *args, **kwargs: frames.append(frame),
-    )
+
+    def capture_dataframe(frame, *args, **kwargs) -> None:
+        frames.append((frame, kwargs))
+
+    monkeypatch.setattr(entry_view.st, "dataframe", capture_dataframe)
     monkeypatch.setattr(
         entry_view,
         "key_to_selected_tickers",
@@ -306,21 +323,62 @@ def test_stock_selection_price_filter_is_entry_only(
     )
 
     entry_view.render_stock_selection(data, None)
-    entry_view.render_stock_selection(
-        data,
-        None,
-        latest_prices=pl.DataFrame(
-            {
-                "ticker": ["MSFT"],
-                "display_price": [400.0],
-                "display_currency": ["EUR"],
-                "price_fx_reason": [None],
-            }
-        ),
-    )
+    for reason in [None, "stale FX rate"]:
+        entry_view.render_stock_selection(
+            data,
+            None,
+            latest_prices=pl.DataFrame(
+                {
+                    "ticker": ["MSFT"],
+                    "display_price": [400.0],
+                    "display_currency": ["EUR"],
+                    "price_fx_reason": [reason],
+                }
+            ),
+        )
 
-    assert set(frames[0]["ticker"]) == {"AIA.HK", "MSFT"}
-    assert frames[1]["ticker"].to_list() == ["MSFT"]
+    assert set(frames[0][0]["ticker"]) == {"AIA.HK", "MSFT"}
+    assert frames[1][0]["ticker"].to_list() == ["MSFT"]
+    assert "price_fx_reason" not in frames[1][1]["column_order"]
+    assert "price_fx_reason" in frames[2][1]["column_order"]
+
+
+def test_entry_status_and_limit_reason_columns_are_conditional(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    column_orders = []
+    monkeypatch.setattr(
+        entry_view.st,
+        "dataframe",
+        lambda *args, **kwargs: column_orders.append(kwargs["column_order"]),
+    )
+    monkeypatch.setattr(entry_view.st, "caption", lambda *args, **kwargs: None)
+
+    for reason in [None, "stale FX rate"]:
+        status = pl.DataFrame(
+            {
+                "ticker": ["TEST"],
+                "price": [100.0],
+                "price_currency": ["EUR"],
+                "price_fx_reason": [reason],
+                "draw_down_pct": [5.0],
+                "trend_dist": [2.0],
+                "valuation_rank": [0.5],
+                "z_score": [0.2],
+                "vola_annual_pct": [20.0],
+            }
+        )
+        entry_view.render_tactic_strategic_overview_table(status)
+
+        limits = pl.DataFrame({"fx_reason": [reason]})
+        limit_columns = entry_view.limit_table_column_order(limits)
+        if reason is None:
+            assert "fx_reason" not in limit_columns
+        else:
+            assert "fx_reason" in limit_columns
+
+    assert "price_fx_reason" not in column_orders[0]
+    assert "price_fx_reason" in column_orders[1]
 
 
 def test_entry_eur_native_toggle_preserves_timing_and_limit_percentages() -> None:
@@ -447,7 +505,9 @@ def test_entry_corridor_plots_percentage_points_without_extra_scaling(
     assert sorted(shape.y0 for shape in figure.layout.shapes) == [-5.0, 0.0, 5.0]
 
 
-def test_screener_strict_eur_gap_keeps_native_currency_and_nulls_valuation() -> None:
+def test_screener_strict_eur_gap_keeps_native_currency_and_nulls_valuation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     prices = pl.DataFrame(
         [
             {
@@ -504,7 +564,25 @@ def test_screener_strict_eur_gap_keeps_native_currency_and_nulls_valuation() -> 
     assert row["fair_value"] is None
     assert row["upside"] is None
     assert "unsupported currency AUD" in row["close_fx_reason"]
-    assert "unsupported currency AUD" in row["fair_value_fx_reason"]
+    assert "fair_value_fx_reason" not in snapshot.columns
+
+    column_orders = []
+    monkeypatch.setattr(
+        screener_view.st,
+        "dataframe",
+        lambda *args, **kwargs: column_orders.append(kwargs["column_order"]),
+    )
+    monkeypatch.setattr(
+        screener_view,
+        "key_to_selected_tickers",
+        lambda *args, **kwargs: [],
+    )
+    screener_view.render_stats_table(snapshot)
+    clean_snapshot = snapshot.with_columns(pl.lit(None, dtype=pl.String).alias("close_fx_reason"))
+    screener_view.render_stats_table(clean_snapshot)
+
+    assert "close_fx_reason" in column_orders[0]
+    assert "close_fx_reason" not in column_orders[1]
 
 
 @pytest.mark.parametrize(
@@ -552,7 +630,9 @@ def test_asset_detail_latest_prices_are_eur_first_with_native_fx_reason(
     assert metrics["Low (EUR)"] == "N/A"
     assert metrics["All-Time High (EUR)"] == "N/A"
     assert any("Latest Close (native): 100.00" in caption for caption in captions)
-    assert any(expected_reason in caption for caption in captions)
+    assert sum(expected_reason in caption for caption in captions) == 1
+    assert captions[-1].startswith("EUR values unavailable for")
+    assert all(" | EUR unavailable:" not in caption for caption in captions)
 
 
 def test_yearly_dividend_total_is_unavailable_when_any_fx_conversion_fails() -> None:

@@ -257,8 +257,6 @@ class FXEngine:
                         f"maximum age is {MAX_FX_RATE_AGE_DAYS} calendar days"
                     )
                 )
-                .when(rate_age < 0)
-                .then(pl.lit("invalid FX rate date: future-rate lookup"))
                 .otherwise(pl.lit(None, dtype=pl.String))
             )
             converted = converted.with_columns(reason.alias(reason_col)).with_columns(
@@ -416,8 +414,6 @@ class FXEngine:
 
         rate_date = rate_row.select(pl.col("date")).item()
         rate_age = (on_date - rate_date).days
-        if rate_age < 0:
-            return None, "invalid FX rate date: future-rate lookup"
         if rate_age > MAX_FX_RATE_AGE_DAYS:
             return (
                 None,
