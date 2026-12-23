@@ -6,7 +6,9 @@ import pytest
 
 from src.analysis.fx import FXEngine
 from src.app.logic import entry as entry_logic
+from src.app.logic.data_loader import DashboardData
 from src.app.logic.screener import prepare_screener_snapshot
+from src.app.logic.stock_detail import aggregate_yearly_price_metrics
 from src.app.views import entry as entry_view
 from src.app.views import stock_detail as stock_detail_view
 
@@ -69,6 +71,15 @@ def test_strict_scalar_unsupported_currencies(currency: str) -> None:
     assert value is None
     assert reason is not None
     assert f"unsupported currency {currency}" in reason
+
+
+def test_strict_scalar_null_currency_returns_reason() -> None:
+    engine = make_usd_engine([])
+
+    value, reason = engine.convert_amount(100.0, date(2026, 1, 8), None, strict=True)
+
+    assert value is None
+    assert reason == "missing source currency"
 
 
 @pytest.mark.parametrize(
@@ -202,6 +213,13 @@ def test_non_strict_contract_keeps_legacy_native_fallback() -> None:
     assert engine.convert_amount(100.0, date(2026, 1, 9), "USD") == 80.0
 
 
+def test_non_strict_missing_date_preserves_legacy_early_returns() -> None:
+    engine = make_usd_engine([(date(2026, 1, 1), 1.25)])
+
+    assert engine.convert_amount(100.0, None, "EUR", strict=False) == 100.0
+    assert engine.convert_amount(100.0, None, "AUD", strict=False) == 100.0
+
+
 def make_entry_prices() -> tuple[pl.DataFrame, pl.DataFrame]:
     dates = [date(2023, 1, 1) + timedelta(days=i) for i in range(400)]
     closes = [100.0 + (i % 17) * 0.75 + (i // 17) * 0.08 for i in range(400)]
@@ -222,6 +240,87 @@ def make_entry_prices() -> tuple[pl.DataFrame, pl.DataFrame]:
         }
     )
     return assets, rates
+
+
+def test_entry_empty_price_selection_returns_empty_status_and_limits() -> None:
+    empty_prices = pl.DataFrame(
+        {"ticker": [], "date": []},
+        schema={"ticker": pl.String, "date": pl.Date},
+    )
+
+    status, corridors = entry_logic.calculate_ticker_status(empty_prices, ["MISSING"])
+    limits = entry_logic.calculate_limit_recommendation_data(empty_prices, status, ["MISSING"])
+
+    assert status.is_empty()
+    assert limits.is_empty()
+    assert corridors == {"MISSING": (None, None)}
+
+
+def test_stock_selection_price_filter_is_entry_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    metadata = pl.DataFrame(
+        [
+            {
+                "ticker": "AIA.HK",
+                "asset_type": "stock",
+                "sector": "Insurance",
+                "country": "Hong Kong",
+                "name": "AIA",
+                "display_name": None,
+                "short_name": "AIA",
+                "forward_pe": None,
+            },
+            {
+                "ticker": "MSFT",
+                "asset_type": "stock",
+                "sector": "Technology",
+                "country": "United States",
+                "name": "Microsoft",
+                "display_name": None,
+                "short_name": "Microsoft",
+                "forward_pe": 25.0,
+            },
+        ],
+        schema_overrides={
+            "display_name": pl.String,
+            "short_name": pl.String,
+            "forward_pe": pl.Float64,
+        },
+    )
+    data = DashboardData(
+        prices=pl.DataFrame({"ticker": ["MSFT"]}),
+        fundamentals=pl.DataFrame(),
+        metadata=metadata,
+    )
+    frames = []
+    monkeypatch.setattr(
+        entry_view.st,
+        "dataframe",
+        lambda frame, *args, **kwargs: frames.append(frame),
+    )
+    monkeypatch.setattr(
+        entry_view,
+        "key_to_selected_tickers",
+        lambda *args, **kwargs: [],
+    )
+
+    entry_view.render_stock_selection(data, None)
+    entry_view.render_stock_selection(
+        data,
+        None,
+        latest_prices=pl.DataFrame(
+            {
+                "ticker": ["MSFT"],
+                "display_price": [400.0],
+                "display_currency": ["EUR"],
+                "price_fx_reason": [None],
+            }
+        ),
+    )
+
+    assert set(frames[0]["ticker"]) == {"AIA.HK", "MSFT"}
+    assert frames[1]["ticker"].to_list() == ["MSFT"]
 
 
 def test_entry_eur_native_toggle_preserves_timing_and_limit_percentages() -> None:
@@ -408,7 +507,13 @@ def test_screener_strict_eur_gap_keeps_native_currency_and_nulls_valuation() -> 
     assert "unsupported currency AUD" in row["fair_value_fx_reason"]
 
 
+@pytest.mark.parametrize(
+    ("currency", "expected_reason"),
+    [("AUD", "unsupported currency AUD"), (None, "missing source currency")],
+)
 def test_asset_detail_latest_prices_are_eur_first_with_native_fx_reason(
+    currency: str | None,
+    expected_reason: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     metrics = {}
@@ -429,7 +534,7 @@ def test_asset_detail_latest_prices_are_eur_first_with_native_fx_reason(
             {
                 "ticker": "TEST",
                 "date": date(2026, 1, 8),
-                "currency": "AUD",
+                "currency": currency,
                 "close": 100.0,
                 "open": 99.0,
                 "high": 101.0,
@@ -447,4 +552,125 @@ def test_asset_detail_latest_prices_are_eur_first_with_native_fx_reason(
     assert metrics["Low (EUR)"] == "N/A"
     assert metrics["All-Time High (EUR)"] == "N/A"
     assert any("Latest Close (native): 100.00" in caption for caption in captions)
-    assert any("unsupported currency AUD" in caption for caption in captions)
+    assert any(expected_reason in caption for caption in captions)
+
+
+def test_yearly_dividend_total_is_unavailable_when_any_fx_conversion_fails() -> None:
+    prices = pl.DataFrame(
+        {
+            "date": [
+                date(2025, 1, 1),
+                date(2025, 6, 1),
+                date(2026, 1, 1),
+                date(2026, 6, 1),
+            ],
+            "close_EUR": [10.0, 11.0, 12.0, None],
+            "volume": [100.0, 100.0, 100.0, 100.0],
+            "dividend_EUR": [1.0, 2.0, 1.6, None],
+            "dividend_EUR_reason": [None, None, None, "stale FX rate"],
+            "fcf_yield": [0.05, 0.05, 0.04, 0.04],
+            "dividend_yield": [0.01, 0.01, 0.02, 0.02],
+            "pe_ratio": [20.0, 20.0, 21.0, 21.0],
+            "diluted_average_shares": [100.0, 100.0, 100.0, 100.0],
+            "fair_value_EUR": [15.0, 15.0, 16.0, None],
+        }
+    )
+
+    result = aggregate_yearly_price_metrics(prices)
+    rows = {row["year"]: row for row in result.to_dicts()}
+
+    assert rows[2025]["dividend_EUR"] == 3.0
+    assert rows[2025]["dividend_fx_reason"] is None
+    assert rows[2026]["dividend_EUR"] is None
+    assert rows[2026]["dividend_fx_reason"] == "stale FX rate"
+    assert rows[2026]["dividend_native_missing"] is False
+
+
+def test_yearly_dividend_distinguishes_native_nulls_from_fx_failures() -> None:
+    prices = pl.DataFrame(
+        {
+            "date": [
+                date(2026, 1, 1),
+                date(2026, 6, 1),
+                date(2027, 1, 1),
+                date(2027, 6, 1),
+            ],
+            "close_EUR": [12.0, 12.0, 13.0, 13.0],
+            "volume": [100.0, 100.0, 100.0, 100.0],
+            "dividend_EUR": [1.6, None, None, None],
+            "dividend_EUR_reason": [None, None, None, None],
+            "fcf_yield": [0.04, 0.04, 0.03, 0.03],
+            "dividend_yield": [0.02, 0.02, 0.01, 0.01],
+            "pe_ratio": [21.0, 21.0, 22.0, 22.0],
+            "diluted_average_shares": [100.0, 100.0, 100.0, 100.0],
+            "fair_value_EUR": [16.0, 16.0, 17.0, 17.0],
+        }
+    )
+
+    result = aggregate_yearly_price_metrics(prices)
+    rows = {row["year"]: row for row in result.to_dicts()}
+
+    assert rows[2026]["dividend_EUR"] == 1.6
+    assert rows[2026]["dividend_native_missing"] is False
+    assert rows[2027]["dividend_EUR"] is None
+    assert rows[2027]["dividend_native_missing"] is True
+    assert rows[2027]["dividend_fx_reason"] is None
+
+
+def test_fcf_chart_reports_strict_fx_gap_before_reading_latest_yield(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    warnings = []
+    monkeypatch.setattr(stock_detail_view.st, "warning", warnings.append)
+    monkeypatch.setattr(
+        stock_detail_view.st,
+        "plotly_chart",
+        lambda *args, **kwargs: pytest.fail("chart should not render without EUR prices"),
+    )
+    prices = pl.DataFrame(
+        {
+            "ticker": ["TEST", "TEST"],
+            "date": [date(2026, 1, 1), date(2026, 1, 2)],
+            "currency": ["AUD", "AUD"],
+            "close": [100.0, 101.0],
+            "fcf_yield": [0.05, None],
+        }
+    )
+
+    stock_detail_view.render_fcf_yield_chart(prices, "TEST", FXEngine(prices))
+
+    assert len(warnings) == 1
+    assert "No valid EUR price data" in warnings[0]
+    assert "unsupported currency AUD" in warnings[0]
+
+
+@pytest.mark.parametrize("latest_yield", [None, float("nan"), float("inf")])
+def test_fcf_chart_marks_missing_or_nonfinite_latest_yield_na(
+    latest_yield: float | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    figures = []
+    monkeypatch.setattr(
+        stock_detail_view.st,
+        "plotly_chart",
+        lambda fig, **kwargs: figures.append(fig),
+    )
+    prices = pl.DataFrame(
+        {
+            "ticker": ["TEST", "TEST"],
+            "date": [date(2026, 1, 1), date(2026, 1, 2)],
+            "currency": ["EUR", "EUR"],
+            "close": [100.0, 101.0],
+            "fcf_yield": [0.05, latest_yield],
+        }
+    )
+
+    stock_detail_view.render_fcf_yield_chart(
+        prices,
+        "TEST",
+        FXEngine(prices),
+        use_log=False,
+    )
+
+    assert len(figures) == 1
+    assert "Current: N/A" in figures[0].layout.title.text

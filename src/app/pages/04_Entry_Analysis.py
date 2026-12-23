@@ -57,6 +57,9 @@ selected_price_data = logic.calculate_volatility_metrics(
     source_currency_col="currency",
     strict=True,
 )
+if selected_price_data.is_empty():
+    st.info("No price data available for the selected ticker(s).")
+    st.stop()
 
 df_status, ticker_corridors = logic.calculate_ticker_status(
     df_data=selected_price_data,

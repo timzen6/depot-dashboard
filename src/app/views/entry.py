@@ -152,6 +152,11 @@ def render_stock_selection(
         filtered_stock_metadata = filtered_stock_metadata.filter(
             pl.col("ticker").is_in(selected_tickers)
         )
+    if latest_prices is not None:
+        available_price_tickers = dashboard_data.prices.select("ticker").unique()
+        filtered_stock_metadata = filtered_stock_metadata.join(
+            available_price_tickers, on="ticker", how="inner"
+        )
     stock_metadata = (
         filtered_stock_metadata.pipe(
             assign_info_emojis, "sector", "country", "asset_type", "name"

@@ -309,7 +309,7 @@ class FXEngine:
         self,
         amount: float,
         date: date | None,
-        source_currency: str,
+        source_currency: str | None,
         strict: Literal[True],
     ) -> tuple[float | None, str | None]: ...
 
@@ -317,7 +317,7 @@ class FXEngine:
     def convert_amount(
         self,
         amount: float,
-        date: date | None,
+        date: date,
         source_currency: str,
         strict: bool,
     ) -> float | tuple[float | None, str | None]: ...
@@ -326,7 +326,7 @@ class FXEngine:
         self,
         amount: float,
         date: date | None,
-        source_currency: str,
+        source_currency: str | None,
         strict: bool = False,
     ) -> float | tuple[float | None, str | None]:
         """Convert one amount, returning ``(value, reason)`` in strict mode.
@@ -337,8 +337,8 @@ class FXEngine:
         if strict:
             return self._convert_amount_strict(amount, date, source_currency)
 
-        if date is None:
-            raise ValueError("date is required for FX conversion")
+        if source_currency is None:
+            raise ValueError("source_currency is required for non-strict FX conversion")
         source_currency = source_currency.upper()
         if source_currency == self.target_currency:
             return amount
@@ -350,6 +350,8 @@ class FXEngine:
             )
             return amount
 
+        if date is None:
+            raise ValueError("date is required for FX conversion")
         df_rate = self.fx_rates[source_currency]
         rate_row = df_rate.filter(pl.col("date") <= date).sort("date", descending=True).head(1)
 
@@ -365,12 +367,12 @@ class FXEngine:
         return float(converted_amount)
 
     def _convert_amount_strict(
-        self, amount: float, on_date: date | None, source_currency: str
+        self, amount: float, on_date: date | None, source_currency: str | None
     ) -> tuple[float | None, str | None]:
         if on_date is None:
             return None, "missing date for FX conversion"
 
-        normalized_currency = source_currency.strip().upper()
+        normalized_currency = (source_currency or "").strip().upper()
         if not normalized_currency:
             return None, "missing source currency"
         if normalized_currency == self.target_currency:

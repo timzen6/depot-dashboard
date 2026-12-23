@@ -83,7 +83,10 @@ def calculate_ticker_status(
     selected_tickers: list[str],
     show_in_eur: bool = True,
 ) -> tuple[pl.DataFrame, dict[str, tuple[float | None, float | None]]]:
-    date_3y_ago = df_data.select(pl.col("date").max()).item() - relativedelta(years=3)
+    max_date = df_data.select(pl.col("date").max()).item()
+    if max_date is None:
+        return pl.DataFrame(), {ticker: (None, None) for ticker in selected_tickers}
+    date_3y_ago = max_date - relativedelta(years=3)
 
     # Ensure data is sorted by ticker and date
     df_window = df_data.filter(
@@ -178,6 +181,9 @@ def calculate_limit_recommendation_data(
     selected_tickers: list[str],
     show_in_eur: bool = True,
 ) -> pl.DataFrame:
+    if selected_price_data.is_empty() or df_status.is_empty():
+        return pl.DataFrame()
+
     limit_data = []
 
     df_latest = (
