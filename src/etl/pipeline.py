@@ -140,9 +140,17 @@ class ETLPipeline:
                 # Gap Detection: Check if we already have data for this ticker
                 filename = f"prices_{ticker}"
                 start_date = self._detect_price_gap(filename)
-                if start_date > date.today():
+                currency = self.get_currency(ticker, metadata)
+                currency_reload = self._currency_reload_required(filename, currency)
+                if start_date > date.today() and not currency_reload:
                     logger.info(f"[{ticker}] No new data to fetch (up-to-date)")
                     continue
+                if currency_reload:
+                    logger.warning(
+                        f"[{ticker}] Currency label change or mixed history detected "
+                        "— reloading full history for a consistent currency basis."
+                    )
+                    start_date = self.INITIAL_START_DATE
 
                 # Fetch new data from yfinance
                 raw_pdf = self.extractor.get_prices(ticker, start_date)
@@ -166,8 +174,6 @@ class ETLPipeline:
                     )
                     raw_pdf = self.extractor.get_prices(ticker, self.INITIAL_START_DATE)
 
-                currency = self.get_currency(ticker, metadata)
-
                 # Transform to domain model
                 new_df = map_prices_to_df(raw_pdf, ticker, currency)
 
@@ -175,7 +181,7 @@ class ETLPipeline:
                 merged_df = self._merge_price_data(
                     filename,
                     new_df,
-                    needs_full_reload,
+                    needs_full_reload or currency_reload,
                 )
 
                 # Atomic write back to storage (validated against the price schema)
@@ -249,6 +255,17 @@ class ETLPipeline:
                     # Unexpected error - log but don't crash entire pipeline
                     logger.error(f"[{ticker}] Fundamental update failed: {e}")
                     continue
+
+    def _currency_reload_required(self, filename: str, currency: str) -> bool:
+        """Return whether stored labels differ from the current ticker currency."""
+        try:
+            existing_df = self.storage.read(filename)
+        except FileNotFoundError:
+            return False
+        if "currency" not in existing_df.columns:
+            return False
+        observed = set(existing_df.get_column("currency").unique().to_list())
+        return observed != {currency}
 
     def _detect_price_gap(self, filename: str) -> date:
         """
