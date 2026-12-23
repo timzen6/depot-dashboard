@@ -750,59 +750,6 @@ class MetricsEngine:
 
         return df_enriched
 
-    def calculate_fair_value_history(
-        self,
-        df_prices: pl.DataFrame,
-        df_fundamentals: pl.DataFrame,
-        years: int = 5,
-    ) -> pl.DataFrame:
-        """
-        Calculate historical Fair Value based on the 5-year median P/E ratio.
-
-        Logic:
-        1. Determine the time window (last 'years' years from max date).
-        2. Calculate the median P/E ratio for each ticker within that window
-         . ignoring negative PEs).
-        3. Fair Value = Current TTM EPS * Median 5y P/E.
-        """
-        if "pe_ratio" not in df_prices.columns:
-            logger.warning("Price DataFrame lacks 'pe_ratio', skipping fair value calc")
-            return df_prices
-
-        try:
-            max_date = df_prices["date"].max()
-            if max_date is None:
-                logger.warning("Price DataFrame has no valid dates, skipping fair value calc")
-                return df_prices
-            start_date = max_date - pl.duration(days=years * 365)
-        except Exception as e:
-            logger.error(f"Error determining max date in prices: {e}")
-            start_date = pl.datetime(2021, 1, 1)
-
-        pe_stats = (
-            df_prices.filter(
-                (pl.col("date") >= start_date)
-                & (pl.col("pe_ratio").gt(0))
-                # filter out extreme outliers
-                # (increased to 250 as ridiculous 150 can be valid e.g. Tesla or high growth)
-                & (pl.col("pe_ratio").lt(250))
-            )
-            .group_by("ticker")
-            .agg(pl.col("pe_ratio").median().alias("median_pe"))
-        )
-        df_fair = (
-            df_prices.join(pe_stats, on="ticker", how="left")
-            .with_columns(
-                (pl.col("close") / pl.col("pe_ratio")).alias("implied_eps"),
-            )
-            .with_columns((pl.col("implied_eps") * pl.col("median_pe")).alias("fair_value"))
-        )
-
-        if not df_fair.is_empty():
-            sample = df_fair.select(["ticker", "date", "close", "fair_value", "median_pe"]).tail(5)
-            logger.debug(f"Sample fair value calculations:\n{sample.to_dicts()}")
-        return df_fair
-
     def calculate_growth_metrics(
         self,
         df_fundamentals: pl.DataFrame,

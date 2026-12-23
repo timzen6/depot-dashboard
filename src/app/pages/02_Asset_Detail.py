@@ -14,6 +14,7 @@ from loguru import logger
 import src.app.views.stock_detail as view
 from src.app.logic.common import get_sorted_occurrences
 from src.app.logic.data_loader import GlobalDataLoader, load_all_stock_data
+from src.app.logic.stock_detail import get_model_reference
 from src.app.views.common import (
     portfolio_selection,
     render_empty_state,
@@ -113,6 +114,12 @@ date_range = cast(
 try:
     # Load ticker data
     stock_data = StockData.from_dataset(selected_ticker, dashboard_data)
+    pe_model_reference = get_model_reference(
+        dashboard_data.valuation_baselines, selected_ticker, "pe_ratio"
+    )
+    fcf_model_reference = get_model_reference(
+        dashboard_data.valuation_baselines, selected_ticker, "fcf_yield"
+    )
     strategy_engine = StrategyEngine()
     etf_loader = ETFLoader(config.settings.etf_config_dir)
 
@@ -197,6 +204,7 @@ try:
             filtered_stock_data.prices,
             selected_ticker,
             start_date=start_date,
+            model_reference=pe_model_reference,
         )
     with tab4:
         view.render_fcf_yield_chart(
@@ -205,6 +213,7 @@ try:
             fx_engine,
             start_date=start_date,
             use_log=True,
+            model_reference=fcf_model_reference,
         )
     with tab5:
         view.render_price_chart(
@@ -233,7 +242,7 @@ try:
         ]
     )
     with high_tabs[0]:
-        view.render_valuation_data(stock_data, fx_engine)
+        view.render_valuation_data(stock_data, fx_engine, pe_model_reference)
     with high_tabs[1]:
         view.render_quality_data(stock_data, fx_engine)
     with high_tabs[2]:

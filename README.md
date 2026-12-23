@@ -29,12 +29,17 @@ Dealing with mixed-frequency data (Quarterly Reports vs. Annual Reports vs. Dail
 * **The Solution:** Implemented a **Coalescing Logic** in Polars that intelligently merges annual and quarterly data.
 * **Observability:** Price, fundamentals, and FX freshness rules are defined beside their calculations in the [valuation baseline](src/analysis/valuation_baseline.py) and [FX engine](src/analysis/fx.py), with boundary tests preserving their behavior.
 
-### 2. Strict Schema Validation (The Gatekeeper) 🛡️
+### 2. Shared Historical Valuation References 📊
+Dealing with mechanical fair-value estimates and inconsistent reference windows can make cheapness look more precise than the data supports.
+* **The Solution:** The shared baseline samples the last valid observation per month over at most five years and publishes P/E and FCF-yield P20/P35/P50/P65/P80 spreads with provenance and reliability checks.
+* **Consumer Contract:** Screener, Asset Detail, Reverse DCF, and LLM exports use the reliable model P50; sparse, tied, or invalid history leaves the descriptive median unavailable. Curated Good/Fair anchors never replace that model median, and legacy `_ttm` export keys may reflect annual fallback. Mechanical fair value and Upside are not used.
+
+### 3. Strict Schema Validation (The Gatekeeper) 🛡️
 Financial APIs (`yfinance`) are notoriously unstable—fields disappear or change types.
 * **Strategy:** Using **Pydantic** models as a strict anti-corruption layer.
 * **Impact:** Data is validated *at ingestion*. Invalid data is rejected with clear logs before it can pollute the analytics layer (Parquet Data Lake). This mimics "Input Validation" in safety-critical industrial controls.
 
-### 3. Custom Factor Strategy Engine 🧠
+### 4. Custom Factor Strategy Engine 🧠
 Instead of relying on black-box metrics, the core logic implements a customizable scoring system.
 * **Implementation:** Flexible implementation for strategy factors for highly customizable data-inspired investment approaches.
 * **Architecture:** Business logic is strictly separated from the UI logic, allowing factors to be recalculated efficiently.

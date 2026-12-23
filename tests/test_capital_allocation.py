@@ -401,7 +401,6 @@ def test_screener_snapshot_includes_latest_payout_and_cash_conversion() -> None:
                 "date": date(2025, 1, 2),
                 "currency": "EUR",
                 "close": 10.0,
-                "fair_value": 12.0,
                 "dividend_yield": 0.01,
                 "fcf_yield": 0.05,
                 "pe_ratio": 15.0,
@@ -414,7 +413,6 @@ def test_screener_snapshot_includes_latest_payout_and_cash_conversion() -> None:
                 "date": date(2025, 1, 2),
                 "currency": "EUR",
                 "close": 20.0,
-                "fair_value": 18.0,
                 "dividend_yield": 0.02,
                 "fcf_yield": 0.04,
                 "pe_ratio": 20.0,
@@ -450,8 +448,11 @@ def test_screener_snapshot_includes_latest_payout_and_cash_conversion() -> None:
 
     assert "total_payout_ratio" in snapshot.columns
     assert "cash_conversion_ratio" in snapshot.columns
+    assert {"fair_value", "upside", "pe_ratio_median"}.isdisjoint(snapshot.columns)
 
     row_a = snapshot.filter(pl.col("ticker") == "TICKA").row(0, named=True)
+    assert row_a["median_pe"] is None
+    assert row_a["median_fcf_yield"] is None
     # latest year had negative FCF -> payout null (not a stale 2023 ratio), CCR = -50/500
     assert row_a["total_payout_ratio"] is None
     assert row_a["cash_conversion_ratio"] == pd_approx(-0.1)

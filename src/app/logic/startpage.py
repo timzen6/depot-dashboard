@@ -41,7 +41,7 @@ def _check_watch_list_row(row: dict[str, str | int | float | None]) -> str | Non
     except (TypeError, ValueError):
         return None
 
-    gt_metrics = ["upside", "fcf_yield"]
+    gt_metrics = ["fcf_yield"]
     lt_metrics = ["pe_ratio", "price", "forward_pe"]
     all_metrics = gt_metrics + lt_metrics
     if metric not in all_metrics:
@@ -97,19 +97,15 @@ def check_watch_list(
                 "close",
                 "date",
                 "pe_ratio",
-                "fair_value",
                 "currency",
                 "forward_pe",
                 "fcf_yield",
             ]
         )
-        .with_columns(
-            (((pl.col("fair_value") / pl.col("close")) - 1) * 100).alias("upside"),
-            pl.col("fcf_yield") * 100,
-        )
+        .with_columns(pl.col("fcf_yield") * 100)
         .pipe(
             fx_engine.convert_multiple_to_target,
-            amount_cols=["close", "fair_value"],
+            amount_cols=["close"],
             source_currency_col="currency",
         )
     )

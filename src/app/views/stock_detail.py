@@ -6,6 +6,7 @@ Pure visualization functions using Plotly for interactive charts.
 import math
 from dataclasses import dataclass
 from datetime import date
+from typing import Any
 
 import plotly.express as px
 import plotly.graph_objects as go
@@ -238,73 +239,62 @@ def render_latest_price_info(
 
 
 def render_pe_ratio_chart(
-    df_price: pl.DataFrame, ticker: str, start_date: date | None = None
+    df_price: pl.DataFrame,
+    ticker: str,
+    start_date: date | None = None,
+    model_reference: dict[str, Any] | None = None,
 ) -> None:
-    """Render PE Ratio history chart.
-
-    Args:
-        df_price: Price data with columns [date, pe_ratio]
-        ticker: Stock ticker symbol for chart title
-    """
+    """Render P/E history with current, reliability-gated model reference lines."""
     if df_price.is_empty():
         st.warning(f"No price data available for {ticker}")
         return
-    df_price = (
-        df_price.select(["date", "pe_ratio"])
-        .with_columns(
-            pl.col("pe_ratio").median().alias("pe_ratio_median"),
-            pl.col("pe_ratio").quantile(0.25).alias("pe_ratio_lower_quartile"),
-            pl.col("pe_ratio").quantile(0.75).alias("pe_ratio_upper_quartile"),
-        )
-        .filter(pl.col("pe_ratio").is_not_null())
-        .unpivot(
-            index="date",
-            variable_name="metric",
-            value_name="value",
-        )
-        .with_columns(
-            pl.col("metric").replace(
-                {
-                    "pe_ratio": "P/E Ratio",
-                    "pe_ratio_median": "Median P/E",
-                    "pe_ratio_lower_quartile": "Lower Quartile P/E",
-                    "pe_ratio_upper_quartile": "Upper Quartile P/E",
-                }
-            )
-        )
+    df_price = df_price.select(["date", "pe_ratio"]).filter(
+        pl.col("pe_ratio").is_not_null() & pl.col("pe_ratio").is_finite()
     )
     if start_date:
         df_price = df_price.filter(pl.col("date") >= start_date)
+    if df_price.is_empty():
+        st.warning(f"No finite P/E data available for {ticker} in selected date range")
+        return
 
     fig = px.line(
         df_price,
         x="date",
-        y="value",
-        color="metric",
-        line_dash="metric",
-        title=f"{ticker} PE Ratio History",
-        labels={
-            "value": "P/E Ratio",
-            "date": "Date",
-        },
-        color_discrete_map={
-            "P/E Ratio": Colors.blue,
-            "Median P/E": COLOR_SCALE_GREEN_RED[2],
-            "Lower Quartile P/E": COLOR_SCALE_GREEN_RED[0],
-            "Upper Quartile P/E": COLOR_SCALE_GREEN_RED[4],
-        },
-        line_dash_map={
-            "P/E Ratio": "solid",
-            "Median P/E": "dash",
-            "Lower Quartile P/E": "dot",
-            "Upper Quartile P/E": "dot",
-        },
+        y="pe_ratio",
+        title=f"{ticker} P/E Ratio History",
+        labels={"pe_ratio": "P/E Ratio", "date": "Date"},
+        color_discrete_sequence=[Colors.blue],
     )
-    fig.update_layout(
-        template="plotly_white",
-        height=400,
-        legend_title_text="",
-    )
+    if model_reference is not None:
+        for key, label, color, dash in (
+            ("p20", "Current model P20 reference", COLOR_SCALE_GREEN_RED[0], "dot"),
+            ("p50", "Current model P50 reference", COLOR_SCALE_GREEN_RED[2], "dash"),
+            ("p80", "Current model P80 reference", COLOR_SCALE_GREEN_RED[4], "dot"),
+        ):
+            value = float(model_reference[key])
+            fig.add_hline(
+                y=value,
+                line_dash=dash,
+                line_color=color,
+                annotation_text=f"{label}: {value:.1f}x",
+                annotation_position="bottom right",
+            )
+        st.caption(
+            f"Current model references as of {model_reference['as_of_date']}: "
+            f"P20 {float(model_reference['p20']):.1f}x, "
+            f"P35 {float(model_reference['p35']):.1f}x, "
+            f"P50 {float(model_reference['p50']):.1f}x, "
+            f"P65 {float(model_reference['p65']):.1f}x, "
+            f"P80 {float(model_reference['p80']):.1f}x; "
+            f"{model_reference['observation_count']} monthly observations from "
+            f"{model_reference['report_count']} reports."
+        )
+    else:
+        st.caption(
+            "Current model references unavailable: reliable monthly history is insufficient "
+            "or tied."
+        )
+    fig.update_layout(template="plotly_white", height=400, legend_title_text="")
     st.plotly_chart(fig, use_container_width=True)
 
 
@@ -314,6 +304,7 @@ def render_fcf_yield_chart(
     fx_engine: FXEngine,
     start_date: date | None = None,
     use_log: bool = True,
+    model_reference: dict[str, Any] | None = None,
 ) -> None:
     if (
         df_price.is_empty()
@@ -369,13 +360,18 @@ def render_fcf_yield_chart(
         y_min = price_min - padding
         y_max = price_max + padding
 
-    median_yield = yield_stats.select(pl.col("fcf_yield").median()).item() * 100
+    median_yield = (
+        float(model_reference["model_p50"]) * 100 if model_reference is not None else None
+    )
     yield_min = yield_stats.select(pl.col("fcf_yield").min()).item() * 100
     yield_max = yield_stats.select(pl.col("fcf_yield").max()).item() * 100
     yield_range = yield_max - yield_min
     yield_padding = yield_range * 0.1
-    y2_min = max(min(yield_min, median_yield) - yield_padding, 0)
-    y2_max = max(yield_max + yield_padding, median_yield + yield_padding)
+    yield_range_values = [yield_min, yield_max]
+    if median_yield is not None:
+        yield_range_values.append(median_yield)
+    y2_min = max(min(yield_range_values) - yield_padding, 0)
+    y2_max = max(yield_range_values) + yield_padding
 
     latest_yield = df_price.tail(1).select(pl.col("fcf_yield")).item()
     current_yield = (
@@ -411,15 +407,15 @@ def render_fcf_yield_chart(
         ),
         secondary_y=True,
     )
-    # Median Line
-    fig.add_hline(
-        y=median_yield,
-        line_dash="dot",
-        line_color=Colors.amber,
-        annotation_text=f"Median: {median_yield:.1f}%",
-        annotation_position="bottom right",
-        secondary_y=True,
-    )
+    if median_yield is not None:
+        fig.add_hline(
+            y=median_yield,
+            line_dash="dot",
+            line_color=Colors.amber,
+            annotation_text=f"Current model P50 reference: {median_yield:.1f}%",
+            annotation_position="bottom right",
+            secondary_y=True,
+        )
 
     # Styling & Log Scale Logic
     fig.update_layout(
@@ -451,6 +447,22 @@ def render_fcf_yield_chart(
     latest_fx_reason = df_price.tail(1).select("close_EUR_reason").item()
     if latest_fx_reason:
         st.caption(f"Latest EUR price unavailable: {latest_fx_reason}")
+    if model_reference is not None:
+        st.caption(
+            f"Current model FCF yield references as of {model_reference['as_of_date']}: "
+            f"P20 {float(model_reference['p20']) * 100:.1f}%, "
+            f"P35 {float(model_reference['p35']) * 100:.1f}%, "
+            f"P50 {float(model_reference['p50']) * 100:.1f}%, "
+            f"P65 {float(model_reference['p65']) * 100:.1f}%, "
+            f"P80 {float(model_reference['p80']) * 100:.1f}%; "
+            f"{model_reference['observation_count']} monthly observations from "
+            f"{model_reference['report_count']} reports."
+        )
+    else:
+        st.caption(
+            "Current model FCF yield reference unavailable: reliable monthly history is "
+            "insufficient or tied."
+        )
     st.plotly_chart(fig, use_container_width=True)
 
 
@@ -477,7 +489,7 @@ def render_price_chart(
     if use_euro:
         df_price = fx_engine.convert_multiple_to_target(
             df_price,
-            amount_cols=["open", "high", "low", "close", "fair_value"],
+            amount_cols=["open", "high", "low", "close"],
             source_currency_col="currency",
             strict=True,
         )
@@ -489,21 +501,19 @@ def render_price_chart(
                 # add 200 day moving average
                 pl.col("close_EUR").rolling_mean(window_size=200).alias("MA200"),
                 pl.col("close_EUR").alias("Closing Price"),
-                pl.col("fair_value_EUR").alias("Fair Value"),
             )
         else:
             df_price = df_price.with_columns(
                 # add 200 day moving average
                 pl.col("close").rolling_mean(window_size=200).alias("MA200"),
                 pl.col("close").alias("Closing Price"),
-                pl.col("fair_value").alias("Fair Value"),
             )
         if start_date:
             df_price = df_price.filter(pl.col("date") >= start_date)
         fig = px.line(
             df_price,
             x="date",
-            y=["Closing Price", "MA200", "Fair Value"],
+            y=["Closing Price", "MA200"],
             title=f"{ticker} Closing Price History",
             labels={
                 "date": "Date",
@@ -853,7 +863,11 @@ def render_quality_chart(df_fund: pl.DataFrame) -> None:
         st.plotly_chart(fig_ma, use_container_width=True)
 
 
-def render_valuation_data(stock_data: StockData, fx_engine: FXEngine) -> None:
+def render_valuation_data(
+    stock_data: StockData,
+    fx_engine: FXEngine,
+    model_reference: dict[str, Any] | None = None,
+) -> None:
     """Render key valuation and fundamental metrics as Streamlit metrics."""
 
     df_price = stock_data.prices
@@ -861,14 +875,14 @@ def render_valuation_data(stock_data: StockData, fx_engine: FXEngine) -> None:
 
     latest_price_metrics = latest_price_metrics.pipe(
         fx_engine.convert_multiple_to_target,
-        amount_cols=["rolling_dividend_sum", "fair_value"],
+        amount_cols=["rolling_dividend_sum"],
         source_currency_col="currency",
         strict=True,
     )
     yearly_price_metrics = aggregate_yearly_price_metrics(
         df_price.pipe(
             fx_engine.convert_multiple_to_target,
-            amount_cols=["close", "dividend", "fair_value"],
+            amount_cols=["close", "dividend"],
             source_currency_col="currency",
             strict=True,
         )
@@ -879,9 +893,10 @@ def render_valuation_data(stock_data: StockData, fx_engine: FXEngine) -> None:
         sub_col1, sub_col2 = st.columns(2)
         with sub_col1:
             if "pe_ratio" in df_price.columns:
+                current_pe = latest_price_metrics.select("pe_ratio").item()
                 st.metric(
                     "Current P/E Ratio",
-                    f"{latest_price_metrics.select('pe_ratio').item():.1f}",
+                    f"{current_pe:.1f}" if current_pe is not None else "N/A",
                 )
         with sub_col2:
             latest_fcf_yield = latest_price_metrics.select("fcf_yield").item()
@@ -898,15 +913,14 @@ def render_valuation_data(stock_data: StockData, fx_engine: FXEngine) -> None:
                     f"{forward_pe:.1f}",
                 )
         with sub_col2:
-            if "fair_value_EUR" in latest_price_metrics.columns:
-                fair_value_eur = latest_price_metrics.select("fair_value_EUR").item()
-                st.metric(
-                    "Current Fair Value",
-                    f"{fair_value_eur:.0f} €" if fair_value_eur is not None else "N/A",
-                )
-                fair_value_reason = latest_price_metrics.select("fair_value_EUR_reason").item()
-                if fair_value_reason:
-                    st.caption(f"EUR unavailable: {fair_value_reason}")
+            median_pe = float(model_reference["model_p50"]) if model_reference is not None else None
+            st.metric(
+                "Model Median P/E",
+                f"{median_pe:.1f}x" if median_pe is not None else "N/A",
+                help="Current reliable five-year monthly model P50; curated anchors are not used.",
+            )
+            if model_reference is not None:
+                st.caption(f"Model reference as of {model_reference['as_of_date']}")
         with sub_col1:
             st.metric(
                 "Current Dividend Yield",

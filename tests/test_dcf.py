@@ -1,29 +1,33 @@
-"""Issue #84 — rDCF guardrails tests.
+"""Reverse DCF guardrail and reliable valuation-reference tests.
 
-Covers the three guardrails added to the Reverse DCF tool:
-- Cash conversion (constant / linear modes, backward compatibility)
-- Terminal PE plausibility check (Reverse Gordon Growth + edge cases)
-- Annual value distribution (11 bars)
-- Enriched DCFResult payload (pv_fcf, tv_share, terminal_pe_check) + JSON export
+Covers cash conversion, terminal P/E checks, value distributions, result payloads, and
+model-only median P/E handling. Scenario calculations must remain unchanged when descriptive
+median history is missing or invalid.
 """
 
 import json
 from dataclasses import asdict
+from datetime import date
 from typing import Any
 
 import polars as pl
 import pytest
 
+from src.analysis.valuation_baseline import BASELINE_SCHEMA, empty_baseline
+from src.app.logic.data_loader import DashboardData
 from src.app.logic.dcf import (
+    PRICE_COLS,
     CurrentStockData,
     DCFInputs,
     _project_cashflows,
     cc_soft_cap_warning,
     check_terminal_pe,
     compute_value_distribution,
+    extract_data,
     run_dcf_simulation,
     stack_value_distribution,
 )
+from src.app.views.dcf import _format_model_median_pe, _terminal_pe_default
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -62,6 +66,83 @@ def make_inputs(**overrides: Any) -> DCFInputs:
         "terminal_pe": 20.0,
     }
     return DCFInputs(**{**defaults, **overrides})
+
+
+def make_baseline(**overrides: Any) -> pl.DataFrame:
+    row: dict[str, Any] = {column: None for column in BASELINE_SCHEMA}
+    row.update(
+        {
+            "ticker": "TEST",
+            "metric": "pe_ratio",
+            "as_of_date": date(2026, 12, 22),
+            "p20": 18.0,
+            "p35": 20.0,
+            "p50": 23.0,
+            "p65": 26.0,
+            "p80": 29.0,
+            "observation_count": 60,
+            "first_observation_date": date(2021, 12, 31),
+            "last_observation_date": date(2026, 11, 30),
+            "report_count": 5,
+            "model_good": 18.0,
+            "model_fair": 23.0,
+            "model_reliable": True,
+            "curated_good": 7.0,
+            "curated_fair": 9.0,
+            "curated_rationale": "Synthetic curated anchor",
+            "curated_review_date": date(2026, 12, 1),
+            "curated_expiry_date": date(2027, 12, 1),
+            "curated_active": True,
+            "good": 7.0,
+            "fair": 9.0,
+            "anchor_source": "curated",
+        }
+    )
+    row.update(overrides)
+    return pl.DataFrame([row], schema=BASELINE_SCHEMA)
+
+
+def make_extract_dashboard(baselines: pl.DataFrame) -> DashboardData:
+    prices = pl.DataFrame(
+        [
+            {
+                "ticker": "TEST",
+                "date": date(2026, 12, 22),
+                "close": 50.0,
+                "currency": "USD",
+                "pe_ratio": 25.0,
+                "forward_pe": 20.0,
+                "median_pe": 999.0,
+            }
+        ]
+    )
+    fundamentals = pl.DataFrame(
+        [
+            {
+                "ticker": "TEST",
+                "date": date(2026, 12, 15),
+                "period_type": "annual",
+                "currency": "USD",
+                "revenue": 1000.0,
+                "net_income": 100.0,
+                "free_cash_flow": 90.0,
+                "diluted_average_shares": 100.0,
+                "roce": 0.15,
+                "net_profit_margin": 0.10,
+                "ebit_margin": 0.20,
+                "revenue_growth": 0.05,
+                "diluted_eps": 1.0,
+                "cash_conversion_ratio": 0.90,
+            }
+        ]
+    )
+    metadata = pl.DataFrame([{"ticker": "TEST", "sector": "Technology"}])
+    return DashboardData(
+        prices=prices,
+        fundamentals=fundamentals,
+        metadata=metadata,
+        valuation_baselines=baselines,
+    )
 
 
 def legacy_total_value(data: CurrentStockData, inputs: DCFInputs) -> float:
@@ -215,6 +296,79 @@ def test_check_terminal_pe_edge_non_positive_terminal_pe() -> None:
     assert check.implied_g is None
     assert check.implied_pe is None
     assert check.messages
+
+
+def test_check_terminal_pe_valid_median_describes_model_p50() -> None:
+    check = check_terminal_pe(20.0, 0.10, 1.0, 0.05, 20.0)
+    assert check.messages[0] == (
+        "For reference: this company's five-year monthly model median P/E (P50) is 20.0x. "
+        "Note: a high median P/E reflects past growth — a terminal P/E must be justifiable by "
+        "growth that can persist forever."
+    )
+
+
+@pytest.mark.parametrize("median_pe", [None, float("nan"), float("inf"), float("-inf"), 0.0, -10.0])
+def test_check_terminal_pe_invalid_median_preserves_calculations(
+    median_pe: float | None,
+) -> None:
+    reference = check_terminal_pe(20.0, 0.10, 1.0, 0.05, 20.0)
+    check = check_terminal_pe(20.0, 0.10, 1.0, 0.05, median_pe)
+
+    assert "N/A" in check.messages[0]
+    assert check.messages[1:] == reference.messages[1:]
+    assert check.status == reference.status
+    assert check.summary == reference.summary
+    assert check.implied_g == pytest.approx(reference.implied_g)
+    assert check.implied_pe == pytest.approx(reference.implied_pe)
+
+
+def test_run_dcf_simulation_allows_missing_model_median() -> None:
+    reference = run_dcf_simulation(make_stock_data(), make_inputs())
+    result = run_dcf_simulation(make_stock_data(median_pe=None), make_inputs())
+
+    assert result.total_value == pytest.approx(reference.total_value)
+    assert result.terminal_pe_check.implied_g == pytest.approx(
+        reference.terminal_pe_check.implied_g
+    )
+    assert result.terminal_pe_check.implied_pe == pytest.approx(
+        reference.terminal_pe_check.implied_pe
+    )
+    assert "N/A" in result.terminal_pe_check.messages[0]
+
+
+@pytest.mark.parametrize(("model_reliable", "expected"), [(True, 23.0), (False, None)])
+def test_extract_data_uses_only_reliable_model_p50(
+    model_reliable: bool, expected: float | None
+) -> None:
+    data = make_extract_dashboard(make_baseline(model_reliable=model_reliable))
+
+    result = extract_data("TEST", data)
+
+    assert result.median_pe == expected
+    assert "median_pe" not in PRICE_COLS
+
+
+def test_extract_data_without_model_baseline_has_no_median() -> None:
+    result = extract_data("TEST", make_extract_dashboard(empty_baseline()))
+    assert result.median_pe is None
+
+
+@pytest.mark.parametrize("median_pe", [None, float("nan"), float("inf"), float("-inf"), 0.0, -10.0])
+def test_model_median_view_displays_invalid_values_as_na(median_pe: float | None) -> None:
+    assert _format_model_median_pe(median_pe) == "N/A"
+
+
+@pytest.mark.parametrize("sector_pe", [None, float("nan"), float("inf"), float("-inf"), 0.0, -10.0])
+def test_terminal_pe_default_falls_back_from_invalid_sector(sector_pe: float | None) -> None:
+    data = make_stock_data(sector_pe=sector_pe, median_pe=20.0)
+    assert _terminal_pe_default(data) == 20.0
+
+
+def test_terminal_pe_default_priority_fallback_and_clamping() -> None:
+    assert _terminal_pe_default(make_stock_data(sector_pe=22.0, median_pe=20.0)) == 22.0
+    assert _terminal_pe_default(make_stock_data(sector_pe=None, median_pe=None)) == 15.0
+    assert _terminal_pe_default(make_stock_data(sector_pe=100.0)) == 50.0
+    assert _terminal_pe_default(make_stock_data(sector_pe=1.0)) == 5.0
 
 
 # ---------------------------------------------------------------------------

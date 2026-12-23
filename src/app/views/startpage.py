@@ -131,7 +131,7 @@ def render_stocks_to_watch_table(
 ) -> None:
     df_snapshot_pandas = (
         df_snapshot.pipe(assign_info_emojis, "sector", "country", "asset_type", "name")
-        .with_columns(pl.col("upside") * 100)
+        .with_columns(pl.col("median_fcf_yield") * 100)
         .to_pandas()
     )
 
@@ -152,8 +152,8 @@ def render_stocks_to_watch_table(
             "name",
             "info",
             "close",
-            "fair_value",
-            "upside",
+            "median_pe",
+            "median_fcf_yield",
             "pe_ratio",
             "forward_pe",
             "data_lag_days",
@@ -166,14 +166,17 @@ def render_stocks_to_watch_table(
             "name": st.column_config.TextColumn("Name", width="medium"),
             "info": st.column_config.TextColumn("Info", width="small"),
             "close": st.column_config.NumberColumn("Price €", format="%.1f"),
-            "fair_value": st.column_config.NumberColumn("Fair Value €", format="%.0f"),
-            "upside": st.column_config.ProgressColumn(
-                "💰 Upside",
-                min_value=-50,
-                max_value=50,
-                format="%.0f%%",
-                color="auto",
-                width="small",
+            "median_pe": st.column_config.NumberColumn(
+                "Model Median P/E",
+                format="%.1f",
+                help=(
+                    "Reliable five-year monthly model P50; unavailable for sparse or tied history."
+                ),
+            ),
+            "median_fcf_yield": st.column_config.NumberColumn(
+                "Model Median FCF Yield",
+                format="%.1f%%",
+                help="Reliable five-year monthly model P50; curated anchors are not substituted.",
             ),
             "close_30d": st.column_config.LineChartColumn(
                 "📈 30d Price Chart", width="medium", color="auto"
@@ -192,14 +195,6 @@ def render_watch_list_alert_tables(df_watch: pl.DataFrame) -> None:
         "ticker": st.column_config.TextColumn("Ticker", width="small"),
         "close_EUR": st.column_config.NumberColumn("Price €", format="%.1f"),
         "pe_ratio": st.column_config.NumberColumn("P/E Ratio", format="%.1f"),
-        "upside": st.column_config.ProgressColumn(
-            "💰 Upside",
-            min_value=-50,
-            max_value=50,
-            format="%.0f%%",
-            color="auto",
-            width="small",
-        ),
         "alert": st.column_config.TextColumn("Alert", width="medium"),
     }
     st.subheader("🔍 Stocks to Watch")
@@ -209,7 +204,6 @@ def render_watch_list_alert_tables(df_watch: pl.DataFrame) -> None:
             "ticker",
             "close_EUR",
             "pe_ratio",
-            "upside",
             "alert",
         ]
         st.subheader("Buy or Increase Positions")

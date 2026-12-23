@@ -1,9 +1,17 @@
+"""Reverse DCF cash-flow projections and terminal-P/E guardrails.
+
+`extract_data` supplies reliable model-only P/E history; `run_dcf_simulation` keeps scenario
+math independent of missing descriptive medians.
+"""
+
+import math
 from collections.abc import Generator
 from dataclasses import dataclass
 from typing import Any, Literal
 
 import polars as pl
 
+from src.analysis.valuation_baseline import reliable_model_references
 from src.app.logic.data_loader import DashboardData
 from src.core.domain_models import Sector
 
@@ -70,7 +78,7 @@ class CurrentStockData:
     mean_cash_conversion_ratio: float
     current_price: float
     current_pe: float
-    median_pe: float
+    median_pe: float | None
     sector_pe: float
 
 
@@ -119,7 +127,6 @@ PRICE_COLS = [
     "currency",
     "pe_ratio",
     "forward_pe",
-    "median_pe",
 ]
 FUND_COLS = [
     "ticker",
@@ -158,7 +165,15 @@ def extract_data(ticker: str, data: DashboardData) -> CurrentStockData:
         .tail(1)
         .select(FUND_COLS)
     )
-    median_pe = prices_last.select("median_pe").item()
+    model_references = (
+        reliable_model_references(data.valuation_baselines, "pe_ratio")
+        .filter(pl.col("ticker") == ticker)
+        .sort("as_of_date")
+        .tail(1)
+    )
+    median_pe = (
+        model_references.select("model_p50").item() if not model_references.is_empty() else None
+    )
     mean_cash_conversion_ratio = (
         data.fundamentals.filter((pl.col("ticker") == ticker) & (pl.col("period_type") == "annual"))
         .select("cash_conversion_ratio")
@@ -285,7 +300,7 @@ def check_terminal_pe(
     discount_rate: float,
     cc_10: float,
     growth_10y: float,
-    median_pe_ttm: float,
+    median_pe_ttm: float | None,
 ) -> TerminalPECheck:
     """Reverse Gordon Growth plausibility check for the equity-based Terminal Value.
 
@@ -293,10 +308,14 @@ def check_terminal_pe(
     => g_implied = (terminal_pe * r - cc_10) / (terminal_pe + cc_10).
     Because TV is equity-based, r is the Cost of Equity / hurdle rate (discount_rate).
     """
+    if median_pe_ttm is not None and math.isfinite(median_pe_ttm) and median_pe_ttm > 0:
+        median_reference = f"{median_pe_ttm:.1f}x"
+    else:
+        median_reference = "N/A (reliable model history is unavailable)"
     messages: list[str] = [
-        f"For reference: this company's historical median PE (TTM) is {median_pe_ttm:.1f}x. "
-        "Note: a high median PE reflects past growth — a terminal PE must be justifiable by "
-        "growth that can persist forever."
+        f"For reference: this company's five-year monthly model median P/E (P50) is "
+        f"{median_reference}. Note: a high median P/E reflects past growth — a terminal P/E "
+        "must be justifiable by growth that can persist forever."
     ]
     if terminal_pe <= 0:
         return TerminalPECheck(

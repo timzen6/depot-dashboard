@@ -1,8 +1,15 @@
+"""Build JSON-ready LLM context through `ContextBuilder`.
+
+Valuation exports use reliable model-only P/E P50 references and preserve numeric nulls;
+other categories retain legacy string-sentinel sanitization.
+"""
+
 from typing import Any
 
 import polars as pl
 
 from src.analysis.fx import FXEngine
+from src.analysis.valuation_baseline import reliable_model_references
 from src.app.logic.data_loader import DashboardData
 from src.app.logic.entry import calculate_volatility_metrics
 
@@ -20,10 +27,13 @@ METRIC_DESCRIPTIONS = {
         ),
     },
     "valuations": {
-        "median_pe_ttm": ("Median P/E over the last 5 years."),
-        "fair_value": (
-            "Intrinsic value estimate: Current TTM EPS * 5-Year Median P/E "
-            "(excluding outliers > 250)."
+        "pe_ratio_ttm": (
+            "Current P/E using TTM fundamentals when available; the legacy _ttm key may "
+            "reflect annual fallback."
+        ),
+        "median_pe_ttm": (
+            "Reliable five-year monthly model P/E P50; null when model history is insufficient. "
+            "The legacy _ttm key may reflect annual fallback in underlying observations."
         ),
         "pegy_ratio": (
             "Valuation/Growth adjustment: Forward P/E / (Implied EPS Growth % + Dividend Yield %)."
@@ -56,8 +66,8 @@ METRIC_DESCRIPTIONS = {
     },
     "sources": {
         "ttm_vs_annual": (
-            "Metrics prioritize Trailing Twelve Months (TTM) data; "
-            "falls back to Annual if TTM unavailable."
+            "Legacy _ttm keys prioritize Trailing Twelve Months (TTM) data but may reflect "
+            "annual fallback when TTM is unavailable."
         )
     },
 }
@@ -68,8 +78,8 @@ class ContextBuilder:
         self.dashboard_data = dashboard_data
         self.fx_engine = fx_engine
 
-    def _sanitize(self, data: pl.DataFrame) -> pl.DataFrame:
-        """Sanitize DataFrame for LLM context export."""
+    def _sanitize(self, data: pl.DataFrame, *, preserve_nulls: bool = False) -> pl.DataFrame:
+        """Sanitize for export, optionally retaining numeric nulls for valuation metrics."""
         float_cols = [col for col, dtype in data.schema.items() if dtype == pl.Float64]
         date_cols = [col for col, dtype in data.schema.items() if dtype == pl.Date]
 
@@ -78,7 +88,15 @@ class ContextBuilder:
             exprs.append(pl.col(col).dt.strftime("%Y-%m-%d").fill_null("N/A").alias(col))
 
         for col in float_cols:
-            exprs.append(pl.col(col).round(3).fill_null("N/A").alias(col))
+            if preserve_nulls:
+                exprs.append(
+                    pl.when(pl.col(col).is_finite())
+                    .then(pl.col(col).round(3))
+                    .otherwise(pl.lit(None, dtype=pl.Float64))
+                    .alias(col)
+                )
+            else:
+                exprs.append(pl.col(col).round(3).fill_null("N/A").alias(col))
         if exprs:
             data = data.with_columns(exprs)
         return data
@@ -130,15 +148,29 @@ class ContextBuilder:
         return export_prices
 
     def get_valuations(self, tickers: list[str]) -> dict[str, Any]:
-        export_valuations = (
-            (
-                self.dashboard_data.prices.filter(pl.col("ticker").is_in(tickers))
-                .group_by("ticker")
-                .last()
+        latest_prices = (
+            self.dashboard_data.prices.filter(pl.col("ticker").is_in(tickers))
+            .group_by("ticker")
+            .last()
+            .select(
+                "ticker",
+                "date",
+                "close",
+                "currency",
+                "pe_ratio",
+                "fcf_yield",
+                "dividend_yield",
+                "forward_pe",
             )
+        )
+        model_medians = reliable_model_references(
+            self.dashboard_data.valuation_baselines, "pe_ratio"
+        ).select("ticker", pl.col("model_p50").alias("model_median_pe"))
+        export_valuations = (
+            latest_prices.join(model_medians, on="ticker", how="left")
             .pipe(
                 self.fx_engine.convert_multiple_to_target,
-                amount_cols=["close", "fair_value"],
+                amount_cols=["close"],
                 source_currency_col="currency",
                 strict=True,
             )
@@ -149,12 +181,12 @@ class ContextBuilder:
                 "close_EUR",
                 "close_EUR_reason",
                 "pe_ratio",
-                "median_pe",
+                pl.col("model_median_pe").alias("median_pe"),
                 "fcf_yield",
                 "dividend_yield",
                 "forward_pe",
             )
-            .pipe(self._sanitize)
+            .pipe(self._sanitize, preserve_nulls=True)
             .rename(
                 {
                     "pe_ratio": "pe_ratio_ttm",

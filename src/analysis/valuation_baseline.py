@@ -112,6 +112,37 @@ def empty_baseline() -> pl.DataFrame:
     return pl.DataFrame(schema=BASELINE_SCHEMA)
 
 
+def reliable_model_references(baselines: pl.DataFrame, metric: Metric) -> pl.DataFrame:
+    """Select reliable model-only references; curated anchors never participate.
+
+    A missing row means the descriptive P50 is unavailable because the model sample is
+    sparse, tied, or invalid. FCF P50 remains signed; P/E P50 must be positive.
+    """
+    valid_p50 = pl.col("p50").is_finite()
+    if metric == "pe_ratio":
+        valid_p50 &= pl.col("p50") > 0
+    return (
+        baselines.filter(
+            (pl.col("metric") == metric) & pl.col("model_reliable").fill_null(False) & valid_p50
+        )
+        .select(
+            "ticker",
+            "as_of_date",
+            "p20",
+            "p35",
+            "p50",
+            "p65",
+            "p80",
+            "observation_count",
+            "first_observation_date",
+            "last_observation_date",
+            "report_count",
+            pl.col("p50").alias("model_p50"),
+        )
+        .sort("ticker")
+    )
+
+
 def _max_fundamental_age_days(source: str) -> int | None:
     if source == "TTM":
         return MAX_TTM_FUNDAMENTAL_AGE_DAYS

@@ -8,6 +8,7 @@ and strict EUR/native behavior. `app_harness` builds data; `mock_app_data` insta
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
+from typing import Any
 
 import polars as pl
 import pytest
@@ -16,6 +17,7 @@ import src.app.logic.data_loader as data_loader_module
 import src.config.landing_page as landing_page_module
 import src.core.etf_loader as etf_loader_module
 from src.analysis.fx import FXEngine
+from src.analysis.valuation_baseline import BASELINE_SCHEMA
 from src.app.logic.data_loader import DashboardData
 from src.config.landing_page import (
     AlertDefinition,
@@ -59,10 +61,8 @@ def _price_row(ticker: str, day: date, index: int) -> dict[str, object]:
         "currency": "USD",
         "pe_ratio": 20.0 + index % 5,
         "forward_pe": 18.0,
-        "median_pe": 20.0,
         "fcf_yield": 0.05,
         "dividend_yield": 0.02,
-        "fair_value": 120.0,
         "data_lag_days": 5,
         "valuation_source": "TTM",
         "peg_ratio": 1.2,
@@ -101,10 +101,8 @@ def _prices() -> pl.DataFrame:
                 "currency": "AUD",
                 "pe_ratio": -5.0,
                 "forward_pe": None,
-                "median_pe": None,
                 "fcf_yield": None,
                 "dividend_yield": None,
-                "fair_value": None,
                 "data_lag_days": 200,
                 "valuation_source": "N/A",
                 "peg_ratio": None,
@@ -114,6 +112,65 @@ def _prices() -> pl.DataFrame:
         )
         negative_rows.append(row)
     return pl.DataFrame([*rows, *negative_rows])
+
+
+def _baseline_row(
+    metric: str,
+    current_value: float,
+    quantiles: tuple[float, float, float, float, float],
+    good: float,
+    fair: float,
+    status: str,
+) -> dict[str, Any]:
+    row: dict[str, Any] = {column: None for column in BASELINE_SCHEMA}
+    row.update(
+        {
+            "ticker": "TEST",
+            "metric": metric,
+            "as_of_date": date(2026, 12, 31),
+            "price_date": date(2026, 12, 31),
+            "price_currency": "USD",
+            "current_value": current_value,
+            "current_report_date": date(2026, 12, 15),
+            "current_source": "TTM",
+            "current_data_lag_days": 16,
+            "current_currency": "USD",
+            "metadata_scale_mismatch": False,
+            **dict(zip(("p20", "p35", "p50", "p65", "p80"), quantiles, strict=True)),
+            "observation_count": 36,
+            "first_observation_date": date(2024, 1, 31),
+            "last_observation_date": date(2026, 12, 31),
+            "report_count": 3,
+            "model_good": good,
+            "model_fair": fair,
+            "model_reliable": True,
+            "curated_active": False,
+            "good": good,
+            "fair": fair,
+            "anchor_source": "model",
+            "current_eligible": True,
+            "status": status,
+            "diagnostic_flags": [],
+        }
+    )
+    return row
+
+
+def _valuation_baselines() -> pl.DataFrame:
+    return pl.DataFrame(
+        [
+            _baseline_row("pe_ratio", 24.0, (18.0, 19.0, 20.0, 22.0, 24.0), 19.0, 20.0, "outside"),
+            _baseline_row(
+                "fcf_yield",
+                0.05,
+                (0.03, 0.035, 0.04, 0.045, 0.05),
+                0.045,
+                0.04,
+                "good",
+            ),
+        ],
+        schema=BASELINE_SCHEMA,
+    )
 
 
 def _fundamentals() -> pl.DataFrame:
@@ -267,6 +324,7 @@ def app_harness(tmp_path: Path) -> AppHarness:
             prices=_prices(),
             fundamentals=_fundamentals(),
             metadata=_metadata(),
+            valuation_baselines=_valuation_baselines(),
         ),
         config=config,
         portfolio=portfolio,

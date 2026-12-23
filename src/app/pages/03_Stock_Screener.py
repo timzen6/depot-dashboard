@@ -77,6 +77,7 @@ def render_dashboard_content(
         filtered_metadata,
         fx_engine,
         selected_tickers,
+        dashboard_data.valuation_baselines,
     )
     plot_selection = render_stats_table(df_prices_latest)
 

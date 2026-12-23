@@ -179,8 +179,6 @@ def _calculate_metrics(
             fundamentals_quarterly,
         )
         logger.info("Calculated valuation metrics for price data")
-        prices = metrics_engine.calculate_fair_value_history(prices, fundamentals, years=5)
-        logger.info("Calculated fair value history for price data")
 
     return prices, fundamentals
 

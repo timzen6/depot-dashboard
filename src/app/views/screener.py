@@ -216,9 +216,9 @@ def render_stats_table(df_prices_latest: pl.DataFrame) -> list[str]:
     """Render table with in-depth analysis statistics"""
     df_prices_pandas = df_prices_latest.with_columns(
         # convert percentages
-        (pl.col("upside") * 100).round(2).alias("upside"),
         (pl.col("revenue_growth") * 100).round(2).alias("revenue_growth"),
         (pl.col("fcf_yield") * 100).round(2).alias("fcf_yield"),
+        (pl.col("median_fcf_yield") * 100).round(2).alias("median_fcf_yield"),
         (pl.col("ebit_margin") * 100).round(2).alias("ebit_margin"),
         (pl.col("roce") * 100).round(2).alias("roce"),
         (pl.col("total_payout_ratio") * 100).round(1).alias("total_payout_ratio"),
@@ -259,8 +259,9 @@ def render_stats_table(df_prices_latest: pl.DataFrame) -> list[str]:
             "data_lag_days",
             "pe_ratio",
             "forward_pe",
-            "pe_ratio_median",
+            "median_pe",
             "fcf_yield",
+            "median_fcf_yield",
             "roce",
             "ebit_margin",
             "total_payout_ratio",
@@ -284,14 +285,6 @@ def render_stats_table(df_prices_latest: pl.DataFrame) -> list[str]:
             "close_30d": st.column_config.LineChartColumn(
                 "📈 30d Price Chart", width="medium", color="auto"
             ),
-            "upside": st.column_config.ProgressColumn(
-                "💰 Upside (Fair Value)",
-                min_value=-50,
-                max_value=50,
-                format="%.0f%%",
-                color="auto",
-                width="small",
-            ),
             "roce": st.column_config.ProgressColumn(
                 "💎 ROCE",
                 min_value=0,
@@ -309,6 +302,11 @@ def render_stats_table(df_prices_latest: pl.DataFrame) -> list[str]:
                 width="small",
             ),
             "fcf_yield": st.column_config.NumberColumn("💰 FCF Yield", format="%.1f%%"),
+            "median_fcf_yield": st.column_config.NumberColumn(
+                "📊 Model Median FCF Yield",
+                format="%.1f%%",
+                help="Reliable five-year monthly model P50; null when history is insufficient.",
+            ),
             "total_payout_ratio": st.column_config.NumberColumn(
                 "💸 Total Payout",
                 format="%.0f%%",
@@ -324,7 +322,11 @@ def render_stats_table(df_prices_latest: pl.DataFrame) -> list[str]:
             "pegy_ratio": st.column_config.NumberColumn("💰 PEGY Ratio", format="%.1f"),
             "forward_pe": st.column_config.NumberColumn("💰 Fwd P/E", format="%.1f"),
             "peg_ratio": st.column_config.NumberColumn("💰 PEG Ratio", format="%.1f"),
-            "pe_ratio_median": st.column_config.NumberColumn("📊 P/E Median", format="%.1f"),
+            "median_pe": st.column_config.NumberColumn(
+                "📊 Model Median P/E",
+                format="%.1f",
+                help="Reliable five-year monthly model P50; null when history is insufficient.",
+            ),
             "close": st.column_config.NumberColumn("💶 Price (EUR)", format="%.2f"),
             "close_fx_reason": st.column_config.TextColumn("EUR FX status"),
             "revenue_growth": st.column_config.NumberColumn("🚀 Revenue Growth", format="%.0f%%"),
