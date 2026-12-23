@@ -45,6 +45,18 @@ test *args:
 app:
     uv run streamlit run src/app/00_Startpage.py
 
+# Inspect configured Parquet schemas without modifying local data
+inspect-schema:
+    uv run python -m src.inspection schema
+
+# Summarize configured and observed currencies without modifying local data
+inspect-currency:
+    uv run python -m src.inspection currency
+
+# Summarize portfolios and configured defaults without modifying local data
+inspect-portfolio:
+    uv run python -m src.inspection portfolio
+
 # Bundle project docs into a Markdown payload and copy to clipboard (global devkit CLI)
 get-context:
     devkit context

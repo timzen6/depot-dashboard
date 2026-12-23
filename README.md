@@ -27,7 +27,7 @@ This project was built to solve complex data engineering problems common in both
 Dealing with mixed-frequency data (Quarterly Reports vs. Annual Reports vs. Daily Prices) is non-trivial.
 * **The Challenge:** Calculating "Trailing Twelve Months" (TTM) metrics when data is sparse or reporting periods shift.
 * **The Solution:** Implemented a **Coalescing Logic** in Polars that intelligently merges annual and quarterly data.
-* **Observability:** To prevent decisions on stale data, the engine calculates and visualizes **"Data Age"**. Just like checking a sensor's heartbeat, the system flags if fundamental data is older than expected (e.g., >100 days).
+* **Observability:** Price, fundamentals, and FX freshness rules are defined beside their calculations in the [valuation baseline](src/analysis/valuation_baseline.py) and [FX engine](src/analysis/fx.py), with boundary tests preserving their behavior.
 
 ### 2. Strict Schema Validation (The Gatekeeper) 🛡️
 Financial APIs (`yfinance`) are notoriously unstable—fields disappear or change types.
@@ -63,7 +63,7 @@ A focus on Separation of Concerns (SoC) and modularity:
 ```text
 .
 ├── config/                 # YAML configs (Declarative Strategy Definitions)
-├── data/                   # Local Data Lake (prod/staging)
+├── data/                   # Local Parquet lake (configured paths)
 ├── src/
 │   ├── analysis/           # Financial Math & Metrics (Pure Functions)
 │   ├── app/                # Streamlit UI (View Layer)
@@ -91,8 +91,8 @@ This project uses `uv` for blazing fast dependency management and `just` for tas
 Clone & Sync:
 
 ```bash
-git clone https://github.com/timzen6/quality-core.git
-cd quality-core
+git clone https://github.com/timzen6/depot-dashboard.git
+cd depot-dashboard
 uv sync  # Installs virtual env and dependencies
 ```
 
@@ -113,7 +113,8 @@ just app
 Run `uv run just --list` to see all recipes with their descriptions:
 
 ```bash
-just pc              # pre-commit on all files (ruff, ruff-format, mypy, ...)
+just pc              # pre-commit hooks (ruff, formatting, secret scanning, ...)
+just verify          # Ruff, formatting, strict MyPy, and tests
 just meta --full     # update asset metadata for all tickers
 just etl --full      # metadata + prices + fundamentals ETL
 just snapshot        # create compressed data snapshots
@@ -129,7 +130,7 @@ just pr-diff         # pre-commit, then PR diff report against the base branch (
 The codebase enforces strict standards to ensure maintainability (simulating a long-term industrial project lifecycle).
 
 ```bash
-just pc  # Runs pre-commit on all files: ruff (linting), ruff-format, mypy (strict type checking), ...
+just verify  # Runs Ruff, formatting, strict MyPy, and the complete test suite
 ```
 
 ## 📝 License

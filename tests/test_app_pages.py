@@ -1,0 +1,332 @@
+"""Headless integration coverage for the read-only Streamlit core pages.
+
+These tests guard rendering, widgets, negative/missing metrics, and DCF scenario inputs.
+They also verify strict FX gaps and EUR/native toggles without changing timing or limit semantics.
+`run_page` is the main entry point; `tests/conftest.py` supplies isolated synthetic data.
+"""
+
+from pathlib import Path
+
+import pandas as pd
+import polars as pl
+import pytest
+from streamlit.testing.v1 import AppTest
+
+import src.app.logic.dcf as dcf_logic
+from src.app.logic.dcf import CurrentStockData, DCFInputs, DCFResult
+from tests.conftest import AppHarness
+
+ROOT = Path(__file__).parents[1]
+APP_DIR = ROOT / "src" / "app"
+
+
+def run_page(page: str, *, select_first_stock: bool = False) -> AppTest:
+    at = AppTest.from_file(APP_DIR / page, default_timeout=30)
+    if select_first_stock:
+        at.session_state["entry_analysis_selection"] = {"selection": {"rows": [0]}}
+    at.run()
+    assert_clean(at)
+    return at
+
+
+def assert_clean(at: AppTest) -> None:
+    assert not at.exception, [exception.value for exception in at.exception]
+
+
+def widget_label(widget: object) -> str:
+    return str(getattr(widget, "label", ""))
+
+
+def use_single_holding(harness: AppHarness, ticker: str = "TEST") -> None:
+    harness.portfolio.positions = [
+        position for position in harness.portfolio.positions if position.ticker == ticker
+    ]
+
+
+def status_table(at: AppTest) -> pd.DataFrame:
+    return next(
+        dataframe.value for dataframe in at.dataframe if "price_currency" in dataframe.value.columns
+    )
+
+
+def limit_table(at: AppTest) -> pd.DataFrame:
+    return next(
+        dataframe.value
+        for dataframe in at.dataframe
+        if {"current", "safe"}.issubset(dataframe.value.columns)
+    )
+
+
+@pytest.mark.parametrize(
+    ("page", "expected_title"),
+    [
+        ("00_Startpage.py", "Quality Core Dashboard"),
+        ("pages/01_Overview.py", "Quality Core"),
+        ("pages/02_Asset_Detail.py", "TEST - Test Corp"),
+        ("pages/03_Stock_Screener.py", "Stock Screener"),
+        ("pages/04_Entry_Analysis.py", "Entry Level Analysis"),
+        ("pages/05_LLM_Context.py", "LLM Context Export"),
+        ("pages/06_Reverse_DCF_Simulation.py", "Reverse DCF Simulation"),
+    ],
+)
+def test_core_pages_initial_render(
+    mock_app_data: AppHarness,
+    page: str,
+    expected_title: str,
+) -> None:
+    at = run_page(page)
+
+    assert any(expected_title in title.value for title in at.title)
+
+
+def test_startpage_price_alarm_toggle(mock_app_data: AppHarness) -> None:
+    at = run_page("00_Startpage.py")
+    show_all = next(toggle for toggle in at.toggle if widget_label(toggle) == "Show All")
+
+    show_all.set_value(True).run()
+
+    assert_clean(at)
+    assert show_all.value is True
+    assert any("portfolio_name" in dataframe.value.columns for dataframe in at.dataframe)
+
+
+def test_overview_time_range_control(mock_app_data: AppHarness) -> None:
+    at = run_page("pages/01_Overview.py")
+    time_range = at.pills(key="portfolio_chart_all_time_select")
+
+    time_range.set_value("1Y").run()
+
+    assert_clean(at)
+    assert not at.error
+    assert time_range.value == "1Y"
+    assert any(metric.label == "Current Value" for metric in at.metric)
+
+
+def test_asset_detail_negative_missing_metrics_and_native_prices(
+    mock_app_data: AppHarness,
+) -> None:
+    at = run_page("pages/02_Asset_Detail.py")
+    headers = {subheader.value for subheader in at.subheader}
+    assert {
+        "💰 Valuation Metrics",
+        "💎 Quality Metrics",
+        "🚀 Growth Metrics",
+        "🏥 Health Metrics",
+        "📊 Analyst Estimates: Forward Looking",
+    }.issubset(headers)
+
+    ticker_select = next(
+        selectbox for selectbox in at.selectbox if widget_label(selectbox) == "Select Ticker"
+    )
+
+    ticker_select.select("Z_NEGATIVE").run()
+
+    assert_clean(at)
+    assert "Z_NEGATIVE" in at.title[0].value
+    latest_close = next(metric for metric in at.metric if metric.label == "Latest Close (EUR)")
+    assert latest_close.value == "N/A"
+    assert any("Latest Close (native)" in caption.value for caption in at.caption)
+    assert any("No fundamental data available" in info.value for info in at.info)
+
+
+def test_screener_sector_filter_and_clear(mock_app_data: AppHarness) -> None:
+    at = run_page("pages/03_Stock_Screener.py")
+    sector_filter = next(
+        multiselect
+        for multiselect in at.multiselect
+        if widget_label(multiselect) == "Select sectors"
+    )
+
+    sector_filter.set_value(["Technology"]).run()
+
+    assert_clean(at)
+    assert at.dataframe[0].value["ticker"].tolist() == ["TEST"]
+
+    clear_filters = next(button for button in at.button if button.label == "Clear Filters")
+    clear_filters.click().run()
+
+    assert_clean(at)
+    assert set(at.dataframe[0].value["ticker"]) == {"TEST", "Z_NEGATIVE"}
+
+
+def test_entry_eur_native_toggle_and_chart_controls(mock_app_data: AppHarness) -> None:
+    use_single_holding(mock_app_data)
+    at = run_page("pages/04_Entry_Analysis.py", select_first_stock=True)
+    currency_toggle = next(
+        toggle
+        for toggle in at.toggle
+        if widget_label(toggle) == "Show prices in EUR (off = native currency)"
+    )
+    assert currency_toggle.value is True
+    eur_status = status_table(at)
+    eur_limits = limit_table(at)
+    assert eur_status["price_currency"].tolist() == ["EUR"]
+
+    currency_toggle.set_value(False).run()
+
+    assert_clean(at)
+    native_status = status_table(at)
+    assert native_status["price_currency"].tolist() == ["USD"]
+    assert eur_status["z_score"].tolist() == native_status["z_score"].tolist()
+    assert eur_status["trend_dist"].tolist() == native_status["trend_dist"].tolist()
+    assert eur_status["valuation_rank"].tolist() == native_status["valuation_rank"].tolist()
+    native_limits = limit_table(at)
+    for column in ["safe", "balanced", "aggressive"]:
+        assert (
+            eur_limits[column].iloc[0].split(" (-")[1]
+            == native_limits[column].iloc[0].split(" (-")[1]
+        )
+
+    comprehensive = next(
+        toggle
+        for toggle in at.toggle
+        if widget_label(toggle) == "View Comprehensive Trend Analysis Charts"
+    )
+    comprehensive.set_value(True).run()
+    assert_clean(at)
+
+    observation_period = next(
+        radio for radio in at.radio if widget_label(radio) == "Observation Period"
+    )
+    observation_period.set_value("6 Months").run()
+    assert_clean(at)
+
+
+def test_entry_strict_eur_gap_keeps_native_metrics(mock_app_data: AppHarness) -> None:
+    use_single_holding(mock_app_data, ticker="Z_NEGATIVE")
+    at = run_page("pages/04_Entry_Analysis.py", select_first_stock=True)
+
+    eur_status = status_table(at)
+    assert eur_status["price_currency"].tolist() == ["EUR"]
+    assert pd.isna(eur_status["price"].iloc[0])
+    assert pd.notna(eur_status["z_score"].iloc[0])
+    eur_limits = limit_table(at)
+    assert eur_limits["current"].tolist() == ["N/A"]
+    assert "unsupported currency AUD" in eur_limits["fx_reason"].iloc[0]
+
+    currency_toggle = next(
+        toggle
+        for toggle in at.toggle
+        if widget_label(toggle) == "Show prices in EUR (off = native currency)"
+    )
+    currency_toggle.set_value(False).run()
+
+    assert_clean(at)
+    native_status = status_table(at)
+    assert native_status["price_currency"].tolist() == ["AUD"]
+    assert pd.notna(native_status["price"].iloc[0])
+    assert eur_status["z_score"].tolist() == native_status["z_score"].tolist()
+    assert eur_status["trend_dist"].tolist() == native_status["trend_dist"].tolist()
+    assert eur_status["valuation_rank"].tolist() == native_status["valuation_rank"].tolist()
+    assert limit_table(at)["current"].iloc[0] != "N/A"
+
+
+def test_llm_context_selection_controls(mock_app_data: AppHarness) -> None:
+    at = run_page("pages/05_LLM_Context.py")
+    select_all = next(
+        toggle
+        for toggle in at.toggle
+        if widget_label(toggle) == "Select all tickers from the filtered portfolios"
+    )
+
+    select_all.set_value(False).run()
+    assert_clean(at)
+    assert select_all.value is False
+
+    info_select = next(
+        multiselect
+        for multiselect in at.multiselect
+        if widget_label(multiselect) == "Select the types of information to include in the export:"
+    )
+    info_select.set_value([]).run()
+    assert_clean(at)
+    assert info_select.value == []
+
+
+def test_reverse_dcf_scenario_controls(
+    mock_app_data: AppHarness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[DCFInputs] = []
+    real_run = dcf_logic.run_dcf_simulation
+
+    def recording_run(data: CurrentStockData, inputs: DCFInputs) -> DCFResult:
+        calls.append(inputs)
+        return real_run(data, inputs)
+
+    monkeypatch.setattr(dcf_logic, "run_dcf_simulation", recording_run)
+    use_single_holding(mock_app_data)
+    at = run_page("pages/06_Reverse_DCF_Simulation.py", select_first_stock=True)
+    margin_mode = next(
+        control for control in at.segmented_control if widget_label(control) == "Profit Margin Mode"
+    )
+
+    margin_mode.set_value("linear").run()
+    assert_clean(at)
+    assert "Projected Profit Margin in 5 Years" in [slider.label for slider in at.slider]
+
+    cc_mode = next(
+        control
+        for control in at.segmented_control
+        if widget_label(control) == "Cash Conversion Mode"
+    )
+    cc_mode.set_value("linear").run()
+    assert_clean(at)
+    assert "Projected Cash Conversion in 5 Years" in [slider.label for slider in at.slider]
+
+    next(
+        slider for slider in at.slider if slider.label == "Projected Profit Margin in 5 Years"
+    ).set_value(20.0).run()
+    next(
+        slider for slider in at.slider if slider.label == "Projected Profit Margin in 10 Years"
+    ).set_value(30.0).run()
+    next(
+        slider for slider in at.slider if slider.label == "Projected Cash Conversion in 5 Years"
+    ).set_value(70.0).run()
+    calls.clear()
+    next(
+        slider for slider in at.slider if slider.label == "Projected Cash Conversion in 10 Years"
+    ).set_value(110.0).run()
+
+    assert_clean(at)
+    assert calls
+    inputs = calls[0]
+    assert inputs.projected_margin_5y == pytest.approx(0.20)
+    assert inputs.projected_margin_10y == pytest.approx(0.30)
+    assert inputs.projected_cc_5y == pytest.approx(0.70)
+    assert inputs.projected_cc_10y == pytest.approx(1.10)
+    assert inputs.cc_mode == "linear"
+
+    granularity = next(
+        control for control in at.segmented_control if widget_label(control) == "Granularity"
+    )
+    granularity.set_value("buckets").run()
+    assert_clean(at)
+    assert granularity.value == "buckets"
+
+    x_axis = next(
+        multiselect
+        for multiselect in at.multiselect
+        if widget_label(multiselect) == "Select variables to vary on X-Axis"
+    )
+    x_axis.set_value(["discount_rate"]).run()
+    assert_clean(at)
+    at.number_input(key="n_scen_1").set_value(3).run()
+    assert_clean(at)
+    assert at.number_input(key="n_scen_1").value == 3
+
+
+def test_reverse_dcf_negative_defaults_are_clamped(mock_app_data: AppHarness) -> None:
+    use_single_holding(mock_app_data)
+    mock_app_data.data.fundamentals = mock_app_data.data.fundamentals.with_columns(
+        pl.lit(-0.20).alias("net_profit_margin"),
+        pl.lit(-0.20).alias("revenue_growth"),
+        pl.lit(-0.20).alias("cash_conversion_ratio"),
+    )
+
+    at = run_page("pages/06_Reverse_DCF_Simulation.py", select_first_stock=True)
+
+    slider_values = {slider.label: slider.value for slider in at.slider}
+    assert slider_values["Profit Margin (constant from Year 5)"] == 0.0
+    assert slider_values["Projected Revenue Growth Rate in 5 Years"] == 0.0
+    assert slider_values["Constant Cash Conversion (Years 1–10)"] == 0.0

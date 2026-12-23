@@ -23,7 +23,8 @@
         { "action": "edit", "resource": "**/.git/**", "effect": "deny" },
         { "action": "edit", "resource": "~/.ssh/**", "effect": "deny" },
         { "action": "edit", "resource": "~/.aws/**", "effect": "deny" },
-        { "action": "edit", "resource": "/etc/**", "effect": "deny" }
+        { "action": "edit", "resource": "/etc/**", "effect": "deny" },
+        { "action": "edit", "resource": "../py-project-template/*", "effect": "deny" }
       ]
     }
   },
@@ -55,8 +56,11 @@
     { "action": "glob", "resource": "*", "effect": "allow" },
     { "action": "grep", "resource": "*", "effect": "allow" },
 
-    // Access outside the active project requires explicit approval.
+    // Access outside the active project requires explicit approval, except read-only template sync.
     { "action": "external_directory", "resource": "*", "effect": "ask" },
+    { "action": "external_directory", "resource": "../py-project-template/*", "effect": "allow" },
+    { "action": "read", "resource": "../py-project-template/*", "effect": "allow" },
+    { "action": "edit", "resource": "../py-project-template/*", "effect": "deny" },
 
     // Shell commands default to ask. Only narrow, safe commands are allowed.
     { "action": "shell", "resource": "*", "effect": "ask" },
@@ -98,6 +102,9 @@
     { "action": "shell", "resource": "uv run ruff format --check*", "effect": "allow" },
     { "action": "shell", "resource": "uv run mypy*", "effect": "allow" },
     { "action": "shell", "resource": "uv run just verify", "effect": "allow" },
+    { "action": "shell", "resource": "uv run just inspect-schema", "effect": "allow" },
+    { "action": "shell", "resource": "uv run just inspect-currency", "effect": "allow" },
+    { "action": "shell", "resource": "uv run just inspect-portfolio", "effect": "allow" },
 
     // Explicitly deny secret and credential paths even through shell inspection.
     { "action": "shell", "resource": "cat .env*", "effect": "deny" },
