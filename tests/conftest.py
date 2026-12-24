@@ -374,16 +374,6 @@ def mock_app_data(
         def get_all_countries(self) -> pl.DataFrame:
             return self.get_all_sectors()
 
-        def get_all_top_holdings(self) -> pl.DataFrame:
-            return pl.DataFrame(
-                schema={
-                    "etf_ticker": pl.String,
-                    "holding_ticker": pl.String,
-                    "holding_name": pl.String,
-                    "weight": pl.Float64,
-                }
-            )
-
     def fake_load_all_stock_data() -> tuple[DashboardData, dict[str, list[str]], FXEngine]:
         return (
             harness.data,
