@@ -22,7 +22,7 @@ from src.analysis.valuation_baseline import (
 from src.config.landing_page import LandingPageConfig, load_landing_page_config
 from src.config.models import Portfolio
 from src.config.settings import Config, load_config
-from src.core.admin_engine import AdminEngine
+from src.core.admin_engine import UserPortfolioManager
 from src.core.company_names import normalize_company_names
 
 
@@ -60,7 +60,7 @@ class GlobalDataLoader:
         self.config = load_config(config_path)
         self.metrics_engine = MetricsEngine()
         self.valuation_baseline_engine = ValuationBaselineEngine()
-        self.admin_engine = AdminEngine()
+        self.portfolio_manager = UserPortfolioManager(config_path.parent, self.config)
 
     def load_portfolios(self) -> dict[str, Portfolio]:
         """Load portfolio configurations.
@@ -68,7 +68,7 @@ class GlobalDataLoader:
         Returns:
             Dictionary of portfolio name to Portfolio objects
         """
-        return self.admin_engine.portfolio_manager.get_all_portfolios()
+        return self.portfolio_manager.get_all_portfolios()
 
     def load_data(self) -> DashboardData:
         """Load and enrich price and fundamental data.
