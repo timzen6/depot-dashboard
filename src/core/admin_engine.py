@@ -14,16 +14,16 @@ from src.etl.snapshot import make_snapshot
 
 
 class UserPortfolioManager:
-    def __init__(self, portfolio_dir: Path):
+    def __init__(self, portfolio_dir: Path, config: Config) -> None:
+        self.config = config
         self.file_path = portfolio_dir / "user_portfolios.yaml"
         portfolio_dir.mkdir(parents=True, exist_ok=True)
 
     def get_system_portfolios(self) -> dict[str, Portfolio]:
-        config = load_config()
-        # config.portfolios can be None, handle gracefully
-        if config.portfolios is None or config.portfolios.portfolios is None:
+        # System portfolios are optional.
+        if self.config.portfolios is None or self.config.portfolios.portfolios is None:
             return {}
-        return {k: v.model_copy(deep=True) for k, v in config.portfolios.portfolios.items()}
+        return {k: v.model_copy(deep=True) for k, v in self.config.portfolios.portfolios.items()}
 
     def get_all_portfolios(self) -> dict[str, Portfolio]:
         final_portfolios = self.get_system_portfolios()
@@ -186,7 +186,7 @@ class AdminEngine:
         self.fundamentals_pipeline = ETLPipeline(self.fundamentals_storage, self.extractor)
 
         config_dir = config_path if config_path else Path("config")
-        self.portfolio_manager = UserPortfolioManager(config_dir)
+        self.portfolio_manager = UserPortfolioManager(config_dir, self.config)
 
     def _update_tickers(self, tickers: list[str]) -> None:
         """Update data for the given tickers."""
@@ -232,10 +232,6 @@ class AdminEngine:
         tickers = set(df_meta["ticker"].to_list())
         return sorted(tickers)
 
-    def get_all_portfolios(self) -> dict[str, Portfolio]:
-        """Get all portfolios managed by the portfolio manager."""
-        return self.portfolio_manager.get_all_portfolios()
-
     def is_ticker_known(self, ticker: str) -> bool:
         """Check if a ticker is known in the metadata storage."""
         known_tickers = self.get_known_tickers()
@@ -261,17 +257,6 @@ class AdminEngine:
         self._update_basic_tickers()
         self._update_tickers(tickers=tickers)
         logger.info(f"Data update for portfolio '{portfolio_name}' completed.")
-
-    def update_all_portfolios(self) -> None:
-        """Update data for all portfolios."""
-        portfolios = self.portfolio_manager.get_all_portfolios()
-        all_tickers = set()
-        for portfolio in portfolios.values():
-            all_tickers.update(portfolio.tickers)
-        tickers = sorted(all_tickers)
-        logger.info(f"Updating data for all portfolios with tickers: {tickers}")
-        self._update_tickers(tickers=tickers)
-        logger.info("Data update for all portfolios completed.")
 
     def make_snapshot(self) -> None:
         """Create a snapshot of the current data state."""

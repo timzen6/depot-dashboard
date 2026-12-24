@@ -1,9 +1,13 @@
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 from datetime import date
+from typing import TYPE_CHECKING
 
 import polars as pl
 
-from src.app.logic.data_loader import DashboardData
+if TYPE_CHECKING:
+    from src.app.logic.data_loader import DashboardData
 
 
 @dataclass
@@ -18,7 +22,7 @@ class StockData:
         cls,
         ticker: str,
         data: DashboardData,
-    ) -> "StockData":
+    ) -> StockData:
         """
         Factory method to create StockData for a specific ticker
         """
@@ -35,7 +39,7 @@ class StockData:
             metadata=metadata_dict,
         )
 
-    def filter_date_range(self, start_date: date, end_date: date) -> "StockData":
+    def filter_date_range(self, start_date: date, end_date: date) -> StockData:
         """
         Filter prices and fundamentals to a specific date range
         """
