@@ -111,12 +111,3 @@ class ETFLoader:
         if not dfs:
             return pl.DataFrame()
         return pl.concat(dfs)
-
-    def get_all_top_holdings(self) -> pl.DataFrame:
-        """Returns a consolidated DataFrame of ALL ETF top holdings."""
-        if not self._loaded:
-            self.load()
-        dfs = [comp.top_holdings_df for comp in self._cache.values()]
-        if not dfs:
-            return pl.DataFrame()
-        return pl.concat(dfs)

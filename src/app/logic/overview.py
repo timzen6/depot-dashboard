@@ -13,11 +13,10 @@ from src.app.logic.data_loader import DashboardData
 def get_market_snapshot(
     data: DashboardData,
     fx_engine: FXEngine,
-    tickers: list[str] | None = None,
+    tickers: list[str],
 ) -> pl.DataFrame:
-    if tickers is not None:
-        df_prices = data.prices.filter(pl.col("ticker").is_in(tickers))
-        df_fundamentals = data.fundamentals.filter(pl.col("ticker").is_in(tickers))
+    df_prices = data.prices.filter(pl.col("ticker").is_in(tickers))
+    df_fundamentals = data.fundamentals.filter(pl.col("ticker").is_in(tickers))
 
     df_prices_currency = fx_engine.convert_to_target(
         df_prices, "adj_close", source_currency_col="currency"
