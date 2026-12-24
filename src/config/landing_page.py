@@ -1,9 +1,4 @@
-"""Landing-page watchlist, valuation anchors, and legacy strategy configuration.
-
-Existing strategy/factor definitions remain parseable so local YAML keeps loading.
-Legacy alert/alarm payloads remain unvalidated extra keys that no consumer acts on;
-the Startpage exposes one deprecation warning without rendering strategy definitions.
-"""
+"""Landing-page watchlist and valuation-anchor configuration."""
 
 from datetime import date
 from pathlib import Path
@@ -12,66 +7,6 @@ from typing import Literal, Self
 import yaml
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
-
-
-# --- Factor Models ---
-class FactorDefinition(BaseModel):
-    """Defines the philosophy behind a strategy factor."""
-
-    model_config = ConfigDict(frozen=True)
-
-    title: str = Field(..., description="Display title (e.g. 'Stabilität & Wiederkehr')")
-    icon: str = Field(default="ℹ️")
-    description: str
-    test_question: str = Field(..., description="The litmus test question")
-    indicators: str = Field(..., description="Key metrics to check")
-    examples: str = Field(..., description="Example stocks that fit the factor")
-
-
-# --- Strategy Models ---
-class StrategyComponent(BaseModel):
-    """A sub-component of a strategy (e.g., 'Global Base ETF')."""
-
-    model_config = ConfigDict(frozen=True)
-    name: str
-    detail: str
-
-
-class ETFStrategy(BaseModel):
-    """The ETF / Foundation strategy definition."""
-
-    model_config = ConfigDict(frozen=True)
-    name: str
-    allocation_target: str
-    description: str
-    components: list[StrategyComponent] = Field(default_factory=list)
-
-
-class StockStrategy(BaseModel):
-    """The Stock / Quality Core strategy definition."""
-
-    model_config = ConfigDict(frozen=True)
-    name: str
-    allocation_target: str
-    description: str
-    pillars: list[StrategyComponent] = Field(default_factory=list)
-
-
-class StrategyConfig(BaseModel):
-    """Wrapper for the two main strategy arms."""
-
-    model_config = ConfigDict(frozen=True)
-    foundation: ETFStrategy
-    quality_core: StockStrategy
-
-
-# --- Execution Models ---
-class ExecutionRule(BaseModel):
-    """A general rule for buying/selling."""
-
-    model_config = ConfigDict(frozen=True)
-    title: str
-    text: str
 
 
 # --- Valuation baseline ---
@@ -149,21 +84,11 @@ class LandingPageConfig(BaseModel):
     Root configuration model for the Dashboard Start Page.
     """
 
-    # Legacy keys stay as unvalidated extras so malformed alerts cannot block other YAML.
-    model_config = ConfigDict(frozen=True, extra="allow")
-
-    factors: dict[str, FactorDefinition] = Field(default_factory=dict)
-    strategy: StrategyConfig | None = None  # Optional to avoid crash if YAML part missing
-    execution: list[ExecutionRule] = Field(default_factory=list)
+    model_config = ConfigDict(frozen=True)
 
     watchlist_tickers: list[str] = Field(default_factory=list)
     valuation_baseline: ValuationBaselineConfig = Field(default_factory=ValuationBaselineConfig)
     valuation_overrides: dict[str, TickerValuationOverrides] = Field(default_factory=dict)
-
-    @property
-    def has_legacy_alerts(self) -> bool:
-        """Whether deprecated threshold-alert or price-alarm keys were supplied."""
-        return bool({"alerts", "price_alarms"}.intersection(self.model_extra or {}))
 
     @model_validator(mode="after")
     def validate_override_tickers(self) -> Self:

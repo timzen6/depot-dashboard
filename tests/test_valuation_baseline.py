@@ -704,33 +704,7 @@ def test_unenriched_raw_prices_return_an_empty_baseline() -> None:
     assert ValuationBaselineEngine().calculate(raw).is_empty()
 
 
-def test_config_normalizes_percent_yields_and_ignores_legacy_alerts(tmp_path: Path) -> None:
-    legacy_path = tmp_path / "legacy.yaml"
-    legacy_path.write_text(
-        """
-watchlist_tickers: [MSFT]
-alerts:
-  - ticker: MSFT
-    action: buy
-    metric: pe_ratio
-    good_threshold: 30
-price_alarms:
-  - ticker: MSFT
-    level_1: 400
-    direction: above
-""",
-        encoding="utf-8",
-    )
-    legacy = load_landing_page_config(legacy_path)
-    assert legacy.watchlist_tickers == ["MSFT"]
-    assert legacy.has_legacy_alerts
-    assert "alerts" not in LandingPageConfig.model_fields
-    assert "price_alarms" not in LandingPageConfig.model_fields
-    assert legacy.valuation_overrides == {}
-    restored = LandingPageConfig.model_validate(legacy.model_dump())
-    assert restored.has_legacy_alerts
-    assert restored.watchlist_tickers == ["MSFT"]
-
+def test_config_normalizes_percent_yields() -> None:
     config = LandingPageConfig(
         watchlist_tickers=["MSFT"],
         valuation_overrides={
@@ -758,30 +732,18 @@ price_alarms:
     assert anchors["fcf_yield"].good == pytest.approx(0.03)
     assert anchors["fcf_yield"].fair == pytest.approx(0.025)
     assert LandingPageConfig().valuation_overrides == {}
-    assert not LandingPageConfig().has_legacy_alerts
-    assert not LandingPageConfig.model_validate({"legacy_alerts_ignored": True}).has_legacy_alerts
 
 
-def test_malformed_legacy_alerts_do_not_block_other_config(tmp_path: Path) -> None:
-    path = tmp_path / "legacy.yaml"
+def test_config_loads_valuation_baseline(tmp_path: Path) -> None:
+    path = tmp_path / "landing_page.yaml"
     path.write_text(
         """
 watchlist_tickers: [MSFT]
-alerts: obsolete
-price_alarms:
-  - incomplete
 valuation_baseline:
   pe_good_quantile: 0.10
   pe_fair_quantile: 0.60
   fcf_good_quantile: 0.90
   fcf_fair_quantile: 0.40
-factors:
-  Stab:
-    title: Stability
-    description: Resilient businesses.
-    test_question: Is demand resilient?
-    indicators: Recurring revenue.
-    examples: Example Corp.
 """,
         encoding="utf-8",
     )
@@ -789,12 +751,10 @@ factors:
     config = load_landing_page_config(path)
 
     assert config.watchlist_tickers == ["MSFT"]
-    assert config.has_legacy_alerts
     assert config.valuation_baseline.pe_good_quantile == 0.10
     assert config.valuation_baseline.pe_fair_quantile == 0.60
     assert config.valuation_baseline.fcf_good_quantile == 0.90
     assert config.valuation_baseline.fcf_fair_quantile == 0.40
-    assert config.factors["Stab"].title == "Stability"
 
 
 def test_valuation_baseline_quantile_defaults() -> None:

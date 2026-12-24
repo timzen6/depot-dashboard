@@ -111,7 +111,7 @@ def test_core_pages_initial_render(
     assert any(expected_title in title.value for title in at.title)
 
 
-def test_startpage_watchlist_valuation_and_legacy_warning(
+def test_startpage_watchlist_valuation_and_dashboard_sections(
     mock_app_data: AppHarness,
 ) -> None:
     at = run_page("00_Startpage.py")
@@ -128,51 +128,13 @@ def test_startpage_watchlist_valuation_and_legacy_warning(
     assert watch["pe_ratio"].tolist() == [24.0]
     assert watch["fcf_yield"].tolist() == [5.0]
 
-    assert [warning.value for warning in at.warning] == [
-        "Legacy threshold alerts and price alarms are ignored."
-    ]
     assert all(widget_label(toggle) != "Show All" for toggle in at.toggle)
     headers = {header.value for header in at.header}
     assert {"📁 Portfolio Overview", "📅 Recent Earnings", "📋 Stocks to Watch"}.issubset(headers)
-    assert "📖 Strategy Manifest and Factor Definitions" not in headers
-    assert "⏰ Price Alarms" not in {subheader.value for subheader in at.subheader}
     portfolio = next(
         dataframe.value for dataframe in at.dataframe if "portfolio_name" in dataframe.value.columns
     )
     assert not portfolio.empty
-    assert {"real", "stab", "price", "tech"}.isdisjoint(portfolio.columns)
-
-
-def test_startpage_legacy_upside_alert_is_ignored(
-    mock_app_data: AppHarness,
-) -> None:
-    mock_app_data.landing_config = LandingPageConfig.model_validate(
-        {
-            "watchlist_tickers": ["TEST"],
-            "alerts": [
-                {
-                    "ticker": "TEST",
-                    "action": "buy",
-                    "metric": "upside",
-                    "good_threshold": 25.0,
-                }
-            ],
-        }
-    )
-
-    at = run_page("00_Startpage.py")
-
-    assert_clean(at)
-    assert len(at.warning) == 1
-    watch = watchlist_table(at)
-    assert {
-        "alert",
-        "action",
-        "fair_threshold",
-        "good_threshold",
-        "fair_value",
-        "upside",
-    }.isdisjoint(watch.columns)
 
 
 def test_startpage_preserves_configured_order_and_marks_data_gaps(
