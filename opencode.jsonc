@@ -26,16 +26,6 @@
     },
     "plan": {
       "model": "requesty/gpt-6.2-sol@eu"
-    },
-    "planner": {
-      "description": "Architecture & feature planner with write access strictly scoped to docs/work/plans/",
-      "mode": "primary",
-      "model": "requesty/gpt-6.2-sol@eu",
-      "system": "We collaborate heavily through Markdown plan files in `docs/work/plans/`. Always write new or revised plans to `docs/work/plans/<kebab-case-slug>.md` (never to `~/.opencode/plan` and never to singular `docs/work/plan/`). Respect and address inline user comments when revising existing plan files. Keep plans lean, concrete, and scannable. Perform a **Reuse & Subtraction Check** before proposing new files, wrappers, or abstractions: identify existing helpers or modules to reuse, simplify, or delete first. Never edit application code, tests, configs, or `docs/work/ideas/`. Never create Git branches or commit plan files to `main`.",
-      "permissions": [
-        { "action": "edit", "resource": "*", "effect": "deny" },
-        { "action": "edit", "resource": "docs/work/plans/**", "effect": "allow" }
-      ]
     }
   },
   "permissions": [
@@ -126,9 +116,6 @@
     { "action": "shell", "resource": "uv run ruff format --check*", "effect": "allow" },
     { "action": "shell", "resource": "uv run mypy*", "effect": "allow" },
     { "action": "shell", "resource": "uv run just verify", "effect": "allow" },
-    { "action": "shell", "resource": "uv run just inspect-schema", "effect": "allow" },
-    { "action": "shell", "resource": "uv run just inspect-currency", "effect": "allow" },
-    { "action": "shell", "resource": "uv run just inspect-portfolio", "effect": "allow" },
 
     // Explicitly deny secret and credential paths even through shell inspection.
     { "action": "shell", "resource": "cat .env*", "effect": "deny" },
@@ -140,7 +127,19 @@
 
     // Allow read-only Ruff diagnostics without triggering permission prompts:
     { "action": "shell", "resource": "uv run ruff check*", "effect": "allow" },
-    { "action": "shell", "resource": "uv run ruff check*--fix*", "effect": "ask" }
+    { "action": "shell", "resource": "uv run ruff check*--fix*", "effect": "ask" },
+
+    // Allow read-only, cache-disabled static checks (for /review and /audit-codebase):
+    { "action": "shell", "resource": "uv run --no-sync ruff check --no-cache*", "effect": "allow" },
+    { "action": "shell", "resource": "uv run --no-sync ruff check --no-cache*--fix*", "effect": "ask" },
+    { "action": "shell", "resource": "uv run --no-sync ruff format --check*", "effect": "allow" },
+    { "action": "shell", "resource": "uv run --no-sync mypy --cache-dir=/dev/null*", "effect": "allow" },
+
+    // --- Project-specific shell commands (do not backport to py-project-template) ---
+    { "action": "shell", "resource": "uv run just inspect-schema", "effect": "allow" },
+    { "action": "shell", "resource": "uv run just inspect-currency", "effect": "allow" },
+    { "action": "shell", "resource": "uv run just inspect-portfolio", "effect": "allow" }
+    // --- End project-specific shell commands ---
 
   ]
 }
