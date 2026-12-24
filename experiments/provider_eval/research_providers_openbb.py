@@ -1,4 +1,6 @@
-"""Research script to evaluate OpenBB data providers for financial data quality.
+"""Exploratory spike: not production ETL; intentionally excluded from strict CI/MyPy.
+
+Research script to evaluate OpenBB data providers for financial data quality.
 
 This script tests OpenBB SDK with multiple providers (yfinance, fmp, etc.)
 to compare data coverage and quality metrics.
