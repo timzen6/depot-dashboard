@@ -143,8 +143,9 @@ class PortfolioEngine:
             for (ticker,), group in splits_df.group_by("ticker")
         }
         if relevant_splits:
-            logger.info(f"Found the following splits for portfolio '{portfolio.name}':")
-            logger.info(splits_df.to_pandas().to_markdown())
+            logger.info(
+                f"Found {splits_df.height} splits for portfolio '{portfolio.name}':\n{splits_df}"
+            )
         return relevant_splits
 
     def _add_fractional_share_sales(

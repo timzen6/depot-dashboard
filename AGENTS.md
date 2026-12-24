@@ -17,6 +17,7 @@ that content here.
   - Use **Conventional Commits** (`feat:`, `fix:`, `chore:`, `docs:`, `refactor:`, `test:`).
   - **Never commit directly to `main`** (including plan files in `docs/work/plans/`). Always branch from fresh `origin/main` (`git fetch origin main`, then `git checkout -b <type>/<nr>-<slug> origin/main`).
   - **Stay on the existing branch** for PR review feedback and follow-up fixes.
+  - Push new branches and commits upstream.
   - Stage files explicitly (`git add <file>`) — never `git add .` or `git add -A`.
 - **Verify before finishing:** Run `uv run just verify` after code changes and fix all failures before handing over or opening a PR.
 
@@ -49,7 +50,7 @@ For optional Streamlit MVC conventions, follow `.opencode/skills/streamlit-mvc/S
 ## Project-Specific Rules
 
 - **Architecture & Boundaries:** `src/core/` holds domain models (source of truth), `src/etl/` extract → validate → load pipelines, `src/analysis/` pure financial math, and `src/app/` the Streamlit MVC UI (`pages` + `logic` + `views`). Never runtime-import `src/app` from `core`, `analysis`, or `etl`. Read/dashboard paths must stay lightweight — never instantiate write/ETL stacks (`AdminEngine`, pipelines) just to read data.
-- **Single Config Source:** YAML/domain configuration lives exclusively in [`src/config/settings.py`](src/config/settings.py) (`AppSettings`, `Config`, `load_config()`). Do not introduce a second config system or `pydantic-settings`.
+- **Single Config Source:** YAML/domain configuration lives exclusively in [`src/config/settings.py`](src/config/settings.py) (`AppSettings`, `Config`, `load_config()`). Do not introduce a second config system.
 - **No Backwards-Compatibility Shims:** Self-contained hobby project with zero external consumers. Delete superseded code, dead configs, and unused helpers cleanly — never keep legacy fallbacks or deprecation layers.
 - **No Spikes in `src/`:** Exploratory scripts and one-off benchmarks belong in `experiments/`, never inside `src/`.
 - **Lean Dependencies:** Do not add runtime packages for tasks solvable with stdlib or Polars.

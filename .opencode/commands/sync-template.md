@@ -8,7 +8,7 @@ You are syncing this repo with its upstream template **`timzen6/py-project-templ
 ## Step 1 — Read-Only Drift Scan (always runs first)
 
 1. **Locate the template:** Use the local sibling path `../py-project-template` if it exists; otherwise fetch the upstream repo via the `gh` CLI (e.g., `gh api repos/timzen6/py-project-template/git/trees/main?recursive=1`, or clone it into a temp dir). Follow the fail-fast rule in `AGENTS.md` if `gh` fails.
-2. **Compare template-owned files** against this repo. Template-owned areas: `AGENTS.md`, OpenCode configuration (`opencode.jsonc` if it exists; otherwise detect `opencode.json`, if present), `.opencode/commands/`, `docs/` (README/structure/adr/work scaffolding), `README.md`, `justfile`, `pyproject.toml`, `uv.lock` mechanics, `.pre-commit-config.yaml`, `.github/workflows/`, `.gitignore`, `.env.example`, `.python-version`, and the skeleton files `src/main.py`, `src/settings.py`, `src/app/`.
+2. **Compare template-owned files** against this repo. Template-owned areas: `AGENTS.md`, OpenCode configuration (`opencode.jsonc` if it exists; otherwise detect `opencode.json`, if present), `.opencode/commands/`, `docs/` (README/structure/adr/work scaffolding), `README.md`, `justfile`, `pyproject.toml`, `uv.lock` mechanics, `.pre-commit-config.yaml`, `.github/workflows/`, `.gitignore`, `.env.example`, and `.python-version`.
 3. **Present the drift report:** Output the categorized report directly in the conversation — do not write a report file, make application code edits, create a branch, or commit:
    - **Missing:** present in the template, absent here.
    - **Outdated:** present here but differing from the template (summarize the delta briefly per file).
