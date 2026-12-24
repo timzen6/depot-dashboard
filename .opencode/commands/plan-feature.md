@@ -1,6 +1,6 @@
 ---
 description: Plan a feature or bugfix and write a plan file to docs/work/plans/
-agent: build
+agent: plan
 ---
 
 Your job is to design a clear, concise implementation plan for: $ARGUMENTS
@@ -12,7 +12,7 @@ Your job is to design a clear, concise implementation plan for: $ARGUMENTS
 
 ## Workflow
 
-1. **Clarify Scope:** Review the request and inspect only the relevant files in the repo (read-only tools). If critical requirements or edge cases are ambiguous, ask 2–3 targeted questions before writing the plan.
+1. **Clarify Scope:** Review the request and inspect only the relevant files in the repo (read-only tools). If critical requirements or edge cases are ambiguous, ask 2–3 targeted questions before writing the plan. Perform a **Reuse & Subtraction Check**: identify existing helpers or modules to reuse, simplify, or delete before proposing new abstractions.
 2. **Create Plan File:** Save the plan to `docs/work/plans/<kebab-case-slug>.md` using this exact 4-section structure:
    - **1. Goal & Scope:** 1–2 sentences on what will be built, plus explicit *Out of Scope* items.
    - **2. Affected Files:** List of files to create, modify, or delete.
