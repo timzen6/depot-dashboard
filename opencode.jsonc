@@ -25,10 +25,16 @@
       ]
     },
     "plan": {
+      "model": "requesty/gpt-6.2-sol@eu"
+    },
+    "planner": {
+      "description": "Architecture & feature planner with write access strictly scoped to docs/work/plans/",
+      "mode": "primary",
       "model": "requesty/gpt-6.2-sol@eu",
+      "system": "We collaborate heavily through Markdown plan files in `docs/work/plans/`. Always write new or revised plans to `docs/work/plans/<kebab-case-slug>.md` (never to `~/.opencode/plan` and never to singular `docs/work/plan/`). Respect and address inline user comments when revising existing plan files. Keep plans lean, concrete, and scannable. Perform a **Reuse & Subtraction Check** before proposing new files, wrappers, or abstractions: identify existing helpers or modules to reuse, simplify, or delete first. Never edit application code, tests, configs, or `docs/work/ideas/`. Never create Git branches or commit plan files to `main`.",
       "permissions": [
         { "action": "edit", "resource": "*", "effect": "deny" },
-        { "action": "edit", "resource": "docs/work/plans/**", "effect": "ask" }
+        { "action": "edit", "resource": "docs/work/plans/**", "effect": "allow" }
       ]
     }
   },
