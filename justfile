@@ -24,6 +24,12 @@ check:
 # Run the complete quality gate (alias for check + test)
 verify: check test
 
+# Run tests (e.g. just test -k foo)
+test *args:
+    uv run pytest -q --tb=short {{args}}
+
+# --- Project-specific recipes (do not backport to py-project-template) ---
+
 # Update asset metadata (e.g. just meta --full)
 meta *flags:
     uv run qc meta {{flags}}
@@ -40,10 +46,6 @@ etl *flags:
 # Create compressed data snapshots
 snapshot:
     uv run qc snapshot
-
-# Run tests (e.g. just test -k foo)
-test *args:
-    uv run pytest -q --tb=short {{args}}
 
 # Launch the Streamlit dashboard
 app:
