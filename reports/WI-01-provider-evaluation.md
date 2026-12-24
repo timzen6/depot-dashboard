@@ -12,7 +12,7 @@ Evaluated data quality for financial statements and stock prices across multiple
 
 ## Scripts Created
 
-### 1. `src/etl/research_providers.py` ✅ **WORKING**
+### 1. `experiments/provider_eval/research_providers.py` ✅ **WORKING**
 - **Purpose:** Direct yfinance integration for data quality analysis
 - **Status:** Fully functional
 - **Coverage:** 16 tickers across 8 countries
@@ -25,7 +25,7 @@ Evaluated data quality for financial statements and stock prices across multiple
   - 🇫🇷 France: 3 stocks (SU.PA, MC.PA, AI.PA)
   - 🇯🇵 Japan: 1 stock (8001.T)
 
-### 2. `src/etl/research_providers_openbb.py` ⚠️ **BROKEN (OpenBB SDK issue)**
+### 2. `experiments/provider_eval/research_providers_openbb.py` ⚠️ **BROKEN (OpenBB SDK issue)**
 - **Purpose:** OpenBB SDK provider comparison (yfinance vs FMP)
 - **Status:** Non-functional due to OpenBB internal import errors
 - **Issue:** `OBBject_EquityInfo` import error in openbb-core package
@@ -141,10 +141,10 @@ Evaluated data quality for financial statements and stock prices across multiple
 
 ```bash
 # Recommended: yfinance analysis
-uv run src/etl/research_providers.py
+uv run experiments/provider_eval/research_providers.py
 
 # Reference only: OpenBB (currently broken)
-uv run src/etl/research_providers_openbb.py
+uv run experiments/provider_eval/research_providers_openbb.py
 ```
 
 ---

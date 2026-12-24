@@ -1,4 +1,6 @@
-"""Research script to compare data providers for financial data quality.
+"""Exploratory spike: not production ETL; intentionally excluded from strict CI/MyPy.
+
+Research script to compare data providers for financial data quality.
 
 This script evaluates yfinance data coverage and quality metrics
 to validate it as a reliable data source.
