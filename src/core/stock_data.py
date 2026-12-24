@@ -56,13 +56,3 @@ class StockData:
         Check if there is no price data available
         """
         return self.prices.is_empty()
-
-    @property
-    def latest_price(self) -> float | None:
-        """
-        Get the latest closing price
-        """
-        if self.prices.is_empty():
-            return None
-        latest_record = self.prices.sort("date").select("close").row(-1)
-        return float(latest_record[0])
