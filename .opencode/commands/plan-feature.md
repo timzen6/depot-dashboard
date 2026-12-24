@@ -1,6 +1,6 @@
 ---
 description: Plan a feature or bugfix and write a plan file to docs/work/plans/
-agent: plan
+agent: planner
 ---
 
 Your job is to design a clear, concise implementation plan for: $ARGUMENTS
