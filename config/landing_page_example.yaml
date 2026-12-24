@@ -39,7 +39,3 @@ watchlist_tickers:
 #       rationale: "Illustrative only; replace with the documented investment review."
 #       review_date: 2027-03-31
 #       expiry_date: 2027-12-31
-
-# Legacy `alerts` and `price_alarms` keys are ignored and produce one Startpage warning.
-# They are not translated into valuation overrides. Strategy/factor keys from older
-# files still load for compatibility but are no longer rendered on the Startpage.

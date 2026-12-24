@@ -48,8 +48,6 @@ data, _, fx_engine = load_all_stock_data()
 portfolios_config = loader.load_portfolios()
 
 landing_config = load_landing_page_config()
-if landing_config.has_legacy_alerts:
-    st.warning("Legacy threshold alerts and price alarms are ignored.")
 portfolio_engine = PortfolioEngine()
 
 
