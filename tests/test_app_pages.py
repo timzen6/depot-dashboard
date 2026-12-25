@@ -1,7 +1,8 @@
 """Headless integration coverage for the read-only Streamlit core pages.
 
 These tests guard rendering, widgets, negative/missing metrics, and DCF scenario inputs.
-They also verify strict FX gaps and EUR/native toggles without changing timing or limit semantics.
+They also verify strict FX gaps, independent Scenario A/B state, and EUR/native toggles without
+changing timing or limit semantics.
 `run_page` is the main entry point; `tests/conftest.py` supplies isolated synthetic data.
 """
 
@@ -67,6 +68,10 @@ def select_dataframe_rows(at: AppTest, table: Dataframe, rows: list[int]) -> Non
 
 def widget_label(widget: object) -> str:
     return str(getattr(widget, "label", ""))
+
+
+def metric_value(at: AppTest, label: str) -> str:
+    return next(metric.value for metric in at.metric if metric.label == label)
 
 
 def use_single_holding(harness: AppHarness, ticker: str = "TEST") -> None:
@@ -670,3 +675,82 @@ def test_reverse_dcf_negative_defaults_are_clamped(mock_app_data: AppHarness) ->
     assert slider_values["Profit Margin (constant from Year 5)"] == 0.0
     assert slider_values["Projected Revenue Growth Rate in 5 Years"] == 0.0
     assert slider_values["Constant Cash Conversion (Years 1–10)"] == 0.0
+
+
+def test_reverse_dcf_invalid_model_median_renders_na(
+    mock_app_data: AppHarness,
+) -> None:
+    schema = mock_app_data.data.valuation_baselines.schema
+    rows = mock_app_data.data.valuation_baselines.to_dicts()
+    pe = next(row for row in rows if row["metric"] == "pe_ratio")
+    pe["p50"] = float("nan")
+    mock_app_data.data.valuation_baselines = pl.DataFrame(rows, schema=schema)
+    use_single_holding(mock_app_data)
+
+    at = run_page("pages/06_Reverse_DCF_Simulation.py", selected_stock="TEST")
+
+    median_metrics = [metric for metric in at.metric if metric.label == "Model Median P/E"]
+    assert median_metrics
+    assert all(metric.value == "N/A" for metric in median_metrics)
+    assert any(
+        "N/A (reliable model history is unavailable)" in markdown.value for markdown in at.markdown
+    )
+
+
+def test_reverse_dcf_scenario_a_b_parity_and_widget_isolation(
+    mock_app_data: AppHarness,
+) -> None:
+    use_single_holding(mock_app_data)
+    at = run_page("pages/06_Reverse_DCF_Simulation.py", selected_stock="TEST")
+    metric_suffixes = [
+        "Value per Share (native)",
+        "DCF Value per Share (EUR)",
+        "Implied P/E",
+        "Implied FCF Yield @ DCF Value (Y1)",
+        "Forward FCF Yield @ Current Price (Y1)",
+        "Terminal Value Share",
+    ]
+
+    for suffix in metric_suffixes:
+        assert metric_value(at, f"Scenario A {suffix}") == metric_value(at, f"Scenario B {suffix}")
+    assert metric_value(at, "Scenario A DCF Value per Share (EUR)") != "N/A"
+    growth_widget_a = "scenario_a_growth_5y"
+    growth_widget_b = "scenario_b_growth_5y"
+    scenario_b_growth = at.slider(key=growth_widget_b).value
+    scenario_b_native = metric_value(at, "Scenario B Value per Share (native)")
+    scenario_a_native = metric_value(at, "Scenario A Value per Share (native)")
+
+    at.slider(key=growth_widget_a).set_value(12.5).run()
+
+    assert_clean(at)
+    assert at.slider(key=growth_widget_b).value == scenario_b_growth
+    assert metric_value(at, "Scenario B Value per Share (native)") == scenario_b_native
+    assert metric_value(at, "Scenario A Value per Share (native)") != scenario_a_native
+
+
+def test_reverse_dcf_unsupported_fx_preserves_native_targets_and_explains_na(
+    mock_app_data: AppHarness,
+) -> None:
+    mock_app_data.data.prices = mock_app_data.data.prices.with_columns(
+        pl.when(pl.col("ticker") == "TEST")
+        .then(pl.lit("KRW"))
+        .otherwise(pl.col("currency"))
+        .alias("currency"),
+        pl.when(pl.col("ticker") == "TEST")
+        .then(pl.lit("KRW"))
+        .otherwise(pl.col("fcf_currency"))
+        .alias("fcf_currency"),
+    )
+    mock_app_data.data.fundamentals = mock_app_data.data.fundamentals.with_columns(
+        pl.lit("KRW").alias("currency")
+    )
+    use_single_holding(mock_app_data)
+
+    at = run_page("pages/06_Reverse_DCF_Simulation.py", selected_stock="TEST")
+
+    assert metric_value(at, "Current Price (EUR)") == "N/A"
+    assert metric_value(at, "DCF Value per Share (EUR)") == "N/A"
+    assert metric_value(at, "Scenario A DCF Value per Share (EUR)") == "N/A"
+    assert metric_value(at, "Scenario B DCF Value per Share (EUR)") == "N/A"
+    assert metric_value(at, "Scenario A Value per Share (native)").endswith(" KRW")
+    assert any("unsupported currency KRW" in caption.value for caption in at.caption)

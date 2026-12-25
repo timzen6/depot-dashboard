@@ -35,16 +35,16 @@ if selected_tickers:
     dcf_view.display_selection_headline(ticker, dashboard_data.metadata)
 
     data = logic.extract_data(ticker, dashboard_data)
-    dcf_view.display_relevant_data(ticker, dashboard_data, data)
+    dcf_view.display_relevant_data(ticker, dashboard_data, data, fx_engine)
 
-    tab1, tab2 = st.tabs(["Single Scenario", "Multiple Scenarios"])
+    tab1, tab2, tab3 = st.tabs(["Single Scenario", "Sensitivity Matrix", "Scenario A vs. B"])
     with tab1:
         input_col, result_col = st.columns([3, 2])
         with input_col:
             inputs = dcf_view.display_input_form(data)
         result = logic.run_dcf_simulation(data, inputs)
         with result_col:
-            dcf_view.display_dcf_result(result, data)
+            dcf_view.display_dcf_result(result, data, fx_engine)
             dcf_view.display_terminal_pe_check(result, data)
         dcf_view.display_value_distribution(data, inputs, result.tv_share)
         dcf_view.display_json_export(data, inputs, result)
@@ -62,3 +62,16 @@ if selected_tickers:
             scenario_row=s1,
             scenario_col=s2,
         )
+    with tab3:
+        scenario_a_col, scenario_b_col = st.columns(2)
+        with scenario_a_col:
+            inputs_a = dcf_view.display_input_form(
+                data, key_prefix="scenario_a", heading="Scenario A Inputs"
+            )
+        with scenario_b_col:
+            inputs_b = dcf_view.display_input_form(
+                data, key_prefix="scenario_b", heading="Scenario B Inputs"
+            )
+        result_a = logic.run_dcf_simulation(data, inputs_a)
+        result_b = logic.run_dcf_simulation(data, inputs_b)
+        dcf_view.display_scenario_comparison(result_a, result_b, data, fx_engine)

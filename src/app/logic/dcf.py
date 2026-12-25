@@ -7,6 +7,7 @@ math independent of missing descriptive medians.
 import math
 from collections.abc import Generator
 from dataclasses import dataclass
+from datetime import date
 from typing import Any, Literal
 
 import polars as pl
@@ -60,6 +61,10 @@ class DCFResult:
     pv_fcf_per_share: float  # pv_fcf_total / diluted_average_shares
     tv_share: float  # terminal_value / total_value (0.0 if total_value == 0)
     terminal_pe_check: TerminalPECheck
+    fcf_year_1_per_share: float
+    implied_fcf_yield_y1: float | None
+    forward_fcf_yield_y1: float | None
+    implied_pe: float | None
 
 
 @dataclass
@@ -77,9 +82,15 @@ class CurrentStockData:
     cash_conversion_ratio: float
     mean_cash_conversion_ratio: float
     current_price: float
+    current_price_date: date | None
+    price_currency: str
     current_pe: float
     median_pe: float | None
     sector_pe: float
+    observed_fcf_yield: float | None
+    observed_fcf_source: str
+    observed_fcf_report_date: date | None
+    annual_fcf_yield: float | None
 
 
 @dataclass
@@ -127,6 +138,11 @@ PRICE_COLS = [
     "currency",
     "pe_ratio",
     "forward_pe",
+    "fcf",
+    "fcf_shares",
+    "fcf_currency",
+    "fcf_source",
+    "fcf_metric_date",
 ]
 FUND_COLS = [
     "ticker",
@@ -145,13 +161,45 @@ FUND_COLS = [
 ]
 
 
+def _finite_positive(value: float | None) -> float | None:
+    if value is None or not math.isfinite(value) or value <= 0:
+        return None
+    return value
+
+
+def _safe_ratio(numerator: float | None, denominator: float | None) -> float | None:
+    if numerator is None or not math.isfinite(numerator):
+        return None
+    if denominator is None or not math.isfinite(denominator) or denominator <= 0:
+        return None
+    return numerator / denominator
+
+
+def currencies_comparable(left: str | None, right: str | None) -> bool:
+    if left is None or right is None:
+        return False
+    return left.strip().upper() == right.strip().upper()
+
+
+def _observed_fcf_yield(
+    fcf: float | None, shares: float | None, price: float | None
+) -> float | None:
+    if fcf is None or shares is None or price is None:
+        return None
+    if not all(math.isfinite(value) and value > 0 for value in (fcf, shares, price)):
+        return None
+    return fcf / shares / price
+
+
 def extract_data(ticker: str, data: DashboardData) -> CurrentStockData:
     sector = data.metadata.filter(pl.col("ticker") == ticker).select("sector").item()
     sector_pe = sector_pe_mapping.get(sector, 15)
     prices_last = (
         data.prices.filter(pl.col("ticker") == ticker).sort("date").tail(1).select(PRICE_COLS)
     )
-    current_price = prices_last.select("close").item()
+    latest_price = prices_last.row(0, named=True)
+    current_price = latest_price["close"]
+    price_currency = latest_price["currency"]
     mean_revenue_growth = (
         data.fundamentals.filter((pl.col("ticker") == ticker) & (pl.col("period_type") == "annual"))
         .select("revenue_growth")
@@ -165,6 +213,7 @@ def extract_data(ticker: str, data: DashboardData) -> CurrentStockData:
         .tail(1)
         .select(FUND_COLS)
     )
+    latest_fundamentals = fundamentals_last.row(0, named=True)
     model_references = (
         reliable_model_references(data.valuation_baselines, "pe_ratio")
         .filter(pl.col("ticker") == ticker)
@@ -172,7 +221,9 @@ def extract_data(ticker: str, data: DashboardData) -> CurrentStockData:
         .tail(1)
     )
     median_pe = (
-        model_references.select("model_p50").item() if not model_references.is_empty() else None
+        _finite_positive(model_references.select("model_p50").item())
+        if not model_references.is_empty()
+        else None
     )
     mean_cash_conversion_ratio = (
         data.fundamentals.filter((pl.col("ticker") == ticker) & (pl.col("period_type") == "annual"))
@@ -181,25 +232,44 @@ def extract_data(ticker: str, data: DashboardData) -> CurrentStockData:
         .select(pl.col("cash_conversion_ratio").mean())
         .item()
     )
-    return_data = CurrentStockData(
+    observed_fcf_yield = (
+        _observed_fcf_yield(latest_price["fcf"], latest_price["fcf_shares"], current_price)
+        if currencies_comparable(latest_price["fcf_currency"], price_currency)
+        else None
+    )
+    annual_fcf_yield = (
+        _observed_fcf_yield(
+            latest_fundamentals["free_cash_flow"],
+            latest_fundamentals["diluted_average_shares"],
+            current_price,
+        )
+        if currencies_comparable(latest_fundamentals["currency"], price_currency)
+        else None
+    )
+    return CurrentStockData(
         ticker=ticker,
-        currency=fundamentals_last.select("currency").item(),
-        revenue=fundamentals_last.select("revenue").item(),
-        net_income=fundamentals_last.select("net_income").item(),
-        free_cash_flow=fundamentals_last.select("free_cash_flow").item(),
-        diluted_average_shares=fundamentals_last.select("diluted_average_shares").item(),
-        profit_margin=fundamentals_last.select("net_profit_margin").item(),
-        revenue_growth=fundamentals_last.select("revenue_growth").item(),
+        currency=latest_fundamentals["currency"],
+        revenue=latest_fundamentals["revenue"],
+        net_income=latest_fundamentals["net_income"],
+        free_cash_flow=latest_fundamentals["free_cash_flow"],
+        diluted_average_shares=latest_fundamentals["diluted_average_shares"],
+        profit_margin=latest_fundamentals["net_profit_margin"],
+        revenue_growth=latest_fundamentals["revenue_growth"],
         mean_revenue_growth=mean_revenue_growth,
-        earnings_per_share=fundamentals_last.select("diluted_eps").item(),
+        earnings_per_share=latest_fundamentals["diluted_eps"],
         current_price=current_price,
-        current_pe=prices_last.select("pe_ratio").item(),
+        current_price_date=latest_price["date"],
+        price_currency=price_currency,
+        current_pe=latest_price["pe_ratio"],
         median_pe=median_pe,
         sector_pe=sector_pe,
-        cash_conversion_ratio=fundamentals_last.select("cash_conversion_ratio").item(),
+        cash_conversion_ratio=latest_fundamentals["cash_conversion_ratio"],
         mean_cash_conversion_ratio=mean_cash_conversion_ratio,
+        observed_fcf_yield=observed_fcf_yield,
+        observed_fcf_source=latest_price["fcf_source"] or "N/A",
+        observed_fcf_report_date=latest_price["fcf_metric_date"],
+        annual_fcf_yield=annual_fcf_yield,
     )
-    return return_data
 
 
 def _project_cashflows(data: CurrentStockData, inputs: DCFInputs) -> pl.DataFrame:
@@ -270,7 +340,15 @@ def run_dcf_simulation(data: CurrentStockData, inputs: DCFInputs) -> DCFResult:
     terminal_value = _compute_terminal_value(df_dcf, inputs)
 
     total_value = pv_fcf_total + terminal_value
+    total_value_per_share = total_value / data.diluted_average_shares
     tv_share = terminal_value / total_value if total_value != 0 else 0.0
+    fcf_year_1_per_share = df_dcf.select(pl.col("fcf").first()).item() / data.diluted_average_shares
+    implied_fcf_yield_y1 = _safe_ratio(fcf_year_1_per_share, total_value_per_share)
+    forward_fcf_yield_y1 = (
+        _safe_ratio(fcf_year_1_per_share, data.current_price)
+        if currencies_comparable(data.currency, data.price_currency)
+        else None
+    )
 
     cc_10 = inputs.constant_cc if inputs.cc_mode == "constant" else inputs.projected_cc_10y
     pe_check = check_terminal_pe(
@@ -284,13 +362,17 @@ def run_dcf_simulation(data: CurrentStockData, inputs: DCFInputs) -> DCFResult:
     result = DCFResult(
         n_year=10,
         total_value=total_value,
-        total_value_per_share=total_value / data.diluted_average_shares,
+        total_value_per_share=total_value_per_share,
         terminal_value=terminal_value,
         terminal_value_per_share=terminal_value / data.diluted_average_shares,
         pv_fcf_total=pv_fcf_total,
         pv_fcf_per_share=pv_fcf_total / data.diluted_average_shares,
         tv_share=tv_share,
         terminal_pe_check=pe_check,
+        fcf_year_1_per_share=fcf_year_1_per_share,
+        implied_fcf_yield_y1=implied_fcf_yield_y1,
+        forward_fcf_yield_y1=forward_fcf_yield_y1,
+        implied_pe=_safe_ratio(total_value_per_share, data.earnings_per_share),
     )
     return result
 

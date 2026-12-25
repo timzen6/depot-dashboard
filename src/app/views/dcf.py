@@ -6,6 +6,7 @@ terminal-P/E defaults still use a finite positive anchor.
 
 import math
 from dataclasses import asdict
+from datetime import date
 from typing import Literal, cast
 
 import plotly.express as px
@@ -13,6 +14,7 @@ import polars as pl
 import streamlit as st
 
 import src.app.logic.dcf as logic
+from src.analysis.fx import FXEngine
 from src.app.logic.data_loader import DashboardData
 from src.app.logic.dcf import CurrentStockData, DCFInputs, DCFResult, DCFScenario
 from src.app.views.colors import COLOR_SCALE_CONTRAST, Colors
@@ -55,6 +57,34 @@ def _format_model_median_pe(value: float | None) -> str:
     return f"{valid_value:.1f}x" if valid_value is not None else "N/A"
 
 
+def _format_percent(value: float | None) -> str:
+    return f"{value:.1%}" if value is not None and math.isfinite(value) else "N/A"
+
+
+def _format_multiple(value: float | None) -> str:
+    return f"{value:.1f}x" if value is not None and math.isfinite(value) else "N/A"
+
+
+def _format_eur(value: float | None) -> str:
+    return f"{value:,.2f} €" if value is not None and math.isfinite(value) else "N/A"
+
+
+def _strict_eur(
+    amount: float,
+    source_currency: str | None,
+    on_date: date | None,
+    fx_engine: FXEngine,
+) -> tuple[float | None, str | None]:
+    if not math.isfinite(amount):
+        return None, "invalid native amount for EUR conversion"
+    return fx_engine.convert_amount(
+        amount=amount,
+        date=on_date,
+        source_currency=source_currency,
+        strict=True,
+    )
+
+
 def _terminal_pe_default(data: CurrentStockData) -> float:
     """Prefer a valid sector anchor without letting bad history break the slider."""
     sector_pe = _finite_positive(data.sector_pe)
@@ -73,9 +103,21 @@ def display_selection_headline(ticker: str, metadata: pl.DataFrame) -> None:
     st.header(f"Simulation for {company_name} ({ticker}) {info_emoji}")
 
 
-def display_relevant_data(ticker: str, data: DashboardData, current_data: CurrentStockData) -> None:
-    currency = current_data.currency
-    currency_symbol = CURRENCY_SYMBOLS.get(currency, currency)
+def display_relevant_data(
+    ticker: str,
+    data: DashboardData,
+    current_data: CurrentStockData,
+    fx_engine: FXEngine,
+) -> None:
+    price_currency_symbol = CURRENCY_SYMBOLS.get(
+        current_data.price_currency, current_data.price_currency
+    )
+    current_price_eur, current_price_fx_reason = _strict_eur(
+        current_data.current_price,
+        current_data.price_currency,
+        current_data.current_price_date,
+        fx_engine,
+    )
 
     fund = (
         data.fundamentals.filter((pl.col("ticker") == ticker) & (pl.col("period_type") == "annual"))
@@ -118,7 +160,28 @@ def display_relevant_data(ticker: str, data: DashboardData, current_data: Curren
             )
             st.metric("Current PE", f"{current_data.current_pe:.1f}")
         st.metric("Sector PE", f"{current_data.sector_pe:.1f}")
-        st.metric("Current Price", f"{current_data.current_price:.2f} {currency_symbol}")
+        st.metric(
+            "Current Price (native)",
+            f"{current_data.current_price:.2f} {price_currency_symbol}",
+        )
+        st.metric("Current Price (EUR)", _format_eur(current_price_eur))
+        st.metric(
+            "Observed Current FCF Yield",
+            _format_percent(current_data.observed_fcf_yield),
+        )
+        report_date = (
+            current_data.observed_fcf_report_date.isoformat()
+            if current_data.observed_fcf_report_date is not None
+            else "N/A"
+        )
+        st.caption(
+            f"Observed FCF provenance: {current_data.observed_fcf_source}; "
+            f"report date: {report_date}. FCF₀ / shares / current price."
+        )
+        st.metric("Annual FCF Yield", _format_percent(current_data.annual_fcf_yield))
+        st.caption("Annual FCF / shares / current price; N/A when currencies differ.")
+        if current_price_fx_reason:
+            st.caption(f"Current price EUR unavailable: {current_price_fx_reason}")
     with col1:
         fig = px.bar(
             fund,
@@ -145,16 +208,47 @@ def tv_share_status(tv_share: float) -> tuple[str, str]:
     return "green", "Robust"
 
 
-def display_dcf_result(result: DCFResult, data: CurrentStockData) -> None:
+def display_dcf_result(result: DCFResult, data: CurrentStockData, fx_engine: FXEngine) -> None:
     currency_symbol = CURRENCY_SYMBOLS.get(data.currency, data.currency)
-    st.subheader("DCF Simulation Result")
-    value_premium = result.total_value_per_share / data.current_price - 1
-    st.metric(
-        "Value per Share",
-        f"{result.total_value_per_share:.2f} {currency_symbol}",
-        delta=f"{value_premium:+.1%} vs. current {data.current_price:.2f} {currency_symbol}",
+    price_currency_symbol = CURRENCY_SYMBOLS.get(data.price_currency, data.price_currency)
+    value_eur, value_fx_reason = _strict_eur(
+        result.total_value_per_share,
+        data.currency,
+        data.current_price_date,
+        fx_engine,
     )
-    st.caption(f"Implied PE Ratio: {result.total_value_per_share / data.earnings_per_share:.1f}x")
+    st.subheader("DCF Simulation Result")
+    value_premium = (
+        result.total_value_per_share / data.current_price - 1
+        if logic.currencies_comparable(data.currency, data.price_currency)
+        and _finite_positive(data.current_price) is not None
+        and math.isfinite(result.total_value_per_share)
+        else None
+    )
+    st.metric(
+        "Value per Share (native)",
+        f"{result.total_value_per_share:.2f} {currency_symbol}",
+        delta=(
+            f"{value_premium:+.1%} vs. current {data.current_price:.2f} {price_currency_symbol}"
+            if value_premium is not None
+            else None
+        ),
+    )
+    st.metric("DCF Value per Share (EUR)", _format_eur(value_eur))
+    if value_fx_reason:
+        st.caption(f"DCF value EUR unavailable: {value_fx_reason}")
+    st.metric("Implied P/E", _format_multiple(result.implied_pe))
+    yield_col1, yield_col2 = st.columns(2)
+    with yield_col1:
+        st.metric(
+            "Implied FCF Yield @ DCF Value (Y1)",
+            _format_percent(result.implied_fcf_yield_y1),
+        )
+    with yield_col2:
+        st.metric(
+            "Forward FCF Yield @ Current Price (Y1)",
+            _format_percent(result.forward_fcf_yield_y1),
+        )
 
     # FCF PV + Terminal Value = Value per Share
     metric_col1, metric_col2, metric_col3 = st.columns(3)
@@ -172,6 +266,45 @@ def display_dcf_result(result: DCFResult, data: CurrentStockData) -> None:
     badge_color, badge_label = tv_share_status(result.tv_share)
     st.metric("Terminal Value Share", f"{result.tv_share:.1%}")
     st.markdown(f":{badge_color}[**{badge_label}**]")
+
+
+def display_scenario_comparison(
+    result_a: DCFResult,
+    result_b: DCFResult,
+    data: CurrentStockData,
+    fx_engine: FXEngine,
+) -> None:
+    st.subheader("Scenario A vs. B")
+    currency_symbol = CURRENCY_SYMBOLS.get(data.currency, data.currency)
+    columns = st.columns(2)
+    for column, label, result in zip(
+        columns, ("Scenario A", "Scenario B"), (result_a, result_b), strict=True
+    ):
+        value_eur, value_fx_reason = _strict_eur(
+            result.total_value_per_share,
+            data.currency,
+            data.current_price_date,
+            fx_engine,
+        )
+        with column:
+            st.markdown(f"### {label}")
+            st.metric(
+                f"{label} Value per Share (native)",
+                f"{result.total_value_per_share:.2f} {currency_symbol}",
+            )
+            st.metric(f"{label} DCF Value per Share (EUR)", _format_eur(value_eur))
+            if value_fx_reason:
+                st.caption(f"{label} DCF value EUR unavailable: {value_fx_reason}")
+            st.metric(f"{label} Implied P/E", _format_multiple(result.implied_pe))
+            st.metric(
+                f"{label} Implied FCF Yield @ DCF Value (Y1)",
+                _format_percent(result.implied_fcf_yield_y1),
+            )
+            st.metric(
+                f"{label} Forward FCF Yield @ Current Price (Y1)",
+                _format_percent(result.forward_fcf_yield_y1),
+            )
+            st.metric(f"{label} Terminal Value Share", _format_percent(result.tv_share))
 
 
 def display_terminal_pe_check(result: DCFResult, data: CurrentStockData) -> None:
@@ -336,8 +469,13 @@ def display_dcf_matrix(
                 st.caption(f"PE: {cell['implied_pe']:.1f}")
 
 
-def display_input_form(data: CurrentStockData) -> DCFInputs:
-    st.subheader("DCF Simulation Inputs")
+def display_input_form(
+    data: CurrentStockData,
+    *,
+    key_prefix: str = "single",
+    heading: str = "DCF Simulation Inputs",
+) -> DCFInputs:
+    st.subheader(heading)
     margin_max = 80.0
     margin_step = 0.5
     cc_max = 120.0
@@ -353,6 +491,7 @@ def display_input_form(data: CurrentStockData) -> DCFInputs:
     margin_mode = (
         st.segmented_control(
             "Profit Margin Mode",
+            key=f"{key_prefix}_margin_mode",
             options=["constant", "linear"],
             default="constant",
             format_func=lambda mode: (
@@ -367,6 +506,7 @@ def display_input_form(data: CurrentStockData) -> DCFInputs:
         # One slider: margin reached by Year 5, then constant through Year 10
         projected_margin_5y = projected_margin_10y = st.slider(
             "Profit Margin (constant from Year 5)",
+            key=f"{key_prefix}_margin_constant",
             format="%.1f%%",
             min_value=0.0,
             max_value=margin_max,
@@ -378,6 +518,7 @@ def display_input_form(data: CurrentStockData) -> DCFInputs:
         with margin_col1:
             projected_margin_5y = st.slider(
                 "Projected Profit Margin in 5 Years",
+                key=f"{key_prefix}_margin_5y",
                 format="%.1f%%",
                 min_value=0.0,
                 max_value=margin_max,
@@ -387,6 +528,7 @@ def display_input_form(data: CurrentStockData) -> DCFInputs:
         with margin_col2:
             projected_margin_10y = st.slider(
                 "Projected Profit Margin in 10 Years",
+                key=f"{key_prefix}_margin_10y",
                 format="%.1f%%",
                 min_value=0.0,
                 max_value=margin_max,
@@ -397,6 +539,7 @@ def display_input_form(data: CurrentStockData) -> DCFInputs:
     with growth_col1:
         projected_growth_5y = st.slider(
             "Projected Revenue Growth Rate in 5 Years",
+            key=f"{key_prefix}_growth_5y",
             format="%.1f%%",
             min_value=growth_min,
             max_value=growth_max,
@@ -406,6 +549,7 @@ def display_input_form(data: CurrentStockData) -> DCFInputs:
     with growth_col2:
         projected_growth_10y = st.slider(
             "Projected Revenue Growth Rate in 10 Years",
+            key=f"{key_prefix}_growth_10y",
             format="%.1f%%",
             min_value=growth_min,
             max_value=growth_max,
@@ -414,6 +558,7 @@ def display_input_form(data: CurrentStockData) -> DCFInputs:
         )
     discount_rate = st.slider(
         "Discount Rate",
+        key=f"{key_prefix}_discount_rate",
         format="%.1f%%",
         min_value=1.0,
         max_value=20.0,
@@ -426,6 +571,7 @@ def display_input_form(data: CurrentStockData) -> DCFInputs:
         "Literal['constant', 'linear']",
         st.segmented_control(
             "Cash Conversion Mode",
+            key=f"{key_prefix}_cc_mode",
             options=["constant", "linear"],
             default="constant",
             format_func=lambda mode: (
@@ -439,6 +585,7 @@ def display_input_form(data: CurrentStockData) -> DCFInputs:
     if cc_mode == "constant":
         constant_cc = projected_cc_5y = projected_cc_10y = st.slider(
             "Constant Cash Conversion (Years 1–10)",
+            key=f"{key_prefix}_cc_constant",
             format="%.1f%%",
             min_value=0.0,
             max_value=cc_max,
@@ -455,6 +602,7 @@ def display_input_form(data: CurrentStockData) -> DCFInputs:
         with cc_col1:
             projected_cc_5y = st.slider(
                 "Projected Cash Conversion in 5 Years",
+                key=f"{key_prefix}_cc_5y",
                 format="%.1f%%",
                 min_value=0.0,
                 max_value=cc_max,
@@ -464,6 +612,7 @@ def display_input_form(data: CurrentStockData) -> DCFInputs:
         with cc_col2:
             projected_cc_10y = st.slider(
                 "Projected Cash Conversion in 10 Years",
+                key=f"{key_prefix}_cc_10y",
                 format="%.1f%%",
                 min_value=0.0,
                 max_value=cc_max,
@@ -475,6 +624,7 @@ def display_input_form(data: CurrentStockData) -> DCFInputs:
     # --- Terminal PE slider (plausibility check is rendered next to the results) ---
     terminal_pe = st.slider(
         "Terminal PE Ratio",
+        key=f"{key_prefix}_terminal_pe",
         min_value=5,
         max_value=50,
         value=int(_terminal_pe_default(data)),
