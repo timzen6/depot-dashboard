@@ -1,6 +1,6 @@
 # Streamlit Application Strategy
 
-Learnings and patterns from building a Streamlit-based financial dashboard. Not exhaustive — just what we know works, captured so we don't start from zero next time.
+Learnings and patterns from building a Streamlit-based financial dashboard. These are heuristics from one project, not universal laws: apply them when they solve a current problem, and remove abstractions that no longer earn their complexity. Part 2 contains domain examples, not required architecture.
 
 ---
 
@@ -8,29 +8,29 @@ Learnings and patterns from building a Streamlit-based financial dashboard. Not 
 
 ### 1. The Core Problem with Streamlit
 
-Streamlit re-runs scripts top-to-bottom on every interaction. Without structure, this leads to:
+Streamlit re-runs scripts top-to-bottom on every interaction. Without structure, this can lead to:
 - Spaghetti code mixing data loading, computation, and UI in one file.
 - Redundant recomputation killing responsiveness.
-- Unmaintainable pages that grow to 500+ lines.
+- Unmaintainable pages that grow until their behavior is difficult to reason about.
 
-The entire strategy below exists to **tame the re-run model**.
+The patterns below are options for **taming the re-run model**, not a mandatory framework.
 
 ---
 
-### 2. MVC Layering — The Non-Negotiable Foundation
+### 2. MVC Layering — A Scaling Tool, Not a Dogma
 
-Split every feature across three layers:
+Separate concerns when that improves testing or navigation. Very simple pages may keep their wiring and rendering in one file; do not create three modules for a static table.
 
 ```
 src/app/
 ├── pages/     # Controller — wiring only
-├── logic/     # Model — pure Python, no st.* calls
-└── views/     # View — pure rendering, no computation
+├── logic/     # Model — data preparation and domain logic
+└── views/     # View — rendering and presentation-only preparation
 ```
 
 #### Pages (Controller)
-- Max ~100 lines. If a page grows beyond that, logic or rendering leaked in.
-- Responsibilities: `set_page_config`, sidebar widgets, call logic, pass results to views, error handling.
+- Keep controllers thin: `set_page_config`, widgets, logic calls, and passing prepared results to views.
+- Treat growing line count as a smell to investigate, not a hard quota.
 - Use `st.stop()` as early returns when data is missing or selections are invalid.
 
 ```python
@@ -48,66 +48,65 @@ render_result_chart(result)  # view call
 ```
 
 #### Logic (Model)
-- **Zero** Streamlit imports. Pure Python/Polars functions.
-- Takes DataFrames or domain objects as input, returns DataFrames or dataclasses.
-- Testable in isolation — no browser needed.
+- Keep domain calculations pure Python/Polars, without widget calls, so they can be tested without a browser.
+- Put file, API, and cache adapters at explicit application boundaries rather than spreading Streamlit calls through calculations.
+- Take DataFrames or domain objects as input and return DataFrames, dataclasses, or other typed results.
 
 #### Views (Rendering)
-- **Zero** data loading or heavy computation.
-- Functions named `render_*()`, receiving prepared data.
-- All Plotly/Streamlit widget calls live here.
+- Do not read files, call APIs, or repeat domain calculations.
+- Presentation-only work is legitimate: display badges, cell styling, labels, formatting, and subsetting visible columns.
+- Functions named `render_*()` receive prepared data; Plotly and Streamlit widget calls live here.
 
-**Why this matters:** Logic and views become independently testable. If you need to swap Plotly for Altair, only view files change. If data schema shifts, only logic files change.
+**Why this matters:** Clear boundaries localize changes and make behavior easier to test. They do not eliminate cross-layer schema contracts or guarantee that a renderer swap touches only one file.
 
 ---
 
 ### 3. The Complexity Scaler
 
-Not every feature needs a package. Scale the file structure to match complexity:
+Scale the structure to the concerns present, not to an arbitrary line or tab count:
 
-| Complexity | Logic | View |
-|---|---|---|
-| **Simple** (single chart, one table) | `logic/feature.py` | `views/feature.py` |
-| **Complex** (multiple tabs, charts, tables) | `logic/feature/` package | `views/feature/` package |
+| Complexity | Possible structure |
+|---|---|
+| **Trivial** (static text, one simple table) | Keep it in the page; add modules only if reuse or testing needs appear. |
+| **Simple interactive feature** | Single `logic/feature.py` and `views/feature.py` when separation is useful. |
+| **Several distinct concerns** | Split into focused modules; introduce packages only when navigation benefits. |
 
-For packages, use `__init__.py` to expose a clean public API. Internal modules stay private.
+For packages, use `__init__.py` to expose a clean public API. Internal modules stay private. Prefer reusing or simplifying an existing path over adding wrappers and parallel abstractions.
 
 ---
 
 ### 4. Caching Strategy
 
-Caching is the single most impactful performance lever in Streamlit.
+Caching can improve responsiveness, but an incorrect freshness contract is worse than no cache.
 
 #### Rules
-1. **Cache at the data loading boundary**, not deep inside logic.
-2. Use `@st.cache_data(ttl=<seconds>)` for DataFrames. Use `@st.cache_resource` for connections, engines, or objects that can't be serialized.
-3. **Keep cached functions as module-level free functions**, not class methods — Streamlit's cache serializes arguments, and `self` doesn't serialize cleanly.
+1. **Cache at composition and I/O boundaries.** Keep pure domain calculations undecorated. A derived snapshot may also be cached when several pages, fragments, or filters reuse it and the avoided work justifies the cache contract.
+2. Use `@st.cache_data` for serializable data and `@st.cache_resource` for connections, engines, or other shared resources. TTL is optional; explicit refresh or generation-based invalidation is often clearer.
+3. Module-level functions keep cache contracts easy to inspect. Make freshness explicit instead of relying accidentally on object identity or mutable contents.
 
 ```python
-# Pattern: class delegates to a cached free function
-class DataLoader:
-    def load(self) -> DataFrame:
-        return _load_cached(self.path)
-
-
-@st.cache_data(ttl=3600)
-def _load_cached(path: Path) -> DataFrame:
-    return pl.scan_parquet(path / "*.parquet").collect()
+@st.cache_data(max_entries=4, show_spinner=False)
+def load_snapshot(load_id: str, _data: DashboardData) -> pl.DataFrame:
+    """The caller must change load_id for every relevant data/config refresh."""
+    return prepare_snapshot(_data)
 ```
 
+Streamlit does not hash underscore-prefixed arguments such as `_data`; here, `load_id` is the cache identity. This pattern is safe only when the loader reliably replaces that ID whenever **any** input or configuration affecting the result changes. Otherwise, prefer normal argument hashing or another explicit invalidation strategy.
+
 #### Anti-Patterns
-- Caching a function that takes a mutable argument (DataFrame contents change → cache miss every time).
-- Caching fine-grained computations — overhead of hashing often exceeds the compute saved.
-- Forgetting TTL — stale data silently corrupts the UI.
+- Skipping argument hashes without a reliable generation key, or changing the key for unrelated reasons.
+- Assuming a TTL repairs logical staleness; it only expires entries by time.
+- Caching every function by default. Compare hashing/serialization cost with recomputation and measure actual rerun behavior.
+- Caching mutable state whose freshness cannot be explained in one sentence.
 
 #### Lazy vs. Eager Polars
-Avoid premature optimization. Polars is fast enough in eager mode for dashboards of this scale. Use lazy execution (`LazyFrame`) only if profiling shows a real bottleneck — not as a default.
+Prefer eager DataFrames for readability. Use `LazyFrame` for operations such as `scan_parquet` or heavy aggregations, or when measurement shows a real bottleneck—not as a default optimization.
 
 ---
 
 ### 5. Data Container Pattern
 
-Avoid passing 5+ DataFrames through every function. Bundle related data into a typed container:
+Bundle inputs when they share a loader or freshness lifecycle; do not create a container merely to satisfy an arbitrary argument-count rule:
 
 ```python
 @dataclass
@@ -115,12 +114,16 @@ class DashboardData:
     prices: pl.DataFrame
     fundamentals: pl.DataFrame
     metadata: pl.DataFrame
+    valuation_baselines: pl.DataFrame
+    load_id: str
 ```
 
 Benefits:
-- Single return value from the data loader.
-- Functions take one argument instead of many.
-- Easy to extend without breaking existing signatures.
+- One typed loader result keeps related inputs and their generation identity together.
+- Cache wrappers can accept the container as an unhashed argument while keying freshness explicitly.
+- Domain functions can still receive only the fields they need.
+
+A container does not automatically preserve compatibility when extended; change its contract deliberately.
 
 ---
 
@@ -130,9 +133,9 @@ Session state is Streamlit's mutable escape hatch. Use it deliberately:
 
 | Good Use | Bad Use |
 |---|---|
-| Persisting user filter selections across re-runs | Storing computed DataFrames (use cache instead) |
+| Persisting user filter selections across re-runs | Storing computed DataFrames instead of using a deliberate cache |
 | "Reset filters" callback via `st.session_state.update(...)` | Complex state machines with many interdependent keys |
-| Tracking which items are selected in a multiselect | Anything that could be derived from widget return values |
+| Canonical ticker IDs for selections that must survive filtering or reordering | Duplicating widget state when its return value is sufficient |
 
 **Clear Filters pattern:**
 ```python
@@ -144,33 +147,31 @@ def clear_filters():
 st.sidebar.button("Clear Filters", on_click=clear_filters, type="primary")
 ```
 
+**Positional tables need special care.** A row index is not a stable entity identity across sorting, filtering, or re-runs. When selection must survive those changes, persist canonical IDs such as tickers, map each event against the row order that emitted it, discard stale or out-of-bounds events, and reconcile saved IDs with the visible rows. A render revision or row-mapping key prevents an old event from selecting a different entity. Simple widgets usually need none of this machinery.
+
 ---
 
 ### 7. Fragment Pattern for Performance
 
-`@st.fragment()` lets a section re-run independently without re-running the entire page. Use it when:
-- A heavy chart section sits below light filters.
-- An interactive table shouldn't retrigger the full data pipeline on every row click.
+`@st.fragment()` lets interactions inside a section re-run that section without re-running the entire script. Use it selectively for a measured, relatively independent expensive section—not as the default wrapper for every table.
 
 ```python
-# Page-level: runs once, sets up data & sidebar
-data = load_data()
+data = load_cached_data()
 filters = sidebar_widgets()
+prepared = prepare_dashboard(data, filters)
 
 
 @st.fragment()
-def render_dashboard(data, filters):
-    # Only this block re-runs on widget interaction inside it
-    chart = build_chart(data, filters)
-    st.plotly_chart(chart)
+def render_dashboard(prepared):
+    render_dashboard_tables(prepared)
 
 
-render_dashboard(data, filters)
+render_dashboard(prepared)
 ```
 
-Place expensive data loading **above** the fragment. Lightweight rendering **inside** it.
+Place expensive cached loading and shared preparation **above** the fragment, with rendering **inside** it. Full-page re-runs still execute top-level code; fragments neither replace caching nor repair stale selection identity.
 
-**Note:** As the app grows, widget `key` collisions across fragments and pages can become a problem. No formal naming convention needed yet, but be aware of it.
+Use stable, feature-prefixed widget keys, especially in reusable fragments. Positional selection widgets may also need a render revision whenever their row-to-entity mapping changes.
 
 ---
 
@@ -200,7 +201,9 @@ COLOR_SCALE_GREEN_RED = [
 COLOR_SCALE_CONTRAST = [Colors.blue, Colors.orange, Colors.teal, Colors.purple, ...]
 ```
 
-Use semantic scales (`GREEN_RED` for good/bad values) and categorical scales (`CONTRAST` for sectors, tickers).
+Reuse the palette, but choose the scale for each surface's question. A calm two-color scheme may suit actionable extremes; a five-level baseline-relative scale may suit nuanced comparison. Define metric direction and references in domain logic, and leave neutral, missing, stale, or unreliable values uncolored rather than implying a judgment. Do not change a shared styling helper in a way that silently recolors every consumer.
+
+Pair color with text, `help`, or details and explain the scale in a legend. Categorical scales (`CONTRAST`) are for unordered categories, not additional status levels.
 
 **Lesson learned:** Pure yellow (`#FF0`) is invisible on white backgrounds. Use amber/gold instead.
 
@@ -211,20 +214,19 @@ Standardize chart appearance:
 - Consistent `height`, `margin`, and `legend` positioning.
 
 #### Mapping Constants
-Centralize emoji/icon mappings (sector → emoji, country → flag) in a `constants.py` file. Keeps views clean and mapping updates to one place.
+Centralize repeated emoji/icon mappings (sector → emoji, country → flag) when they have several consumers. Keep icons consistent for categories within a surface, but do not force one global emoji ontology onto unrelated concepts. Always provide text, `help`, or a legend so the icon is not the only encoding.
 
 ---
 
 ### 9. Shared Components
 
-Build a `views/common.py` for widgets that appear on multiple pages:
+Extract a shared component when multiple real callers need the same stable behavior, not preemptively for every repeated widget. Candidates include:
 
 - **KPI cards** — `render_kpi_cards(metrics)` using `st.columns` + `st.metric`.
 - **Empty states** — `render_empty_state(message, icon)` with a consistent look.
-- **Sidebar header** — `render_sidebar_header(title, subtitle)` for brand consistency.
-- **Selection widgets** — Portfolio/ticker selectors that encapsulate options logic.
+- **Selection helpers** — portfolio/ticker selectors with explicitly defined identity and event semantics.
 
-These should be **thin wrappers** — if a component grows beyond ~40 lines, it probably belongs in its own file.
+Avoid a `common.py` dumping ground. Split by responsibility rather than a line quota, and do not let a shared style or selection helper impose one page's policy on every consumer.
 
 ---
 
@@ -272,10 +274,10 @@ Use a `Makefile` or similar for the launch command so nobody needs to remember t
 
 ### 12. File I/O Hygiene
 
-For any app that writes data (ETL pipelines, user exports):
+For apps that write data (ETL pipelines, user exports):
 - **Atomic writes**: Write to `.tmp`, then rename. Prevents corruption on crash.
-- **Parquet over CSV**: Type-safe, smaller, faster reads with Polars `scan_parquet`.
-- Separate **data production** (ETL) from **data consumption** (Streamlit app). The app should never call external APIs directly.
+- **Parquet for analytical data**: Type-safe, compact, and readable with Polars `scan_parquet`; choose formats around actual consumers.
+- Separate batch **data production** from interactive **data consumption** where possible. If the app must call an external API, isolate it at an I/O boundary, validate the response, and cache deliberately rather than repeating unstable calls on every widget re-run.
 
 ---
 
@@ -300,30 +302,37 @@ pages/
 
 ### 14. Testing Approach
 
-For a project of this scope, comprehensive UI testing is overkill. The MVC pattern is the important part — it *enables* testing later without requiring it now.
+Test behavior that can regress, not every pixel. Pure domain logic is easiest to test, but Streamlit-specific state and rendering contracts also deserve targeted coverage when they matter.
 
-- **Logic layer**: Testable with standard pytest — pure functions in, DataFrames out, no Streamlit dependency. This is where testing effort should go first when the time comes.
-- **Views/Pages**: Visual QA for now. The MVC split means we can add `AppTest`-based integration tests later without restructuring.
+- **Logic/domain:** Use standard pytest for calculations, validation, FX behavior, reliability gates, and empty or invalid inputs.
+- **Views:** Capture column configurations and Styler HTML where useful. Verify visible schemas, conditional columns, labels, styles, and neutral states without requiring a browser for every formatting branch.
+- **Pages/interactions:** Use `AppTest` smoke tests and focused integration tests for re-run-sensitive behavior: selection across filters and same-count reorders, stale events, cache reuse and refresh, strict FX gaps, and empty data.
+- **Visual QA:** Still check layout, contrast, and dense real-world content, but do not use it as a substitute for interaction tests.
+
+Add coverage when a behavior is risky now; deferring all UI tests until "later" often means they never happen.
 
 ---
 
-## Part 2: Domain-Specific Learnings (Financial Dashboard)
+## Part 2: Domain Examples (Financial Dashboard)
+
+These choices came from a particular financial dashboard. Revalidate them against the source contracts, data grain, and user task instead of copying them into another app by default.
 
 ### Data Model Choices
-- **Long-format fundamentals** (`[date, metric, value, period]`) simplify aggregation (TTM calculations, metric pivoting) compared to wide tables.
-- **Prices and fundamentals in separate Parquet stores**, partitioned by ticker. Keeps reads fast and schema evolution clean.
-- Use a `MetricsEngine` to derive computed fields (P/E, ROCE, FCF Yield) at load time, not at render time.
+- **Choose the fundamental shape around its use.** Long format (`[date, metric, value, period]`) can simplify metric-wise aggregation; validated wide reports can preserve source schemas and make report-period ratio inputs explicit. Do not reshape solely to follow a pattern.
+- **Separate price and fundamental stores** when their refresh rates or schemas benefit from isolation. Partition by ticker only when query patterns justify it.
+- **Derive shared metrics outside views**, at an ingestion or composition boundary. Validate unstable external inputs there and keep the calculations pure and reusable; avoid duplicating them independently in each page.
 
 ### Financial UI Patterns
-- **Strategy Factor Profiles**: Grouped bar charts comparing a stock's factor scores to sector reference values. Gives users immediate visual context.
-- **Conditional table styling**: Color-code P/E ratios (green → red), ROCE (red → green), and data lag (fresh → stale). Maps readability to domain semantics.
-- **Sparkline columns**: Inline 30-day price charts in the screener table for at-a-glance trend assessment.
-- **Portfolio composition**: Sunburst charts for hierarchical breakdowns (Asset Class → Factor → Position).
+- **Strategy Factor Profiles**: Grouped bars comparing a stock's factor scores with sector references can provide context when that comparison answers a real user question.
+- **Conditional table styling**: A useful option when a reliable reference exists. Define direction and eligibility per metric, choose the number of levels per surface, and keep neutral or unreliable data uncolored.
+- **Sparkline columns**: Useful for trend context in either a comparison table or selected-row details. Progressive disclosure may be better when the primary table is already dense.
+- **Portfolio composition**: Sunbursts are one option for hierarchical breakdowns (Asset Class → Factor → Position), not a default chart for every portfolio.
 
 ### FX Handling
-- A dedicated `FXEngine` converts all values to a target currency (EUR) using price data that's already in the local data lake.
-- FX conversion happens in the logic layer, not in views.
+- A dedicated `FXEngine` can convert displayed monetary values using rates from the local data lake. Convert only monetary fields whose display currency changes. Keep unitless ratios unconverted, ensure their inputs are currency-consistent, and calculate local-price timing on native series.
+- Strict conversion should return a null value and a reason for missing, stale, or unsupported rates rather than silently falling back to a native amount. Retain native values for diagnostics where useful.
+- Put conversion at a logic or I/O boundary, not in views. Do not convert every field indiscriminately—each field needs explicit currency semantics.
 
 ### Portfolio Abstraction
-- Portfolio types (`absolute`, `transactional`, `watchlist`) drive different calculation paths.
-- Config-driven: portfolios defined in YAML, validated by Pydantic, consumed by portfolio engines. Adding a portfolio requires zero code changes.
+- Portfolio types (`absolute`, `transactional`, `watchlist`) can drive different calculation paths when those semantics are genuinely different.
+- YAML and Pydantic can add instances of an existing type without code changes. A new type or calculation behavior still requires engine changes and tests.
