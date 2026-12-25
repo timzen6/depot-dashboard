@@ -7,9 +7,10 @@ from dateutil.relativedelta import relativedelta
 from plotly.subplots import make_subplots
 
 from src.app.logic.data_loader import DashboardData
+from src.app.logic.entry import classify_percentile, classify_z_score
 from src.app.views.colors import Colors
 from src.app.views.constants import assign_info_emojis, get_valid_portfolios
-from src.app.views.screener import key_to_selected_tickers
+from src.app.views.tables import key_to_selected_tickers, prepare_ticker_selection
 from src.core.domain_models import AssetType
 
 
@@ -44,36 +45,6 @@ def classify_volatility(v: float | None) -> str:
 
     # > 40%: Highly speculative (e.g., Biotech, Crypto, Turnaround)
     return "⚠️ Extreme (Speculative)"
-
-
-def classify_percentile(p: float | None) -> str:
-    if p is None:
-        return "N/A (Data < 1y)"
-    if p < 0.10:
-        return "💎 Bargain (<10%)"
-    if p < 0.30:
-        return "✅ Attractive"
-    if p < 0.70:
-        return "➡️ Fair Value"
-    if p < 0.90:
-        return "↗️ Expensive"
-    return "🔥 Overextended (>90%)"
-
-
-def classify_z_score(z: float) -> str:
-    if z is None:
-        return "N/A"
-    if z <= -2.0:
-        return "📉 Oversold (Extreme)"
-    if -2.0 < z <= -1.0:
-        return "↘️ Undervalued (Slight)"
-    if -1.0 < z < 1.0:
-        return "➡️ Normal Range"
-    if 1.0 <= z < 2.0:
-        return "↗️ Overvalued (Slight)"
-    if z >= 2.0:
-        return "📈 Overbought (Extreme)"
-    return "N/A"
 
 
 def limit_table_column_order(df_limits: pl.DataFrame) -> list[str]:
@@ -160,6 +131,7 @@ def render_stock_selection(
     selected_tickers: list[str] | None,
     multi_select: bool = True,
     latest_prices: pl.DataFrame | None = None,
+    selection_key: str = "entry_analysis_selection",
 ) -> list[str]:
     """Render stock selection control and return filtered metadata."""
     filtered_stock_metadata = dashboard_data.metadata.filter(
@@ -170,9 +142,9 @@ def render_stock_selection(
             pl.col("ticker").is_in(selected_tickers)
         )
     if latest_prices is not None:
-        available_price_tickers = dashboard_data.prices.select("ticker").unique()
+        available_price_tickers = latest_prices.select("ticker")
         filtered_stock_metadata = filtered_stock_metadata.join(
-            available_price_tickers, on="ticker", how="inner"
+            available_price_tickers, on="ticker", how="semi", maintain_order="left"
         )
     stock_metadata = (
         filtered_stock_metadata.pipe(
@@ -187,7 +159,9 @@ def render_stock_selection(
         )
     ).select(["ticker", "name", "info", "country", "forward_pe"])
     if latest_prices is not None:
-        stock_metadata = stock_metadata.join(latest_prices, on="ticker", how="left")
+        stock_metadata = stock_metadata.join(
+            latest_prices, on="ticker", how="left", maintain_order="left"
+        )
 
     price_columns = ["display_price", "display_currency"] if latest_prices is not None else []
     if (
@@ -195,11 +169,13 @@ def render_stock_selection(
         and stock_metadata.select(pl.col("price_fx_reason").is_not_null().any()).item()
     ):
         price_columns.append("price_fx_reason")
+    tickers = stock_metadata["ticker"].to_list()
+    widget_key, on_select = prepare_ticker_selection(selection_key, tickers)
     st.dataframe(
         stock_metadata,
         selection_mode="multi-row" if multi_select else "single-row",
-        key="entry_analysis_selection",
-        on_select="rerun",
+        key=widget_key,
+        on_select=on_select,
         use_container_width=True,
         height=300,
         column_order=["ticker", "name", "info", *price_columns],
@@ -214,12 +190,7 @@ def render_stock_selection(
         },
     )
 
-    selected_tickers = key_to_selected_tickers(
-        "entry_analysis_selection",
-        stock_metadata,
-        return_all_if_none=False,
-    )
-    return selected_tickers
+    return key_to_selected_tickers(selection_key, tickers)
 
 
 def render_trend_analysis_charts(
@@ -343,9 +314,11 @@ def render_tactic_strategic_overview_table(
     """Render tactical & strategic overview table."""
     df_status = df_status.with_columns(
         pl.col("valuation_rank")
-        .map_elements(classify_percentile)
+        .map_elements(classify_percentile, return_dtype=pl.String, skip_nulls=False)
         .alias("valuation_classification"),
-        pl.col("z_score").map_elements(classify_z_score).alias("tactical_classification"),
+        pl.col("z_score")
+        .map_elements(classify_z_score, return_dtype=pl.String, skip_nulls=False)
+        .alias("tactical_classification"),
         pl.col("vola_annual_pct")
         .map_elements(classify_volatility)
         .alias("volatility_classification"),
@@ -420,11 +393,9 @@ def render_tactic_strategic_overview_table(
     st.caption(
         """
         **Interpretation Guide:**
-        * **Hist. Valuation (Rank):** Ignores the absolute price and checks:
-        *"Is the distance to the trend historically cheap?"*
-            * **Low bar (< 0.2):** Historical buying opportunity (mean reversion).
-            * **N/A:** Not enough data (< 100 days) for statistical significance.
-        * **Tactical Z:** Timing signal. For quality stocks, often 0.0 to -0.5
-        is already a good entry (pullback).
+        * **Valuation Class:** Ranks the latest distance from SMA200 against the last three years
+        of that ticker's history. At least 100 valid distances and a varying series are required.
+        * **Tactical Class:** Shows the latest close's deviation from its 50-session average
+        in standard deviations. A flat or incomplete 50-session window is unavailable.
         """
     )

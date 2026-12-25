@@ -1,8 +1,11 @@
-"""Streamlit views for screener filters, selection, and financial comparison tables.
+"""Compact Screener tables with financial details disclosed on selection.
 
-Row selection resolves against the current frame, discards out-of-bounds stale indices, and
-returns canonical tickers from the selected current rows.
+Timing badges use the same classes as the Entry overview.
 """
+
+import math
+from bisect import bisect_right
+from collections.abc import Sequence
 
 import pandas as pd
 import plotly.express as px
@@ -11,9 +14,16 @@ import streamlit as st
 
 from src.app.logic.common import get_strategy_factor_profiles
 from src.app.logic.data_loader import DashboardData
+from src.app.logic.entry import (
+    TACTICAL_CLASSES,
+    VALUATION_CLASSES,
+    classify_percentile,
+    classify_z_score,
+)
+from src.app.logic.screener import BASELINE_QUANTILES
 from src.app.views.colors import COLOR_SCALE_CONTRAST, COLOR_SCALE_GREEN_RED, Colors
-from src.app.views.constants import CURRENCY_SYMBOLS, get_valid_portfolios
-from src.app.views.tables import selected_row_indices
+from src.app.views.constants import get_valid_portfolios
+from src.app.views.tables import key_to_selected_tickers, prepare_ticker_selection
 from src.core.strategy_engine import StrategyEngine
 
 
@@ -108,50 +118,6 @@ def render_sidebar_selection(
     return portfolio_filter, sector_filter
 
 
-# Helpers to color cells based on value
-def color_pe_rank(val: float) -> str:
-    if pd.isna(val):
-        return ""
-    color = COLOR_SCALE_GREEN_RED[4]
-    val = val * 100  # convert to percentage
-    if val < 25:
-        color = COLOR_SCALE_GREEN_RED[0]  # Green
-    elif val < 40:
-        color = COLOR_SCALE_GREEN_RED[1]
-    elif val < 60:
-        color = COLOR_SCALE_GREEN_RED[2]
-    elif val < 75:
-        color = COLOR_SCALE_GREEN_RED[3]
-
-    return f"background-color: {color}; color: white"
-
-
-def color_pegy_warning(val: float) -> str:
-    """Calm colors for PEGY ratio only warn if over 2.0"""
-    if pd.isna(val):
-        return ""
-    if val <= 1.2:
-        return f"background-color: {Colors.light_green}; color: black"
-    if val <= 2.5:
-        return ""
-    else:
-        return f"background-color: {Colors.light_red}; color: white"
-
-
-def color_debt_to_ebit_warning(val: float) -> str:
-    """Calm colors for Debt to EBIT only warn if over 5.0"""
-    return "" if pd.isna(val) or val <= 3.0 else f"background-color: {Colors.red}; color: white"
-
-
-def color_data_lag_warning(val: float) -> str:
-    # mid warning over 90 days, high warning over 180 days
-    if pd.isna(val) or val <= 90:
-        return ""
-    if val <= 180:
-        return f"background-color: {COLOR_SCALE_GREEN_RED[2]}; color: black"
-    return f"background-color: {COLOR_SCALE_GREEN_RED[3]}; color: black"
-
-
 def color_total_payout_warning(val: float) -> str:
     """Warn when total payout exceeds 100% of FCF (returning more cash than generated)."""
     if pd.isna(val) or val <= 100.0:
@@ -170,180 +136,275 @@ def color_cash_conversion_warning(val: float) -> str:
     return ""
 
 
-def key_to_selected_tickers(
-    key_name: str, filtered_metadata: pl.DataFrame, return_all_if_none: bool = True
-) -> list[str]:
-    valid_rows = selected_row_indices(key_name, len(filtered_metadata))
+def baseline_color_band(
+    value: float | None,
+    quantiles: Sequence[float | None],
+    *,
+    lower_is_better: bool,
+) -> int | None:
+    """Center five color bands on the baseline quantiles, with midpoint boundaries."""
+    if value is None or not math.isfinite(value) or len(quantiles) != len(BASELINE_QUANTILES):
+        return None
+    levels: list[float] = []
+    for quantile in quantiles:
+        if quantile is None or not math.isfinite(quantile):
+            return None
+        levels.append(float(quantile))
+    if any(left >= right for left, right in zip(levels, levels[1:], strict=False)):
+        return None
+    boundaries = [(left + right) / 2 for left, right in zip(levels, levels[1:], strict=False)]
+    band = bisect_right(boundaries, value)
+    return band if lower_is_better else len(BASELINE_QUANTILES) - 1 - band
 
-    selected_tickers = (
-        filtered_metadata.select(pl.col("ticker").gather(valid_rows)).to_series().to_list()
-    )
 
-    if not selected_tickers and return_all_if_none:
-        selected_tickers = filtered_metadata.select(pl.col("ticker")).to_series().to_list()
-    return selected_tickers
+def color_screener_valuation(
+    value: float | None,
+    status: str | None,
+    current_eligible: bool | None,
+    model_reliable: bool | None,
+    quantiles: Sequence[float | None],
+    *,
+    lower_is_better: bool,
+) -> str:
+    """Color only current, eligible values with a reliable historical baseline."""
+    if status not in {"good", "fair", "outside"} or not current_eligible or not model_reliable:
+        return ""
+    band = baseline_color_band(value, quantiles, lower_is_better=lower_is_better)
+    if band is None:
+        return ""
+    text_color = "white" if band in {0, 4} else "black"
+    return f"background-color: {COLOR_SCALE_GREEN_RED[band]}; color: {text_color}"
 
 
 def render_info_table(filtered_metadata: pl.DataFrame) -> list[str]:
-    """Render info table above screener table"""
-    tmp_df = filtered_metadata.with_columns(
-        pl.col("currency").map_elements(lambda x: CURRENCY_SYMBOLS.get(x, x)).alias("currency"),
-    )
+    """Optionally narrow the comparison to a subset of the filtered universe."""
+    tickers = filtered_metadata["ticker"].to_list()
+    selection_key = "stock_screener_table"
+    widget_key, on_select = prepare_ticker_selection(selection_key, tickers)
     st.dataframe(
-        tmp_df,
-        column_order=[
-            "name",
-            "ticker",
-            "currency",
-            "info",
-            "sector",
-            "industry",
-        ],
+        filtered_metadata.select("name", "ticker", "info"),
         column_config={
             "name": st.column_config.TextColumn("Name", width="medium"),
             "ticker": st.column_config.TextColumn("Ticker", width="small"),
-            "currency": st.column_config.TextColumn("Currency", width="small"),
             "info": st.column_config.TextColumn("Info", width="small"),
-            "sector": st.column_config.TextColumn("Sector", width="medium"),
-            "industry": st.column_config.TextColumn("Industry", width="medium"),
         },
         selection_mode="multi-row",
-        key="stock_screener_table",
-        on_select="rerun",
+        key=widget_key,
+        on_select=on_select,
         hide_index=True,
-        use_container_width=False,
+        height=240,
     )
-    return key_to_selected_tickers("stock_screener_table", filtered_metadata)
+    return key_to_selected_tickers(selection_key, tickers) or tickers
+
+
+def render_screener_legend() -> None:
+    """Explain the comparison and progressively disclosed detail columns in display order."""
+    valuation_classes = " · ".join(
+        f"{icon} {label} ({value_range})"
+        for (_, icon, label), value_range in zip(
+            VALUATION_CLASSES,
+            ("<10%", "10% to <30%", "30% to <70%", "70% to <90%", "≥90%"),
+            strict=True,
+        )
+    )
+    tactical_classes = " · ".join(
+        f"{icon} {label} ({value_range})"
+        for (_, icon, label), value_range in zip(
+            TACTICAL_CLASSES,
+            ("z ≤ -2", "-2 < z ≤ -1", "-1 < z < 1", "1 ≤ z < 2", "z ≥ 2"),
+            strict=True,
+        )
+    )
+    with st.expander("Valuation class legend"):
+        st.markdown("**Overview — Watchlist Comparison**")
+        st.markdown(
+            "- **💶 Price (€):** latest strict-EUR close. **EUR price note** appears only when "
+            "the close or conversion is unavailable; native prices are never substituted.\n"
+            "- **💰 P/E:** current trailing P/E from the shared baseline; lower is greener.\n"
+            "- **💰 Med P/E:** model-only historical P50. It stays blank when model history is "
+            "unreliable; curated anchors never replace it.\n"
+            "- **💰 Fwd P/E:** forward P/E estimate supplied in asset metadata, distinct from "
+            "the trailing baseline P/E.\n"
+            "- **💰 FCF %:** current free-cash-flow yield in percent; higher is greener.\n"
+            "- **💎 ROCE / 💎 EBIT %:** profitability percentages from the latest fundamental "
+            "report; blank when unavailable or non-finite."
+        )
+        st.markdown(
+            "**Valuation colors:** five bands are centered on the shared "
+            "P20/P35/P50/P65/P80 references: dark green → light green → amber → light red → red. "
+            "Lower P/E and higher FCF % map to greener bands. No fill means Neutral, "
+            "ineligible/stale, unreliable, or missing data."
+        )
+        st.markdown(f"**⏱️ Val. — SMA200 valuation class:** {valuation_classes}")
+        st.caption(
+            "Valuation class is the three-year percentile of local-price distance to SMA200; "
+            "lower percentiles indicate deeper pullbacks. — = unavailable."
+        )
+
+        st.markdown("**Optional details — select comparison rows**")
+        st.markdown(f"**⏱️ Tact. — 50-session tactical class:** {tactical_classes}")
+        st.caption(
+            "Tactical class compares the local close with its 50-session mean in standard "
+            "deviations (z). — = unavailable."
+        )
+        st.markdown(
+            "- **💸 Payout:** dividends plus buybacks as a percentage of free cash flow; red "
+            "above 100%, blank when FCF is missing or non-positive.\n"
+            "- **💧 Cash Conv.:** free cash flow divided by net income; red below 80%, green at "
+            "100% or above, and unfilled between those levels.\n"
+            "- **🏰 Debt/EBIT:** net debt divided by EBIT; blank when inputs are unavailable or "
+            "EBIT is non-positive.\n"
+            "- **📈 30d (€):** sparkline of the last 30 available strict-EUR closes; conversion "
+            "gaps remain visible rather than being filled with native prices."
+        )
 
 
 def render_stats_table(df_prices_latest: pl.DataFrame) -> list[str]:
-    """Render table with in-depth analysis statistics"""
-    df_prices_pandas = df_prices_latest.with_columns(
-        # convert percentages
-        (pl.col("revenue_growth") * 100).round(2).alias("revenue_growth"),
-        (pl.col("fcf_yield") * 100).round(2).alias("fcf_yield"),
-        (pl.col("median_fcf_yield") * 100).round(2).alias("median_fcf_yield"),
-        (pl.col("ebit_margin") * 100).round(2).alias("ebit_margin"),
-        (pl.col("roce") * 100).round(2).alias("roce"),
-        (pl.col("total_payout_ratio") * 100).round(1).alias("total_payout_ratio"),
-        (pl.col("cash_conversion_ratio") * 100).round(1).alias("cash_conversion_ratio"),
-    ).to_pandas()
-    styler = (
-        df_prices_pandas.style.apply(
-            lambda _: df_prices_pandas["pe_rank"].map(color_pe_rank),
-            subset=["pe_ratio"],
-        )
-        .apply(
-            lambda _: df_prices_pandas["pegy_ratio"].map(color_pegy_warning),
-            subset=["pegy_ratio"],
-        )
-        .apply(
-            lambda _: df_prices_pandas["net_debt_to_ebit"].map(color_debt_to_ebit_warning),
-            subset=["net_debt_to_ebit"],
-        )
-        .apply(
-            lambda _: df_prices_pandas["data_lag_days"].map(color_data_lag_warning),
-            subset=["data_lag_days"],
-        )
-        .apply(
-            lambda _: df_prices_pandas["total_payout_ratio"].map(color_total_payout_warning),
-            subset=["total_payout_ratio"],
-        )
-        .apply(
-            lambda _: df_prices_pandas["cash_conversion_ratio"].map(color_cash_conversion_warning),
-            subset=["cash_conversion_ratio"],
-        )
+    """Compare valuations and timing before revealing the selected financial details."""
+    selection_key = "plot_selection_table"
+    tickers = df_prices_latest["ticker"].to_list()
+    widget_key, on_select = prepare_ticker_selection(selection_key, tickers)
+    columns = [
+        "name",
+        "close",
+        "pe_ratio",
+        "median_pe",
+        "forward_pe",
+        "fcf_yield",
+        "roce",
+        "ebit_margin",
+        "valuation_badge",
+    ]
+    if df_prices_latest["close_fx_reason"].is_not_null().any():
+        columns.insert(2, "close_fx_reason")
+    display = df_prices_latest.with_columns(
+        pl.col("valuation_rank")
+        .map_elements(classify_percentile, return_dtype=pl.String, skip_nulls=False)
+        .str.split(" ")
+        .list.first()
+        .alias("valuation_badge")
     )
-
-    stats_columns = ["name", "close"]
-    if df_prices_latest.select(pl.col("close_fx_reason").is_not_null().any()).item():
-        stats_columns.append("close_fx_reason")
-    stats_columns.extend(
-        [
-            "data_lag_days",
-            "pe_ratio",
-            "forward_pe",
-            "median_pe",
-            "fcf_yield",
-            "median_fcf_yield",
-            "roce",
-            "ebit_margin",
-            "total_payout_ratio",
-            "cash_conversion_ratio",
-            "net_debt_to_ebit",
-            "revenue_growth",
-            "close_30d",
-            "ticker",
+    style_columns = ["pe_status", "fcf_status"]
+    for prefix in ("pe", "fcf"):
+        style_columns.extend([f"{prefix}_current_eligible", f"{prefix}_model_reliable"])
+        style_columns.extend(f"{prefix}_{quantile}" for quantile in BASELINE_QUANTILES)
+    display_frame = display.select(*columns, *style_columns).to_pandas()
+    records = display_frame.to_dict(orient="records")
+    styles: dict[str, list[str]] = {}
+    for value_column, prefix, status, lower_is_better in (
+        ("pe_ratio", "pe", "pe_status", True),
+        ("fcf_yield", "fcf", "fcf_status", False),
+    ):
+        styles[value_column] = [
+            color_screener_valuation(
+                row[value_column],
+                row[status],
+                row[f"{prefix}_current_eligible"],
+                row[f"{prefix}_model_reliable"],
+                tuple(row[f"{prefix}_{quantile}"] for quantile in BASELINE_QUANTILES),
+                lower_is_better=lower_is_better,
+            )
+            for row in records
         ]
-    )
+    styler = display_frame.loc[:, columns].style
+    for value_column, cell_styles in styles.items():
+        styler = styler.apply(lambda _, cell_styles=cell_styles: cell_styles, subset=[value_column])
+    valuation_legend = " · ".join(f"{icon} {label}" for _, icon, label in VALUATION_CLASSES)
     st.dataframe(
         styler,
         hide_index=True,
         selection_mode="multi-row",
-        key="plot_selection_table",
-        on_select="rerun",
-        column_order=stats_columns,
+        key=widget_key,
+        on_select=on_select,
+        column_order=columns,
         column_config={
             "name": st.column_config.TextColumn("Name", width="medium"),
-            "ticker": st.column_config.TextColumn("Ticker", width="small"),
+            "close": st.column_config.NumberColumn("💶 Price (€)", format="%.2f"),
+            "close_fx_reason": st.column_config.TextColumn("EUR price note"),
+            "pe_ratio": st.column_config.NumberColumn("💰 P/E", format="%.1f"),
+            "median_pe": st.column_config.NumberColumn(
+                "💰 Med P/E",
+                format="%.1f",
+                help="Reliable model-only P50; null when history is insufficient.",
+            ),
+            "forward_pe": st.column_config.NumberColumn("💰 Fwd P/E", format="%.1f"),
+            "fcf_yield": st.column_config.NumberColumn("💰 FCF %", format="%.1f%%"),
+            "roce": st.column_config.NumberColumn("💎 ROCE", format="%.1f%%"),
+            "ebit_margin": st.column_config.NumberColumn("💎 EBIT %", format="%.1f%%"),
+            "valuation_badge": st.column_config.TextColumn(
+                "⏱️ Val.", width="small", help=f"SMA200 timing: {valuation_legend}"
+            ),
+        },
+    )
+    st.caption(
+        "P/E: lower is greener; FCF %: higher is greener. Five colors use the shared "
+        "P20/P35/P50/P65/P80 spread; no fill = Neutral, ineligible, unreliable, or missing data."
+    )
+    render_screener_legend()
+    return key_to_selected_tickers(selection_key, tickers)
+
+
+def render_selected_details(rows: pl.DataFrame) -> None:
+    columns = [
+        "ticker",
+        "tactical_badge",
+        "total_payout_ratio",
+        "cash_conversion_ratio",
+        "net_debt_to_ebit",
+        "close_30d",
+    ]
+    display = (
+        rows.with_columns(
+            pl.col("z_score")
+            .map_elements(classify_z_score, return_dtype=pl.String, skip_nulls=False)
+            .str.split(" ")
+            .list.first()
+            .alias("tactical_badge")
+        )
+        .select(columns)
+        .to_pandas()
+    )
+    styler = display.style.apply(
+        lambda values: values.map(color_total_payout_warning), subset=["total_payout_ratio"]
+    ).apply(
+        lambda values: values.map(color_cash_conversion_warning), subset=["cash_conversion_ratio"]
+    )
+    tactical_legend = " · ".join(f"{icon} {label}" for _, icon, label in TACTICAL_CLASSES)
+    st.dataframe(
+        styler,
+        hide_index=True,
+        column_order=columns,
+        column_config={
+            "ticker": st.column_config.TextColumn("Ticker"),
+            "tactical_badge": st.column_config.TextColumn(
+                "⏱️ Tact.", width="small", help=f"50-session Z-score: {tactical_legend}"
+            ),
             "close_30d": st.column_config.LineChartColumn(
-                "📈 30d Price Chart", width="medium", color="auto"
-            ),
-            "roce": st.column_config.ProgressColumn(
-                "💎 ROCE",
-                min_value=0,
-                max_value=30,
-                format="%.0f%%",
-                color="auto",
-                width="small",
-            ),
-            "ebit_margin": st.column_config.ProgressColumn(
-                "💎 EBIT Margin",
-                min_value=0,
-                max_value=30,
-                format="%.0f%%",
-                color="auto",
-                width="small",
-            ),
-            "fcf_yield": st.column_config.NumberColumn("💰 FCF Yield", format="%.1f%%"),
-            "median_fcf_yield": st.column_config.NumberColumn(
-                "📊 Model Median FCF Yield",
-                format="%.1f%%",
-                help="Reliable five-year monthly model P50; null when history is insufficient.",
+                "📈 30d (€)", width="medium", color="auto"
             ),
             "total_payout_ratio": st.column_config.NumberColumn(
-                "💸 Total Payout",
+                "💸 Payout",
                 format="%.0f%%",
-                help="Total shareholder payout (Dividends + Buybacks) as % of Free Cash Flow.",
+                help="Unavailable when free cash flow is missing or non-positive.",
             ),
             "cash_conversion_ratio": st.column_config.NumberColumn(
                 "💧 Cash Conv.",
                 format="%.0f%%",
-                help="Free Cash Flow / Net Income. Higher indicates stronger earnings quality.",
+                help="Free cash flow divided by net income.",
             ),
-            "net_debt_to_ebit": st.column_config.NumberColumn("🏥 Debt/EBIT", format="%.1f"),
-            "pe_ratio": st.column_config.NumberColumn("💰 P/E Ratio", format="%.1f"),
-            "pegy_ratio": st.column_config.NumberColumn("💰 PEGY Ratio", format="%.1f"),
-            "forward_pe": st.column_config.NumberColumn("💰 Fwd P/E", format="%.1f"),
-            "peg_ratio": st.column_config.NumberColumn("💰 PEG Ratio", format="%.1f"),
-            "median_pe": st.column_config.NumberColumn(
-                "📊 Model Median P/E",
-                format="%.1f",
-                help="Reliable five-year monthly model P50; null when history is insufficient.",
-            ),
-            "close": st.column_config.NumberColumn("💶 Price (EUR)", format="%.2f"),
-            "close_fx_reason": st.column_config.TextColumn("EUR FX status"),
-            "revenue_growth": st.column_config.NumberColumn("🚀 Revenue Growth", format="%.0f%%"),
-            "data_lag_days": st.column_config.NumberColumn(
-                "⏱ Data Lag",
-                format="%d",
-                width="small",
+            "net_debt_to_ebit": st.column_config.NumberColumn(
+                "🏰 Debt/EBIT",
+                format="%.1fx",
+                help="Unavailable when EBIT is missing or non-positive.",
             ),
         },
     )
-    return key_to_selected_tickers(
-        "plot_selection_table", df_prices_latest, return_all_if_none=False
+    statuses = " · ".join(
+        f"{ticker}: P/E {pe.title()}, FCF yield {fcf.title()}"
+        for ticker, pe, fcf in rows.select("ticker", "pe_status", "fcf_status").iter_rows()
     )
+    st.caption(statuses)
+    st.caption("Blank financial ratios are unavailable.")
 
 
 def render_in_depth_performance_charts(
@@ -352,11 +413,16 @@ def render_in_depth_performance_charts(
     plot_height: int = 400,
 ) -> None:
     """Render in-depth performance charts for selected stocks."""
+    prices = dashboard_data.prices
+    if "pe_ratio" not in prices.columns:
+        prices = prices.with_columns(
+            pl.lit(None, dtype=pl.Float64).alias("pe_ratio"),
+            pl.lit(None, dtype=pl.Float64).alias("fcf_yield"),
+        )
     df_filtered_prices = (
-        dashboard_data.prices.filter(pl.col("ticker").is_in(plot_selection))
+        prices.filter(pl.col("ticker").is_in(plot_selection))
         .sort(["ticker", "date"])
         .join(dashboard_data.metadata.select(["ticker", "name"]), on="ticker", how="left")
-        .drop_nulls(subset=["pe_ratio"])
         # cap long names
         .with_columns(
             pl.when(pl.col("name").str.len_chars() > 20)
@@ -378,13 +444,22 @@ def render_in_depth_performance_charts(
             .otherwise(pl.col("name"))
             .alias("name")
         )
+        if not dashboard_data.fundamentals.is_empty()
+        else pl.DataFrame(
+            schema={
+                "date": pl.Date,
+                "name": pl.String,
+                "roce": pl.Float64,
+                "revenue_growth": pl.Float64,
+            }
+        )
     )
 
     col1, col2 = st.columns(2)
 
     with col1:
         fig_pe = px.line(
-            df_filtered_prices,
+            df_filtered_prices.drop_nulls(subset=["pe_ratio"]),
             x="date",
             y="pe_ratio",
             color="name",

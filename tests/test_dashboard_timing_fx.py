@@ -6,6 +6,8 @@ import polars as pl
 import pytest
 
 from src.analysis.fx import FXEngine
+from src.analysis.valuation_baseline import empty_baseline
+from src.app.logic import data_loader
 from src.app.logic import entry as entry_logic
 from src.app.logic.data_loader import DashboardData
 from src.app.logic.llm_context import ContextBuilder
@@ -14,6 +16,7 @@ from src.app.logic.stock_detail import aggregate_yearly_price_metrics
 from src.app.views import entry as entry_view
 from src.app.views import screener as screener_view
 from src.app.views import stock_detail as stock_detail_view
+from src.app.views.colors import COLOR_SCALE_GREEN_RED
 
 
 def make_model_reference(**overrides: Any) -> dict[str, Any]:
@@ -285,7 +288,9 @@ def test_entry_empty_price_selection_returns_empty_status_and_limits() -> None:
         schema={"ticker": pl.String, "date": pl.Date},
     )
 
-    status, corridors = entry_logic.calculate_ticker_status(empty_prices, ["MISSING"])
+    status, corridors = entry_logic.prepare_ticker_status(
+        entry_logic.summarize_timing(empty_prices), ["MISSING"], pl.DataFrame()
+    )
     limits = entry_logic.calculate_limit_recommendation_data(empty_prices, status, ["MISSING"])
 
     assert status.is_empty()
@@ -336,11 +341,7 @@ def test_stock_selection_price_filter_is_entry_only(
         frames.append((frame, kwargs))
 
     monkeypatch.setattr(entry_view.st, "dataframe", capture_dataframe)
-    monkeypatch.setattr(
-        entry_view,
-        "key_to_selected_tickers",
-        lambda *args, **kwargs: [],
-    )
+    monkeypatch.setattr(entry_view.st, "session_state", {})
 
     entry_view.render_stock_selection(data, None)
     for reason in [None, "stale FX rate"]:
@@ -409,11 +410,12 @@ def test_entry_eur_native_toggle_preserves_timing_and_limit_percentages() -> Non
         local_metrics, ["close", "sma_200", "sma_50"], "currency", strict=True
     )
 
-    status_eur, corridors_eur = entry_logic.calculate_ticker_status(
-        converted, ["TEST"], show_in_eur=True
+    timing = entry_logic.summarize_timing(local_metrics)
+    status_eur, corridors_eur = entry_logic.prepare_ticker_status(
+        timing, ["TEST"], entry_logic.prepare_latest_price_display(assets, engine, True)
     )
-    status_native, corridors_native = entry_logic.calculate_ticker_status(
-        converted, ["TEST"], show_in_eur=False
+    status_native, corridors_native = entry_logic.prepare_ticker_status(
+        timing, ["TEST"], entry_logic.prepare_latest_price_display(assets, engine, False)
     )
 
     for column in ["z_score", "trend_dist", "valuation_rank", "draw_down_pct"]:
@@ -448,8 +450,13 @@ def test_entry_strict_eur_gap_is_na_and_native_timing_remains_available() -> Non
         local_metrics, ["close", "sma_200", "sma_50"], "currency", strict=True
     )
 
-    status_eur, _ = entry_logic.calculate_ticker_status(converted, ["TEST"], show_in_eur=True)
-    status_native, _ = entry_logic.calculate_ticker_status(converted, ["TEST"], show_in_eur=False)
+    timing = entry_logic.summarize_timing(local_metrics)
+    status_eur, _ = entry_logic.prepare_ticker_status(
+        timing, ["TEST"], entry_logic.prepare_latest_price_display(assets, engine, True)
+    )
+    status_native, _ = entry_logic.prepare_ticker_status(
+        timing, ["TEST"], entry_logic.prepare_latest_price_display(assets, engine, False)
+    )
     limits_eur = entry_logic.calculate_limit_recommendation_data(
         converted, status_eur, ["TEST"], show_in_eur=True
     )
@@ -549,6 +556,9 @@ def test_screener_strict_eur_gap_keeps_native_currency_and_nulls_valuation(
             {
                 "ticker": "TEST",
                 "report_date": date(2025, 12, 31),
+                "ebit": -20.0,
+                "net_debt": 40.0,
+                "free_cash_flow": -100.0,
                 "roce": 0.10,
                 "ebit_margin": 0.20,
                 "net_debt_to_ebit": 1.0,
@@ -574,14 +584,24 @@ def test_screener_strict_eur_gap_keeps_native_currency_and_nulls_valuation(
         fundamentals,
         metadata,
         FXEngine(prices),
-        ["TEST"],
+        empty_baseline(),
+        pl.DataFrame(),
     )
     row = snapshot.row(0, named=True)
 
-    assert row["currency"] == "AUD"
     assert row["close"] is None
+    assert row["close_30d"] == [None]
+    assert row["pe_status"] == row["fcf_status"] == "neutral"
+    assert row["forward_pe"] == 18.0
     assert row["median_pe"] is None
-    assert row["median_fcf_yield"] is None
+    assert row["ebit_margin"] == 20.0
+    assert row["total_payout_ratio"] is None
+    assert row["net_debt_to_ebit"] is None
+    assert row["pe_current_eligible"] is False
+    assert row["pe_model_reliable"] is False
+    assert row["fcf_current_eligible"] is False
+    assert row["fcf_model_reliable"] is False
+    assert all(row[f"pe_{quantile}"] is None for quantile in ("p20", "p35", "p50", "p65", "p80"))
     assert "unsupported currency AUD" in row["close_fx_reason"]
     assert {"fair_value", "fair_value_EUR", "fair_value_EUR_reason", "upside"}.isdisjoint(
         snapshot.columns
@@ -593,17 +613,304 @@ def test_screener_strict_eur_gap_keeps_native_currency_and_nulls_valuation(
         "dataframe",
         lambda *args, **kwargs: column_orders.append(kwargs["column_order"]),
     )
-    monkeypatch.setattr(
-        screener_view,
-        "key_to_selected_tickers",
-        lambda *args, **kwargs: [],
-    )
+    monkeypatch.setattr(screener_view.st, "session_state", {})
     screener_view.render_stats_table(snapshot)
     clean_snapshot = snapshot.with_columns(pl.lit(None, dtype=pl.String).alias("close_fx_reason"))
     screener_view.render_stats_table(clean_snapshot)
 
     assert "close_fx_reason" in column_orders[0]
     assert "close_fx_reason" not in column_orders[1]
+
+
+@pytest.mark.parametrize(
+    ("value", "quantiles", "lower_is_better", "expected_band"),
+    [
+        (18.0, (18.0, 19.0, 20.0, 22.0, 24.0), True, 0),
+        (19.0, (18.0, 19.0, 20.0, 22.0, 24.0), True, 1),
+        (20.0, (18.0, 19.0, 20.0, 22.0, 24.0), True, 2),
+        (22.0, (18.0, 19.0, 20.0, 22.0, 24.0), True, 3),
+        (24.0, (18.0, 19.0, 20.0, 22.0, 24.0), True, 4),
+        (3.0, (3.0, 3.5, 4.0, 4.5, 5.0), False, 4),
+        (3.5, (3.0, 3.5, 4.0, 4.5, 5.0), False, 3),
+        (4.0, (3.0, 3.5, 4.0, 4.5, 5.0), False, 2),
+        (4.5, (3.0, 3.5, 4.0, 4.5, 5.0), False, 1),
+        (5.0, (3.0, 3.5, 4.0, 4.5, 5.0), False, 0),
+    ],
+)
+def test_screener_five_level_color_scale(
+    value: float,
+    quantiles: tuple[float, ...],
+    lower_is_better: bool,
+    expected_band: int,
+) -> None:
+    style = screener_view.color_screener_valuation(
+        value,
+        "outside",
+        True,
+        True,
+        quantiles,
+        lower_is_better=lower_is_better,
+    )
+
+    assert f"background-color: {COLOR_SCALE_GREEN_RED[expected_band]}" in style
+
+
+@pytest.mark.parametrize(
+    ("value", "status", "current_eligible", "model_reliable", "quantiles"),
+    [
+        (20.0, "neutral", True, True, (18.0, 19.0, 20.0, 22.0, 24.0)),
+        (20.0, None, True, True, (18.0, 19.0, 20.0, 22.0, 24.0)),
+        (20.0, "good", False, True, (18.0, 19.0, 20.0, 22.0, 24.0)),
+        (20.0, "good", True, False, (18.0, 19.0, 20.0, 22.0, 24.0)),
+        (None, "good", True, True, (18.0, 19.0, 20.0, 22.0, 24.0)),
+        (float("nan"), "good", True, True, (18.0, 19.0, 20.0, 22.0, 24.0)),
+        (20.0, "good", True, True, (18.0, None, 20.0, 22.0, 24.0)),
+        (20.0, "good", True, True, (18.0, 18.0, 20.0, 22.0, 24.0)),
+    ],
+)
+def test_screener_neutral_or_unreliable_baselines_have_no_fill(
+    value: float | None,
+    status: str | None,
+    current_eligible: bool,
+    model_reliable: bool,
+    quantiles: tuple[float | None, ...],
+) -> None:
+    assert (
+        screener_view.color_screener_valuation(
+            value,
+            status,
+            current_eligible,
+            model_reliable,
+            quantiles,
+            lower_is_better=True,
+        )
+        == ""
+    )
+
+
+def test_screener_restored_columns_styles_and_selected_details(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prices = pl.DataFrame(
+        {
+            "ticker": ["TEST"],
+            "date": [date(2026, 1, 8)],
+            "currency": ["USD"],
+            "close": [100.0],
+        }
+    )
+    fundamentals = pl.DataFrame(
+        [
+            {
+                "ticker": "TEST",
+                "report_date": date(2025, 12, 31),
+                "free_cash_flow": 100.0,
+                "ebit": 200.0,
+                "net_debt": 50.0,
+                "roce": 0.15,
+                "ebit_margin": 0.20,
+                "total_payout_ratio": 0.50,
+                "cash_conversion_ratio": 0.90,
+            }
+        ]
+    )
+    metadata = pl.DataFrame({"ticker": ["TEST"], "name": ["Test Corp"], "forward_pe": [18.0]})
+    baseline_schema = empty_baseline().schema
+
+    def baseline_row(**overrides: Any) -> dict[str, Any]:
+        reference = make_model_reference(**overrides)
+        return {column: reference.get(column) for column in baseline_schema}
+
+    baselines = pl.DataFrame(
+        [
+            baseline_row(
+                metric="pe_ratio",
+                current_value=24.0,
+                current_eligible=True,
+                model_reliable=True,
+                status="outside",
+            ),
+            baseline_row(
+                metric="fcf_yield",
+                current_value=0.05,
+                p20=0.03,
+                p35=0.035,
+                p50=0.04,
+                p65=0.045,
+                p80=0.05,
+                model_p50=0.04,
+                current_eligible=True,
+                model_reliable=True,
+                status="good",
+            ),
+        ],
+        schema=baseline_schema,
+    )
+    timing = pl.DataFrame({"ticker": ["TEST"], "valuation_rank": [0.5], "z_score": [0.0]})
+    engine = make_usd_engine([(date(2026, 1, 8), 1.25)])
+
+    snapshot = prepare_screener_snapshot(prices, fundamentals, metadata, engine, baselines, timing)
+    row = snapshot.row(0, named=True)
+
+    assert row["close"] == 80.0
+    assert row["median_pe"] == 20.0
+    assert row["forward_pe"] == 18.0
+    assert row["ebit_margin"] == 20.0
+    assert [row[f"pe_{quantile}"] for quantile in ("p20", "p35", "p50", "p65", "p80")] == [
+        18.0,
+        19.0,
+        20.0,
+        22.0,
+        24.0,
+    ]
+    assert [
+        row[f"fcf_{quantile}"] for quantile in ("p20", "p35", "p50", "p65", "p80")
+    ] == pytest.approx([3.0, 3.5, 4.0, 4.5, 5.0])
+    assert row["pe_current_eligible"] is True
+    assert row["pe_model_reliable"] is True
+    assert row["fcf_current_eligible"] is True
+    assert row["fcf_model_reliable"] is True
+
+    unreliable_baselines = baselines.with_columns(
+        pl.when(pl.col("metric") == "pe_ratio")
+        .then(pl.lit(False))
+        .otherwise(pl.col("model_reliable"))
+        .alias("model_reliable")
+    )
+    unreliable = prepare_screener_snapshot(
+        prices, fundamentals, metadata, engine, unreliable_baselines, timing
+    )
+    assert unreliable["median_pe"].item() is None
+
+    rendered: list[tuple[Any, dict[str, Any]]] = []
+
+    def capture_dataframe(frame: Any, *args: Any, **kwargs: Any) -> None:
+        rendered.append((frame, kwargs))
+
+    monkeypatch.setattr(screener_view.st, "dataframe", capture_dataframe)
+    monkeypatch.setattr(screener_view.st, "session_state", {})
+    screener_view.render_stats_table(snapshot)
+    screener_view.render_selected_details(snapshot)
+
+    comparison, comparison_kwargs = rendered[0]
+    assert comparison.data.columns.tolist() == comparison_kwargs["column_order"]
+    assert comparison.data["valuation_badge"].tolist() == ["⚖️"]
+    assert not any(
+        column.startswith(("pe_p", "fcf_p", "pe_current", "fcf_current"))
+        for column in comparison.data.columns
+    )
+    html = comparison.to_html()
+    assert {color for color in COLOR_SCALE_GREEN_RED if color in html} == {
+        COLOR_SCALE_GREEN_RED[0],
+        COLOR_SCALE_GREEN_RED[4],
+    }
+    assert [
+        comparison_kwargs["column_config"][column]["label"]
+        for column in comparison_kwargs["column_order"]
+    ] == [
+        "Name",
+        "💶 Price (€)",
+        "💰 P/E",
+        "💰 Med P/E",
+        "💰 Fwd P/E",
+        "💰 FCF %",
+        "💎 ROCE",
+        "💎 EBIT %",
+        "⏱️ Val.",
+    ]
+
+    details, details_kwargs = rendered[1]
+    assert details.data["tactical_badge"].tolist() == ["⚖️"]
+    assert [
+        details_kwargs["column_config"][column]["label"]
+        for column in details_kwargs["column_order"]
+    ] == ["Ticker", "⏱️ Tact.", "💸 Payout", "💧 Cash Conv.", "🏰 Debt/EBIT", "📈 30d (€)"]
+
+
+def test_timing_snapshot_guards_sparse_flat_and_nonfinite_series() -> None:
+    assets, _ = make_entry_prices()
+    invalid = assets.with_columns(
+        pl.lit("INVALID").alias("ticker"),
+        pl.when(pl.col("date") == pl.col("date").max())
+        .then(float("inf"))
+        .otherwise(pl.col("close"))
+        .alias("close"),
+    )
+    prices = pl.concat(
+        [
+            assets,
+            assets.head(49).with_columns(pl.lit("SHORT").alias("ticker")),
+            assets.with_columns(pl.lit("FLAT").alias("ticker"), pl.lit(100.0).alias("close")),
+            invalid,
+        ]
+    )
+    series = entry_logic.calculate_timing_history(prices)
+    assert "future_min_low" not in series.columns
+    status = entry_logic.summarize_timing(series)
+    for ticker in ("SHORT", "FLAT", "INVALID"):
+        row = status.filter(pl.col("ticker") == ticker).row(0, named=True)
+        assert row["z_score"] is None
+        assert row["valuation_rank"] is None
+    assert entry_logic.classify_percentile(0.5) == "⚖️ Typical Range"
+    assert entry_logic.classify_z_score(0.0) == "⚖️ Typical Range"
+    assert entry_logic.classify_z_score(float("nan")) == "— Unavailable"
+    assert [(icon, label) for _, icon, label in entry_logic.VALUATION_CLASSES] == [
+        ("💎", "Deep Pullback"),
+        ("💶", "Pullback"),
+        ("⚖️", "Typical Range"),
+        ("🎈", "Extended"),
+        ("🔥", "Overextended"),
+    ]
+    assert [(icon, label) for _, icon, label in entry_logic.TACTICAL_CLASSES] == [
+        ("🥶", "Oversold"),
+        ("🧲", "Pullback"),
+        ("⚖️", "Typical Range"),
+        ("⚡", "Extended"),
+        ("🌋", "Overbought"),
+    ]
+
+
+def test_snapshot_cache_reuses_loaded_generation_and_refreshes_on_new_data(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assets, rates = make_entry_prices()
+    metadata = pl.DataFrame(
+        {
+            "ticker": ["TEST"],
+            "name": ["Test Corp"],
+            "asset_type": ["stock"],
+            "forward_pe": [18.0],
+        }
+    )
+    data = DashboardData(assets, pl.DataFrame(), metadata)
+    engine = FXEngine(rates)
+    timing_calls = []
+    snapshot_calls = []
+
+    def record_timing(frame: pl.DataFrame) -> pl.DataFrame:
+        timing_calls.append(frame.height)
+        return entry_logic.calculate_timing_history(frame)
+
+    def record_snapshot(*args: Any) -> pl.DataFrame:
+        snapshot_calls.append(True)
+        return prepare_screener_snapshot(*args)
+
+    monkeypatch.setattr(data_loader, "calculate_timing_history", record_timing)
+    monkeypatch.setattr(data_loader, "prepare_screener_snapshot", record_snapshot)
+
+    snapshot = data_loader.load_screener_snapshot(data.load_id, data, engine)
+    timing = data_loader.load_latest_timing(data.load_id, data)
+    assert snapshot["valuation_rank"].to_list() == timing["valuation_rank"].to_list()
+    assert snapshot["z_score"].to_list() == timing["z_score"].to_list()
+    assert data_loader.load_screener_snapshot(data.load_id, data, engine).equals(snapshot)
+    assert timing_calls == [400]
+    assert snapshot_calls == [True]
+
+    refreshed = DashboardData(assets.head(49), pl.DataFrame(), metadata)
+    new_snapshot = data_loader.load_screener_snapshot(refreshed.load_id, refreshed, engine)
+    assert new_snapshot["z_score"].item() is None
+    assert timing_calls == [400, 49]
+    assert snapshot_calls == [True, True]
 
 
 @pytest.mark.parametrize(

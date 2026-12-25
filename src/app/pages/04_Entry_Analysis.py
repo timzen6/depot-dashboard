@@ -3,7 +3,7 @@ import streamlit as st
 
 import src.app.logic.entry as logic
 import src.app.views.entry as view
-from src.app.logic.data_loader import get_app_config, load_all_stock_data
+from src.app.logic.data_loader import get_app_config, load_all_stock_data, load_latest_timing
 
 # --- CONFIG ---
 st.set_page_config(
@@ -51,20 +51,23 @@ selected_price_data = logic.calculate_volatility_metrics(
     df_prices=dashboard_data.prices,
     window_days=window_days,
     selected_tickers=selected_tickers,
-).pipe(
-    fx_engine.convert_multiple_to_target,
-    amount_cols=["close", "sma_200", "sma_50"],
-    source_currency_col="currency",
-    strict=True,
 )
 if selected_price_data.is_empty():
     st.info("No price data available for the selected ticker(s).")
     st.stop()
+if show_in_eur:
+    selected_price_data = fx_engine.convert_multiple_to_target(
+        selected_price_data,
+        amount_cols=["close", "sma_200", "sma_50"],
+        source_currency_col="currency",
+        strict=True,
+    )
 
-df_status, ticker_corridors = logic.calculate_ticker_status(
-    df_data=selected_price_data,
-    selected_tickers=selected_tickers,
-    show_in_eur=show_in_eur,
+latest_timing = load_latest_timing(dashboard_data.load_id, dashboard_data)
+df_status, ticker_corridors = logic.prepare_ticker_status(
+    latest_timing,
+    selected_tickers,
+    latest_price_display,
 )
 
 st.subheader("2️⃣ Tactical & Strategic Status Overview")
@@ -114,7 +117,9 @@ df_limits = logic.calculate_limit_recommendation_data(
 if not df_limits.is_empty():
     df_display = df_limits.to_pandas()
     st.dataframe(
-        df_display.style.applymap(view.highlight_valuation_ranks, subset=["valuation_rank"]),
+        df_display.style.apply(
+            lambda values: values.map(view.highlight_valuation_ranks), subset=["valuation_rank"]
+        ),
         use_container_width=True,
         hide_index=True,
         column_order=view.limit_table_column_order(df_limits),

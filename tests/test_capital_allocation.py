@@ -16,6 +16,7 @@ import pytest
 from src.analysis.fx import FXEngine
 from src.analysis.metrics import MetricsEngine
 from src.analysis.ttm import TTMEngine
+from src.analysis.valuation_baseline import empty_baseline
 from src.app.logic.screener import prepare_screener_snapshot
 from src.core.domain_models import ReportType
 from src.core.mapper import map_fundamentals_to_domain
@@ -443,7 +444,7 @@ def test_screener_snapshot_includes_latest_payout_and_cash_conversion() -> None:
     fx_engine = FXEngine(df_prices)  # all EUR -> no FX rates needed, offline-safe
 
     snapshot = prepare_screener_snapshot(
-        df_prices, df_fund, df_metadata, fx_engine, ["TICKA", "TICKB"]
+        df_prices, df_fund, df_metadata, fx_engine, empty_baseline(), pl.DataFrame()
     )
 
     assert "total_payout_ratio" in snapshot.columns
@@ -451,12 +452,10 @@ def test_screener_snapshot_includes_latest_payout_and_cash_conversion() -> None:
     assert {"fair_value", "upside", "pe_ratio_median"}.isdisjoint(snapshot.columns)
 
     row_a = snapshot.filter(pl.col("ticker") == "TICKA").row(0, named=True)
-    assert row_a["median_pe"] is None
-    assert row_a["median_fcf_yield"] is None
     # latest year had negative FCF -> payout null (not a stale 2023 ratio), CCR = -50/500
     assert row_a["total_payout_ratio"] is None
-    assert row_a["cash_conversion_ratio"] == pd_approx(-0.1)
+    assert row_a["cash_conversion_ratio"] == pd_approx(-10)
 
     row_b = snapshot.filter(pl.col("ticker") == "TICKB").row(0, named=True)
-    assert row_b["total_payout_ratio"] == pd_approx(600.0 / 2_000.0)
-    assert row_b["cash_conversion_ratio"] == pd_approx(2_000.0 / 800.0)
+    assert row_b["total_payout_ratio"] == pd_approx(30)
+    assert row_b["cash_conversion_ratio"] == pd_approx(250)

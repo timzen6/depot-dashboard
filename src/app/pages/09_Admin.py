@@ -4,7 +4,7 @@ import polars as pl
 import streamlit as st
 
 from src.app.logic.data_loader import load_all_stock_data
-from src.app.views.screener import key_to_selected_tickers
+from src.app.views.tables import key_to_selected_tickers, prepare_ticker_selection
 from src.core.admin_engine import AdminEngine
 
 # Page config
@@ -245,18 +245,18 @@ with meta_col2:
             filtered_meta = meta
 
         # 2. Selection Table
+        visible_tickers = filtered_meta["ticker"].to_list()
+        widget_key, on_select = prepare_ticker_selection("ticker_selection_table", visible_tickers)
         st.dataframe(
             filtered_meta,
             column_order=["ticker", "name", "country", "close_EUR"],
-            key="ticker_selection_table",
-            on_select="rerun",
+            key=widget_key,
+            on_select=on_select,
             selection_mode="single-row",
             height=300,
         )
 
-        selected_rows = key_to_selected_tickers(
-            "ticker_selection_table", filtered_meta, return_all_if_none=False
-        )
+        selected_rows = key_to_selected_tickers("ticker_selection_table", visible_tickers)
 
         # --- NEW: Case A - Ticker Found ---
         if selected_rows:

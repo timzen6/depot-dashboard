@@ -37,6 +37,7 @@ else:
     selected_tickers = view.render_stock_selection(
         dashboard_data,
         base_selected_tickers,
+        selection_key="llm_stock_selection",
     )
 
 st.subheader("2️⃣ Select Info to Include")
