@@ -55,6 +55,13 @@ def _format_eur(value: float | None) -> str:
     return f"{value:,.2f} €" if value is not None and math.isfinite(value) else "N/A"
 
 
+def _eur_caption(value: float | None, fx_reason: str | None) -> str:
+    if value is None or not math.isfinite(value):
+        reason = f" ({fx_reason})" if fx_reason else ""
+        return f"EUR: N/A{reason}"
+    return f"EUR: {_format_eur(value)}"
+
+
 def _format_native(value: float | None, currency_symbol: str = "") -> str:
     if value is None or not math.isfinite(value):
         return "N/A"
@@ -134,6 +141,16 @@ def display_relevant_data(
     current_growth = (
         fund.filter(pl.col("metric") == "Revenue Growth").select("value").tail(1).item()
     )
+    report_date = (
+        current_data.observed_fcf_report_date.isoformat()
+        if current_data.observed_fcf_report_date is not None
+        else "N/A"
+    )
+    fcf_source = current_data.observed_fcf_source
+    fcf_yield_label = (
+        f"Current FCF Yield ({fcf_source})" if fcf_source != "N/A" else "Current FCF Yield"
+    )
+
     col1, col2 = st.columns([3, 2])
     with col2:
         sub_col_1, sub_col_2 = st.columns(2)
@@ -153,27 +170,20 @@ def display_relevant_data(
             st.metric("Current PE", f"{current_data.current_pe:.1f}")
         st.metric("Sector PE", f"{current_data.sector_pe:.1f}")
         st.metric(
-            "Current Price (native)",
+            "Current Price",
             f"{current_data.current_price:.2f} {price_currency_symbol}",
         )
-        st.metric("Current Price (EUR)", _format_eur(current_price_eur))
+        st.caption(_eur_caption(current_price_eur, current_price_fx_reason))
         st.metric(
-            "Observed Current FCF Yield",
+            fcf_yield_label,
             _format_percent(current_data.observed_fcf_yield),
         )
-        report_date = (
-            current_data.observed_fcf_report_date.isoformat()
-            if current_data.observed_fcf_report_date is not None
-            else "N/A"
-        )
-        st.caption(
-            f"Observed FCF provenance: {current_data.observed_fcf_source}; "
-            f"report date: {report_date}. FCF₀ / shares / current price."
-        )
-        st.metric("Annual FCF Yield", _format_percent(current_data.annual_fcf_yield))
-        st.caption("Annual FCF / shares / current price; N/A when currencies differ.")
-        if current_price_fx_reason:
-            st.caption(f"Current price EUR unavailable: {current_price_fx_reason}")
+        if (
+            fcf_source == "TTM"
+            and current_data.annual_fcf_yield is not None
+            and math.isfinite(current_data.annual_fcf_yield)
+        ):
+            st.caption(f"Annual FCF Yield: {_format_percent(current_data.annual_fcf_yield)}")
     with col1:
         fig = px.bar(
             fund,
@@ -189,6 +199,20 @@ def display_relevant_data(
             yaxis_title="Value (%)",
         )
         st.plotly_chart(fig)
+
+    with st.expander("Metric definitions & provenance"):
+        st.markdown(
+            f"""
+- **Report date:** {report_date}
+- **FCF provenance:** {fcf_source}
+- **Observed:** `FCF₀ / shares / P₀`
+- **Annual:** `Annual FCF / shares / P₀`
+- **Implied Y1:** `FCF₁ / V_DCF`
+- **Forward Y1:** `FCF₁ / P₀`
+- **Currency comparability:** FCF yields are N/A when FCF and price currencies differ.
+- **Strict EUR:** Strict historical FX only; failures never fall back to native currency.
+"""
+        )
 
 
 def tv_share_status(tv_share: float) -> tuple[str, str]:
@@ -219,7 +243,7 @@ def display_dcf_result(result: DCFResult, data: CurrentStockData, fx_engine: FXE
         else None
     )
     st.metric(
-        "Value per Share (native)",
+        "Value per Share",
         _format_native(result.total_value_per_share, currency_symbol),
         delta=(
             f"{value_premium:+.1%} vs. current {data.current_price:.2f} {price_currency_symbol}"
@@ -227,9 +251,7 @@ def display_dcf_result(result: DCFResult, data: CurrentStockData, fx_engine: FXE
             else None
         ),
     )
-    st.metric("DCF Value per Share (EUR)", _format_eur(value_eur))
-    if value_fx_reason:
-        st.caption(f"DCF value EUR unavailable: {value_fx_reason}")
+    st.caption(_eur_caption(value_eur, value_fx_reason))
     st.metric("Implied P/E", _format_multiple(result.implied_pe))
     yield_col1, yield_col2 = st.columns(2)
     with yield_col1:
@@ -285,12 +307,10 @@ def display_scenario_comparison(
         with column:
             st.markdown(f"### {label}")
             st.metric(
-                f"{label} Value per Share (native)",
+                f"{label} Value per Share",
                 _format_native(result.total_value_per_share, currency_symbol),
             )
-            st.metric(f"{label} DCF Value per Share (EUR)", _format_eur(value_eur))
-            if value_fx_reason:
-                st.caption(f"{label} DCF value EUR unavailable: {value_fx_reason}")
+            st.caption(_eur_caption(value_eur, value_fx_reason))
             st.metric(f"{label} Implied P/E", _format_multiple(result.implied_pe))
             st.metric(
                 f"{label} Implied FCF Yield @ DCF Value (Y1)",

@@ -74,6 +74,10 @@ def metric_value(at: AppTest, label: str) -> str:
     return next(metric.value for metric in at.metric if metric.label == label)
 
 
+def eur_captions(at: AppTest) -> list[str]:
+    return [caption.value for caption in at.caption if caption.value.startswith("EUR:")]
+
+
 def use_single_holding(harness: AppHarness, ticker: str = "TEST") -> None:
     harness.portfolio.positions = [
         position for position in harness.portfolio.positions if position.ticker == ticker
@@ -689,6 +693,74 @@ def test_reverse_dcf_invalid_model_median_renders_na(
     )
 
 
+@pytest.mark.parametrize(
+    ("source", "expected_label"),
+    [
+        ("TTM", "Current FCF Yield (TTM)"),
+        ("Annual", "Current FCF Yield (Annual)"),
+        ("N/A", "Current FCF Yield"),
+    ],
+)
+def test_reverse_dcf_fcf_yield_metric_and_caption_are_deduplicated(
+    mock_app_data: AppHarness,
+    source: str,
+    expected_label: str,
+) -> None:
+    mock_app_data.data.prices = mock_app_data.data.prices.with_columns(
+        pl.when(pl.col("ticker") == "TEST")
+        .then(pl.lit(source))
+        .otherwise(pl.col("fcf_source"))
+        .alias("fcf_source")
+    )
+    annual_yield = dcf_logic.extract_data("TEST", mock_app_data.data).annual_fcf_yield
+    assert annual_yield is not None
+    use_single_holding(mock_app_data)
+
+    at = run_page("pages/06_Reverse_DCF_Simulation.py", selected_stock="TEST")
+
+    current_yield_metrics = [
+        metric for metric in at.metric if metric.label.startswith("Current FCF Yield")
+    ]
+    assert [metric.label for metric in current_yield_metrics] == [expected_label]
+    annual_captions = [
+        caption.value for caption in at.caption if caption.value.startswith("Annual FCF Yield:")
+    ]
+    expected_captions = [f"Annual FCF Yield: {annual_yield:.1%}"] if source == "TTM" else []
+    assert annual_captions == expected_captions
+    assert all(metric.label != "Annual FCF Yield" for metric in at.metric)
+
+
+def test_reverse_dcf_metric_definitions_are_collapsed(
+    mock_app_data: AppHarness,
+) -> None:
+    use_single_holding(mock_app_data)
+    current_data = dcf_logic.extract_data("TEST", mock_app_data.data)
+
+    at = run_page("pages/06_Reverse_DCF_Simulation.py", selected_stock="TEST")
+
+    expanders = [
+        expander for expander in at.expander if expander.label == "Metric definitions & provenance"
+    ]
+    assert len(expanders) == 1
+    assert not expanders[0].proto.expanded
+    markdown = "\n".join(element.value for element in at.markdown)
+    assert current_data.observed_fcf_report_date is not None
+    assert current_data.observed_fcf_report_date.isoformat() in markdown
+    assert "FCF provenance:** TTM" in markdown
+    for definition in (
+        "FCF₀ / shares / P₀",
+        "Annual FCF / shares / P₀",
+        "FCF₁ / V_DCF",
+        "FCF₁ / P₀",
+        "Currency comparability:",
+        "Strict EUR:",
+    ):
+        assert definition in markdown
+    assert not any(
+        "provenance" in caption.value or "FCF₀" in caption.value for caption in at.caption
+    )
+
+
 def test_reverse_dcf_invalid_shares_and_eps_render_unavailable(
     mock_app_data: AppHarness,
 ) -> None:
@@ -700,10 +772,11 @@ def test_reverse_dcf_invalid_shares_and_eps_render_unavailable(
 
     at = run_page("pages/06_Reverse_DCF_Simulation.py", selected_stock="TEST")
 
-    assert metric_value(at, "Value per Share (native)") == "N/A"
+    assert metric_value(at, "Value per Share") == "N/A"
     assert metric_value(at, "Implied P/E") == "N/A"
-    assert metric_value(at, "Scenario A Value per Share (native)") == "N/A"
-    assert metric_value(at, "Scenario B Value per Share (native)") == "N/A"
+    assert metric_value(at, "Scenario A Value per Share") == "N/A"
+    assert metric_value(at, "Scenario B Value per Share") == "N/A"
+    assert eur_captions(at)[1:] == ["EUR: N/A (invalid native amount for EUR conversion)"] * 3
     assert any("Value distribution unavailable" in info.value for info in at.info)
 
 
@@ -713,8 +786,7 @@ def test_reverse_dcf_scenario_a_b_parity_and_widget_isolation(
     use_single_holding(mock_app_data)
     at = run_page("pages/06_Reverse_DCF_Simulation.py", selected_stock="TEST")
     metric_suffixes = [
-        "Value per Share (native)",
-        "DCF Value per Share (EUR)",
+        "Value per Share",
         "Implied P/E",
         "Implied FCF Yield @ DCF Value (Y1)",
         "Forward FCF Yield @ Current Price (Y1)",
@@ -723,19 +795,24 @@ def test_reverse_dcf_scenario_a_b_parity_and_widget_isolation(
 
     for suffix in metric_suffixes:
         assert metric_value(at, f"Scenario A {suffix}") == metric_value(at, f"Scenario B {suffix}")
-    assert metric_value(at, "Scenario A DCF Value per Share (EUR)") != "N/A"
+    captions = eur_captions(at)
+    assert len(captions) == 4
+    assert captions[0] == "EUR: 118.76 €"
+    assert captions[-2] == captions[-1]
+    assert all("N/A" not in caption for caption in captions)
+    assert all("(EUR)" not in metric.label for metric in at.metric)
     growth_widget_a = "scenario_a_TEST_growth_5y"
     growth_widget_b = "scenario_b_TEST_growth_5y"
     scenario_b_growth = at.slider(key=growth_widget_b).value
-    scenario_b_native = metric_value(at, "Scenario B Value per Share (native)")
-    scenario_a_native = metric_value(at, "Scenario A Value per Share (native)")
+    scenario_b_native = metric_value(at, "Scenario B Value per Share")
+    scenario_a_native = metric_value(at, "Scenario A Value per Share")
 
     at.slider(key=growth_widget_a).set_value(12.5).run()
 
     assert_clean(at)
     assert at.slider(key=growth_widget_b).value == scenario_b_growth
-    assert metric_value(at, "Scenario B Value per Share (native)") == scenario_b_native
-    assert metric_value(at, "Scenario A Value per Share (native)") != scenario_a_native
+    assert metric_value(at, "Scenario B Value per Share") == scenario_b_native
+    assert metric_value(at, "Scenario A Value per Share") != scenario_a_native
 
 
 def test_reverse_dcf_scenario_comparison_json_export(
@@ -813,9 +890,9 @@ def test_reverse_dcf_unsupported_fx_preserves_native_targets_and_explains_na(
 
     at = run_page("pages/06_Reverse_DCF_Simulation.py", selected_stock="TEST")
 
-    assert metric_value(at, "Current Price (EUR)") == "N/A"
-    assert metric_value(at, "DCF Value per Share (EUR)") == "N/A"
-    assert metric_value(at, "Scenario A DCF Value per Share (EUR)") == "N/A"
-    assert metric_value(at, "Scenario B DCF Value per Share (EUR)") == "N/A"
-    assert metric_value(at, "Scenario A Value per Share (native)").endswith(" KRW")
-    assert any("unsupported currency KRW" in caption.value for caption in at.caption)
+    assert metric_value(at, "Current Price").endswith(" KRW")
+    assert metric_value(at, "Value per Share").endswith(" KRW")
+    assert metric_value(at, "Scenario A Value per Share").endswith(" KRW")
+    assert metric_value(at, "Scenario B Value per Share").endswith(" KRW")
+    assert eur_captions(at) == ["EUR: N/A (unsupported currency KRW for EUR conversion)"] * 4
+    assert all("(EUR)" not in metric.label for metric in at.metric)
