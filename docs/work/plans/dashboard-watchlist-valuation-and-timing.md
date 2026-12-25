@@ -8,11 +8,10 @@ Replace mechanical fair-value/upside heuristics with provenance-aware historical
 
 ## 2. Affected Files
 
-- **Completed (PRs 1–5 & Docs/Agent Prep):**
+- **Completed (PRs 1–6 & Docs/Agent Prep):**
   - Created: `src/analysis/valuation_baseline.py`, `src/app/views/tables.py`, `docs/knowledge/streamlit-visual-patterns.md`, `tests/test_valuation_baseline.py`, `tests/test_dashboard_timing_fx.py`, `tests/test_startpage.py`.
-  - Modified: `src/analysis/{metrics,fx}.py`, `src/config/landing_page.py`, `config/landing_page_example.yaml`, `src/app/00_Startpage.py`, `src/app/pages/{02_Asset_Detail,03_Stock_Screener,04_Entry_Analysis,06_Reverse_DCF_Simulation}.py`, `src/app/logic/{data_loader,startpage,screener,entry,dcf,llm_context}.py`, `src/app/logic/stock_detail/__init__.py`, `src/app/views/{startpage,screener,entry,stock_detail,dcf}.py`, `docs/adr/decisions.md`, `docs/knowledge/streamlit-strategy.md`, `AGENTS.md`, `.opencode/agents/planner.md`, `.opencode/commands/plan-feature.md`, `pyproject.toml`, `uv.lock`.
-- **Remaining Production Slices (PRs 6–8):**
-  - PR 6 (Legacy YAML cleanup): `config/landing_page.yaml` (local), `config/landing_page_example.yaml`, `src/config/landing_page.py`, `src/app/logic/startpage.py`, `src/app/views/startpage.py`, `tests/test_startpage.py`.
+  - Modified: `src/analysis/{metrics,fx}.py`, `src/config/landing_page.py`, `config/landing_page_example.yaml`, `src/app/00_Startpage.py`, `src/app/pages/{02_Asset_Detail,03_Stock_Screener,04_Entry_Analysis,06_Reverse_DCF_Simulation}.py`, `src/app/logic/{data_loader,startpage,screener,entry,dcf,llm_context}.py`, `src/app/logic/stock_detail/__init__.py`, `src/app/views/{startpage,screener,entry,stock_detail,dcf}.py`, `tests/{conftest,test_app_pages,test_valuation_baseline}.py`, `docs/adr/decisions.md`, `docs/knowledge/streamlit-strategy.md`, `AGENTS.md`, `.opencode/agents/planner.md`, `.opencode/commands/plan-feature.md`, `pyproject.toml`, `uv.lock`.
+- **Remaining Production Slices (PRs 7–8):**
   - PR 7 (Tolerance band & Calm/Nuanced coloring): `src/analysis/valuation_baseline.py`, `src/app/logic/{startpage,screener}.py`, `src/app/views/{colors,tables,startpage,screener}.py`, `tests/{test_valuation_baseline,test_startpage,test_dashboard_timing_fx}.py`.
   - PR 8 (Reverse DCF & EUR targets): `src/app/pages/06_Reverse_DCF_Simulation.py`, `src/app/logic/dcf.py`, `src/app/views/dcf.py`, `tests/test_dcf.py`, `README.md`.
 - **Optional Exploration (PR 9):**
@@ -38,8 +37,9 @@ Replace mechanical fair-value/upside heuristics with provenance-aware historical
 - [x] **Prep PR: Living Docs, ADRs 006/007 & Agent Workflow Guardrails**
   - Summary: Codified ADRs 006–007 in `docs/adr/decisions.md`, aligned `docs/knowledge/streamlit-strategy.md` and `AGENTS.md` boundary/hygiene rules, and added empirical cutoff, column-budget, and rolling-compaction checks to `.opencode/`.
 
-- [ ] **PR 6: Legacy `landing_page.yaml` Cleanup & Shim Removal**
-  - Affected: `config/landing_page.yaml`, `config/landing_page_example.yaml`, `src/config/landing_page.py`, `src/app/logic/startpage.py`, `src/app/views/startpage.py`, `tests/test_startpage.py`
+- [x] **PR 6: Legacy `landing_page.yaml` Cleanup & Shim Removal** *(Issue #128, PR #129 merged as `429a779`)*
+  - Summary: Removed legacy strategy/factor models, unvalidated extra-key compatibility, `has_legacy_alerts`, and the Startpage deprecation banner; cleaned example YAML and retired compatibility tests while preserving watchlist, baseline, and curated-override coverage.
+  - Affected: `config/landing_page.yaml` (local), `config/landing_page_example.yaml`, `src/config/landing_page.py`, `src/app/00_Startpage.py`, `tests/{conftest,test_app_pages,test_valuation_baseline}.py`
   - Steps:
     1. Inspect remaining `LandingPageConfig` callers; preserve factor definitions used by Overview, Asset Detail, or Screener, and remove dead `alerts`, `price_alarms`, and Startpage-only `manifest` entries from local `config/landing_page.yaml` and `config/landing_page_example.yaml`.
     2. Delete `has_legacy_alerts`, unvalidated legacy-key detection, and the Startpage deprecation banner.
