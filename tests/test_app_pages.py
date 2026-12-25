@@ -373,23 +373,61 @@ def test_screener_sector_filter_and_clear(mock_app_data: AppHarness) -> None:
         element.value for element in at.dataframe if "valuation_badge" in element.value.columns
     )
     assert stats_table["pe_ratio"].tolist() == [24.0]
+    assert stats_table["median_pe"].tolist() == [20.0]
+    assert stats_table["forward_pe"].tolist() == [18.0]
     assert stats_table["fcf_yield"].tolist() == [5.0]
+    assert stats_table["roce"].tolist() == [15.0]
+    assert stats_table["ebit_margin"].tolist() == [20.0]
     assert stats_table.columns.tolist() == [
         "name",
         "close",
         "pe_ratio",
+        "median_pe",
+        "forward_pe",
         "fcf_yield",
         "roce",
+        "ebit_margin",
         "valuation_badge",
-        "tactical_badge",
     ]
+    assert "tactical_badge" not in stats_table.columns
     assert not any("close_30d" in element.value.columns for element in at.dataframe)
+    assert any("Five colors" in caption.value for caption in at.caption)
 
     clear_filters = next(button for button in at.button if button.label == "Clear Filters")
     clear_filters.click().run()
 
     assert_clean(at)
     assert set(at.dataframe[0].value["ticker"]) == {"TEST", "Z_NEGATIVE"}
+
+
+def test_screener_legend_explains_overview_then_optional_details(
+    mock_app_data: AppHarness,
+) -> None:
+    at = run_page("pages/03_Stock_Screener.py")
+    markdown = "\n".join(element.value for element in at.markdown)
+
+    overview = markdown.index("**Overview — Watchlist Comparison**")
+    optional_details = markdown.index("**Optional details — select comparison rows**")
+    assert overview < optional_details
+    for explanation in (
+        "💶 Price (€)",
+        "EUR price note",
+        "💰 Med P/E",
+        "model-only historical P50",
+        "💰 Fwd P/E",
+        "💎 ROCE / 💎 EBIT %",
+        "P20/P35/P50/P65/P80",
+        "💎 Deep Pullback (<10%)",
+        "🔥 Overextended (≥90%)",
+        "⏱️ Tact. — 50-session tactical class",
+        "🥶 Oversold (z ≤ -2)",
+        "🌋 Overbought (z ≥ 2)",
+        "💸 Payout",
+        "💧 Cash Conv.",
+        "🏰 Debt/EBIT",
+        "📈 30d (€)",
+    ):
+        assert explanation in markdown
 
 
 def test_screener_selected_details_follow_tickers_across_filter_changes(
@@ -401,7 +439,16 @@ def test_screener_selected_details_follow_tickers_across_filter_changes(
     select_dataframe_rows(at, comparison, [chosen_row])
 
     details = at.dataframe[2].value
+    assert details.columns.tolist() == [
+        "ticker",
+        "tactical_badge",
+        "total_payout_ratio",
+        "cash_conversion_ratio",
+        "net_debt_to_ebit",
+        "close_30d",
+    ]
     assert details["ticker"].tolist() == ["Z_NEGATIVE"]
+    assert details["tactical_badge"].notna().all()
     assert len(details["close_30d"].iloc[0]) == 30
     assert pd.isna(details["close_30d"].iloc[0]).all()
     assert len(at.get("plotly_chart")) >= 4

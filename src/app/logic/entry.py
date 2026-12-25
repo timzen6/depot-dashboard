@@ -163,17 +163,17 @@ def prepare_ticker_status(
 
 VALUATION_CLASSES = (
     (0.10, "💎", "Deep Pullback"),
-    (0.30, "↘️", "Pullback"),
-    (0.70, "➡️", "Typical Range"),
-    (0.90, "↗️", "Extended"),
+    (0.30, "💶", "Pullback"),
+    (0.70, "⚖️", "Typical Range"),
+    (0.90, "🎈", "Extended"),
     (math.inf, "🔥", "Overextended"),
 )
 TACTICAL_CLASSES = (
-    (-2.0, "📉", "Oversold"),
-    (-1.0, "↘️", "Pullback"),
-    (1.0, "➡️", "Typical Range"),
-    (2.0, "↗️", "Extended"),
-    (math.inf, "📈", "Overbought"),
+    (-2.0, "🥶", "Oversold"),
+    (-1.0, "🧲", "Pullback"),
+    (1.0, "⚖️", "Typical Range"),
+    (2.0, "⚡", "Extended"),
+    (math.inf, "🌋", "Overbought"),
 )
 
 

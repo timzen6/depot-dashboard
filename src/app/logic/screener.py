@@ -7,6 +7,9 @@ are supplied separately and never depend on EUR conversion.
 import polars as pl
 
 from src.analysis.fx import FXEngine
+from src.analysis.valuation_baseline import reliable_model_references
+
+BASELINE_QUANTILES = ("p20", "p35", "p50", "p65", "p80")
 
 
 def prepare_screener_snapshot(
@@ -39,7 +42,7 @@ def prepare_screener_snapshot(
         )
     )
     snapshot = (
-        metadata.select("ticker", "name")
+        metadata.select("ticker", "name", "forward_pe")
         .join(recent, on="ticker", how="left", maintain_order="left")
         .with_columns(
             pl.when(pl.col("close").is_null())
@@ -47,18 +50,35 @@ def prepare_screener_snapshot(
             .alias("close_fx_reason")
         )
     )
-    for metric, status in (
-        ("pe_ratio", "pe_status"),
-        ("fcf_yield", "fcf_status"),
+    for metric, prefix, status in (
+        ("pe_ratio", "pe", "pe_status"),
+        ("fcf_yield", "fcf", "fcf_status"),
     ):
+        current_eligible = f"{prefix}_current_eligible"
+        model_reliable = f"{prefix}_model_reliable"
         snapshot = snapshot.join(
             baselines.filter(pl.col("metric") == metric).select(
-                "ticker", pl.col("current_value").alias(metric), pl.col("status").alias(status)
+                "ticker",
+                pl.col("current_value").alias(metric),
+                pl.col("status").alias(status),
+                pl.col("current_eligible").alias(current_eligible),
+                pl.col("model_reliable").alias(model_reliable),
+                *(
+                    pl.col(quantile).alias(f"{prefix}_{quantile}")
+                    for quantile in BASELINE_QUANTILES
+                ),
             ),
             on="ticker",
             how="left",
             maintain_order="left",
-        ).with_columns(pl.col(status).fill_null("neutral"))
+        ).with_columns(
+            pl.col(status).fill_null("neutral"),
+            pl.col(current_eligible).fill_null(False),
+            pl.col(model_reliable).fill_null(False),
+        )
+    median_pe = reliable_model_references(baselines, "pe_ratio").select(
+        "ticker", pl.col("model_p50").alias("median_pe")
+    )
     if timing.is_empty():
         timing = pl.DataFrame(
             schema={"ticker": pl.String, "valuation_rank": pl.Float64, "z_score": pl.Float64}
@@ -76,12 +96,23 @@ def prepare_screener_snapshot(
             how="left",
             maintain_order="left",
         )
+        .join(median_pe, on="ticker", how="left", maintain_order="left")
         .with_columns((pl.col("fcf_yield") * 100).alias("fcf_yield"))
+        .with_columns(
+            (pl.col(f"fcf_{quantile}") * 100).alias(f"fcf_{quantile}")
+            for quantile in BASELINE_QUANTILES
+        )
     )
 
 
 def latest_screener_fundamentals(fundamentals: pl.DataFrame) -> pl.DataFrame:
-    ratios = ("roce", "total_payout_ratio", "cash_conversion_ratio", "net_debt_to_ebit")
+    ratios = (
+        "roce",
+        "ebit_margin",
+        "total_payout_ratio",
+        "cash_conversion_ratio",
+        "net_debt_to_ebit",
+    )
     if fundamentals.is_empty():
         return pl.DataFrame(schema={"ticker": pl.String, **dict.fromkeys(ratios, pl.Float64)})
 

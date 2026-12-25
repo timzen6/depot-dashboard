@@ -16,6 +16,7 @@ from src.app.logic.stock_detail import aggregate_yearly_price_metrics
 from src.app.views import entry as entry_view
 from src.app.views import screener as screener_view
 from src.app.views import stock_detail as stock_detail_view
+from src.app.views.colors import COLOR_SCALE_GREEN_RED
 
 
 def make_model_reference(**overrides: Any) -> dict[str, Any]:
@@ -591,8 +592,16 @@ def test_screener_strict_eur_gap_keeps_native_currency_and_nulls_valuation(
     assert row["close"] is None
     assert row["close_30d"] == [None]
     assert row["pe_status"] == row["fcf_status"] == "neutral"
+    assert row["forward_pe"] == 18.0
+    assert row["median_pe"] is None
+    assert row["ebit_margin"] == 20.0
     assert row["total_payout_ratio"] is None
     assert row["net_debt_to_ebit"] is None
+    assert row["pe_current_eligible"] is False
+    assert row["pe_model_reliable"] is False
+    assert row["fcf_current_eligible"] is False
+    assert row["fcf_model_reliable"] is False
+    assert all(row[f"pe_{quantile}"] is None for quantile in ("p20", "p35", "p50", "p65", "p80"))
     assert "unsupported currency AUD" in row["close_fx_reason"]
     assert {"fair_value", "fair_value_EUR", "fair_value_EUR_reason", "upside"}.isdisjoint(
         snapshot.columns
@@ -611,6 +620,211 @@ def test_screener_strict_eur_gap_keeps_native_currency_and_nulls_valuation(
 
     assert "close_fx_reason" in column_orders[0]
     assert "close_fx_reason" not in column_orders[1]
+
+
+@pytest.mark.parametrize(
+    ("value", "quantiles", "lower_is_better", "expected_band"),
+    [
+        (18.0, (18.0, 19.0, 20.0, 22.0, 24.0), True, 0),
+        (19.0, (18.0, 19.0, 20.0, 22.0, 24.0), True, 1),
+        (20.0, (18.0, 19.0, 20.0, 22.0, 24.0), True, 2),
+        (22.0, (18.0, 19.0, 20.0, 22.0, 24.0), True, 3),
+        (24.0, (18.0, 19.0, 20.0, 22.0, 24.0), True, 4),
+        (3.0, (3.0, 3.5, 4.0, 4.5, 5.0), False, 4),
+        (3.5, (3.0, 3.5, 4.0, 4.5, 5.0), False, 3),
+        (4.0, (3.0, 3.5, 4.0, 4.5, 5.0), False, 2),
+        (4.5, (3.0, 3.5, 4.0, 4.5, 5.0), False, 1),
+        (5.0, (3.0, 3.5, 4.0, 4.5, 5.0), False, 0),
+    ],
+)
+def test_screener_five_level_color_scale(
+    value: float,
+    quantiles: tuple[float, ...],
+    lower_is_better: bool,
+    expected_band: int,
+) -> None:
+    style = screener_view.color_screener_valuation(
+        value,
+        "outside",
+        True,
+        True,
+        quantiles,
+        lower_is_better=lower_is_better,
+    )
+
+    assert f"background-color: {COLOR_SCALE_GREEN_RED[expected_band]}" in style
+
+
+@pytest.mark.parametrize(
+    ("value", "status", "current_eligible", "model_reliable", "quantiles"),
+    [
+        (20.0, "neutral", True, True, (18.0, 19.0, 20.0, 22.0, 24.0)),
+        (20.0, None, True, True, (18.0, 19.0, 20.0, 22.0, 24.0)),
+        (20.0, "good", False, True, (18.0, 19.0, 20.0, 22.0, 24.0)),
+        (20.0, "good", True, False, (18.0, 19.0, 20.0, 22.0, 24.0)),
+        (None, "good", True, True, (18.0, 19.0, 20.0, 22.0, 24.0)),
+        (float("nan"), "good", True, True, (18.0, 19.0, 20.0, 22.0, 24.0)),
+        (20.0, "good", True, True, (18.0, None, 20.0, 22.0, 24.0)),
+        (20.0, "good", True, True, (18.0, 18.0, 20.0, 22.0, 24.0)),
+    ],
+)
+def test_screener_neutral_or_unreliable_baselines_have_no_fill(
+    value: float | None,
+    status: str | None,
+    current_eligible: bool,
+    model_reliable: bool,
+    quantiles: tuple[float | None, ...],
+) -> None:
+    assert (
+        screener_view.color_screener_valuation(
+            value,
+            status,
+            current_eligible,
+            model_reliable,
+            quantiles,
+            lower_is_better=True,
+        )
+        == ""
+    )
+
+
+def test_screener_restored_columns_styles_and_selected_details(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prices = pl.DataFrame(
+        {
+            "ticker": ["TEST"],
+            "date": [date(2026, 1, 8)],
+            "currency": ["USD"],
+            "close": [100.0],
+        }
+    )
+    fundamentals = pl.DataFrame(
+        [
+            {
+                "ticker": "TEST",
+                "report_date": date(2025, 12, 31),
+                "free_cash_flow": 100.0,
+                "ebit": 200.0,
+                "net_debt": 50.0,
+                "roce": 0.15,
+                "ebit_margin": 0.20,
+                "total_payout_ratio": 0.50,
+                "cash_conversion_ratio": 0.90,
+            }
+        ]
+    )
+    metadata = pl.DataFrame({"ticker": ["TEST"], "name": ["Test Corp"], "forward_pe": [18.0]})
+    baseline_schema = empty_baseline().schema
+
+    def baseline_row(**overrides: Any) -> dict[str, Any]:
+        reference = make_model_reference(**overrides)
+        return {column: reference.get(column) for column in baseline_schema}
+
+    baselines = pl.DataFrame(
+        [
+            baseline_row(
+                metric="pe_ratio",
+                current_value=24.0,
+                current_eligible=True,
+                model_reliable=True,
+                status="outside",
+            ),
+            baseline_row(
+                metric="fcf_yield",
+                current_value=0.05,
+                p20=0.03,
+                p35=0.035,
+                p50=0.04,
+                p65=0.045,
+                p80=0.05,
+                model_p50=0.04,
+                current_eligible=True,
+                model_reliable=True,
+                status="good",
+            ),
+        ],
+        schema=baseline_schema,
+    )
+    timing = pl.DataFrame({"ticker": ["TEST"], "valuation_rank": [0.5], "z_score": [0.0]})
+    engine = make_usd_engine([(date(2026, 1, 8), 1.25)])
+
+    snapshot = prepare_screener_snapshot(prices, fundamentals, metadata, engine, baselines, timing)
+    row = snapshot.row(0, named=True)
+
+    assert row["close"] == 80.0
+    assert row["median_pe"] == 20.0
+    assert row["forward_pe"] == 18.0
+    assert row["ebit_margin"] == 20.0
+    assert [row[f"pe_{quantile}"] for quantile in ("p20", "p35", "p50", "p65", "p80")] == [
+        18.0,
+        19.0,
+        20.0,
+        22.0,
+        24.0,
+    ]
+    assert [
+        row[f"fcf_{quantile}"] for quantile in ("p20", "p35", "p50", "p65", "p80")
+    ] == pytest.approx([3.0, 3.5, 4.0, 4.5, 5.0])
+    assert row["pe_current_eligible"] is True
+    assert row["pe_model_reliable"] is True
+    assert row["fcf_current_eligible"] is True
+    assert row["fcf_model_reliable"] is True
+
+    unreliable_baselines = baselines.with_columns(
+        pl.when(pl.col("metric") == "pe_ratio")
+        .then(pl.lit(False))
+        .otherwise(pl.col("model_reliable"))
+        .alias("model_reliable")
+    )
+    unreliable = prepare_screener_snapshot(
+        prices, fundamentals, metadata, engine, unreliable_baselines, timing
+    )
+    assert unreliable["median_pe"].item() is None
+
+    rendered: list[tuple[Any, dict[str, Any]]] = []
+
+    def capture_dataframe(frame: Any, *args: Any, **kwargs: Any) -> None:
+        rendered.append((frame, kwargs))
+
+    monkeypatch.setattr(screener_view.st, "dataframe", capture_dataframe)
+    monkeypatch.setattr(screener_view.st, "session_state", {})
+    screener_view.render_stats_table(snapshot)
+    screener_view.render_selected_details(snapshot)
+
+    comparison, comparison_kwargs = rendered[0]
+    assert comparison.data.columns.tolist() == comparison_kwargs["column_order"]
+    assert comparison.data["valuation_badge"].tolist() == ["⚖️"]
+    assert not any(
+        column.startswith(("pe_p", "fcf_p", "pe_current", "fcf_current"))
+        for column in comparison.data.columns
+    )
+    html = comparison.to_html()
+    assert {color for color in COLOR_SCALE_GREEN_RED if color in html} == {
+        COLOR_SCALE_GREEN_RED[0],
+        COLOR_SCALE_GREEN_RED[4],
+    }
+    assert [
+        comparison_kwargs["column_config"][column]["label"]
+        for column in comparison_kwargs["column_order"]
+    ] == [
+        "Name",
+        "💶 Price (€)",
+        "💰 P/E",
+        "💰 Med P/E",
+        "💰 Fwd P/E",
+        "💰 FCF %",
+        "💎 ROCE",
+        "💎 EBIT %",
+        "⏱️ Val.",
+    ]
+
+    details, details_kwargs = rendered[1]
+    assert details.data["tactical_badge"].tolist() == ["⚖️"]
+    assert [
+        details_kwargs["column_config"][column]["label"]
+        for column in details_kwargs["column_order"]
+    ] == ["Ticker", "⏱️ Tact.", "💸 Payout", "💧 Cash Conv.", "🏰 Debt/EBIT", "📈 30d (€)"]
 
 
 def test_timing_snapshot_guards_sparse_flat_and_nonfinite_series() -> None:
@@ -637,15 +851,37 @@ def test_timing_snapshot_guards_sparse_flat_and_nonfinite_series() -> None:
         row = status.filter(pl.col("ticker") == ticker).row(0, named=True)
         assert row["z_score"] is None
         assert row["valuation_rank"] is None
-    assert entry_logic.classify_percentile(0.5) == "➡️ Typical Range"
+    assert entry_logic.classify_percentile(0.5) == "⚖️ Typical Range"
+    assert entry_logic.classify_z_score(0.0) == "⚖️ Typical Range"
     assert entry_logic.classify_z_score(float("nan")) == "— Unavailable"
+    assert [(icon, label) for _, icon, label in entry_logic.VALUATION_CLASSES] == [
+        ("💎", "Deep Pullback"),
+        ("💶", "Pullback"),
+        ("⚖️", "Typical Range"),
+        ("🎈", "Extended"),
+        ("🔥", "Overextended"),
+    ]
+    assert [(icon, label) for _, icon, label in entry_logic.TACTICAL_CLASSES] == [
+        ("🥶", "Oversold"),
+        ("🧲", "Pullback"),
+        ("⚖️", "Typical Range"),
+        ("⚡", "Extended"),
+        ("🌋", "Overbought"),
+    ]
 
 
 def test_snapshot_cache_reuses_loaded_generation_and_refreshes_on_new_data(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     assets, rates = make_entry_prices()
-    metadata = pl.DataFrame({"ticker": ["TEST"], "name": ["Test Corp"], "asset_type": ["stock"]})
+    metadata = pl.DataFrame(
+        {
+            "ticker": ["TEST"],
+            "name": ["Test Corp"],
+            "asset_type": ["stock"],
+            "forward_pe": [18.0],
+        }
+    )
     data = DashboardData(assets, pl.DataFrame(), metadata)
     engine = FXEngine(rates)
     timing_calls = []
