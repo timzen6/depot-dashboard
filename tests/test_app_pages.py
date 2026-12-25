@@ -5,12 +5,14 @@ They also verify strict FX gaps and EUR/native toggles without changing timing o
 `run_page` is the main entry point; `tests/conftest.py` supplies isolated synthetic data.
 """
 
+import json
 from datetime import date
 from pathlib import Path
 
 import pandas as pd
 import polars as pl
 import pytest
+from streamlit.proto.WidgetStates_pb2 import WidgetStates
 from streamlit.testing.v1 import AppTest
 from streamlit.testing.v1.element_tree import Dataframe
 
@@ -36,12 +38,13 @@ WATCHLIST_COLUMNS = [
 def run_page(
     page: str,
     *,
-    select_first_stock: bool = False,
+    selected_stock: str | None = None,
     select_first_watchlist: bool = False,
 ) -> AppTest:
     at = AppTest.from_file(APP_DIR / page, default_timeout=30)
-    if select_first_stock:
-        at.session_state["entry_analysis_selection"] = {"selection": {"rows": [0]}}
+    if selected_stock is not None:
+        key = "dcf_stock_selection" if "Reverse_DCF" in page else "entry_analysis_selection"
+        at.session_state[f"{key}_selected_tickers"] = [selected_stock]
     if select_first_watchlist:
         at.session_state["startpage_watchlist"] = {"selection": {"rows": [0]}}
     at.run()
@@ -51,6 +54,15 @@ def run_page(
 
 def assert_clean(at: AppTest) -> None:
     assert not at.exception, [exception.value for exception in at.exception]
+
+
+def select_dataframe_rows(at: AppTest, table: Dataframe, rows: list[int]) -> None:
+    # AppTest doesn't expose dataframe selection; send the browser's widget event.
+    states = WidgetStates()
+    widget = states.widgets.add(id=table.proto.id)
+    widget.string_value = json.dumps({"selection": {"rows": rows, "columns": [], "cells": []}})
+    at._run(states)
+    assert_clean(at)
 
 
 def widget_label(widget: object) -> str:
@@ -358,11 +370,20 @@ def test_screener_sector_filter_and_clear(mock_app_data: AppHarness) -> None:
     assert_clean(at)
     assert at.dataframe[0].value["ticker"].tolist() == ["TEST"]
     stats_table = next(
-        dataframe.value for dataframe in at.dataframe if "median_pe" in dataframe.value.columns
+        element.value for element in at.dataframe if "valuation_badge" in element.value.columns
     )
-    assert stats_table["median_pe"].tolist() == [20.0]
-    assert stats_table["median_fcf_yield"].tolist() == [4.0]
-    assert {"fair_value", "upside", "pe_ratio_median"}.isdisjoint(stats_table.columns)
+    assert stats_table["pe_ratio"].tolist() == [24.0]
+    assert stats_table["fcf_yield"].tolist() == [5.0]
+    assert stats_table.columns.tolist() == [
+        "name",
+        "close",
+        "pe_ratio",
+        "fcf_yield",
+        "roce",
+        "valuation_badge",
+        "tactical_badge",
+    ]
+    assert not any("close_30d" in element.value.columns for element in at.dataframe)
 
     clear_filters = next(button for button in at.button if button.label == "Clear Filters")
     clear_filters.click().run()
@@ -371,9 +392,57 @@ def test_screener_sector_filter_and_clear(mock_app_data: AppHarness) -> None:
     assert set(at.dataframe[0].value["ticker"]) == {"TEST", "Z_NEGATIVE"}
 
 
+def test_screener_selected_details_follow_tickers_across_filter_changes(
+    mock_app_data: AppHarness,
+) -> None:
+    at = run_page("pages/03_Stock_Screener.py")
+    comparison = at.dataframe[1]
+    chosen_row = comparison.value["name"].tolist().index("Negative Metrics Corp")
+    select_dataframe_rows(at, comparison, [chosen_row])
+
+    details = at.dataframe[2].value
+    assert details["ticker"].tolist() == ["Z_NEGATIVE"]
+    assert len(details["close_30d"].iloc[0]) == 30
+    assert pd.isna(details["close_30d"].iloc[0]).all()
+    assert len(at.get("plotly_chart")) >= 4
+
+    at.multiselect(key="sector_filter").set_value(["Healthcare"]).run()
+    assert_clean(at)
+    assert at.dataframe[2].value["ticker"].tolist() == ["Z_NEGATIVE"]
+
+    at.multiselect(key="sector_filter").set_value(["Technology"]).run()
+    assert_clean(at)
+    assert len(at.dataframe) == 2
+
+
+def test_entry_selection_survives_reorder_and_drops_filtered_tickers(
+    mock_app_data: AppHarness,
+) -> None:
+    at = run_page("pages/04_Entry_Analysis.py")
+    selector = at.dataframe[0]
+    chosen_row = selector.value["ticker"].tolist().index("TEST")
+    select_dataframe_rows(at, selector, [chosen_row])
+    assert status_table(at)["ticker"].tolist() == ["TEST"]
+
+    mock_app_data.data.metadata = mock_app_data.data.metadata.reverse()
+    at.run()
+    assert_clean(at)
+    assert at.dataframe[0].value["ticker"].tolist().index("TEST") != chosen_row
+    assert status_table(at)["ticker"].tolist() == ["TEST"]
+
+    # An event from before the reorder must not select another ticker in the live table.
+    select_dataframe_rows(at, selector, [1 - chosen_row])
+    assert status_table(at)["ticker"].tolist() == ["TEST"]
+
+    mock_app_data.data.metadata = mock_app_data.data.metadata.filter(pl.col("ticker") != "TEST")
+    at.run()
+    assert_clean(at)
+    assert len(at.dataframe) == 1
+
+
 def test_entry_eur_native_toggle_and_chart_controls(mock_app_data: AppHarness) -> None:
     use_single_holding(mock_app_data)
-    at = run_page("pages/04_Entry_Analysis.py", select_first_stock=True)
+    at = run_page("pages/04_Entry_Analysis.py", selected_stock="TEST")
     currency_toggle = next(
         toggle
         for toggle in at.toggle
@@ -416,7 +485,7 @@ def test_entry_eur_native_toggle_and_chart_controls(mock_app_data: AppHarness) -
 
 def test_entry_strict_eur_gap_keeps_native_metrics(mock_app_data: AppHarness) -> None:
     use_single_holding(mock_app_data, ticker="Z_NEGATIVE")
-    at = run_page("pages/04_Entry_Analysis.py", select_first_stock=True)
+    at = run_page("pages/04_Entry_Analysis.py", selected_stock="Z_NEGATIVE")
 
     eur_status = status_table(at)
     assert eur_status["price_currency"].tolist() == ["EUR"]
@@ -478,7 +547,7 @@ def test_reverse_dcf_scenario_controls(
 
     monkeypatch.setattr(dcf_logic, "run_dcf_simulation", recording_run)
     use_single_holding(mock_app_data)
-    at = run_page("pages/06_Reverse_DCF_Simulation.py", select_first_stock=True)
+    at = run_page("pages/06_Reverse_DCF_Simulation.py", selected_stock="TEST")
     margin_mode = next(
         control for control in at.segmented_control if widget_label(control) == "Profit Margin Mode"
     )
@@ -546,7 +615,7 @@ def test_reverse_dcf_negative_defaults_are_clamped(mock_app_data: AppHarness) ->
         pl.lit(-0.20).alias("cash_conversion_ratio"),
     )
 
-    at = run_page("pages/06_Reverse_DCF_Simulation.py", select_first_stock=True)
+    at = run_page("pages/06_Reverse_DCF_Simulation.py", selected_stock="TEST")
 
     slider_values = {slider.label: slider.value for slider in at.slider}
     assert slider_values["Profit Margin (constant from Year 5)"] == 0.0

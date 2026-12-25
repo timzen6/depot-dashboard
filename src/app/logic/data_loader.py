@@ -6,6 +6,7 @@ Uses Streamlit caching to avoid reloading data on every interaction.
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from uuid import uuid4
 
 import polars as pl
 import streamlit as st
@@ -19,11 +20,14 @@ from src.analysis.valuation_baseline import (
     ValuationBaselineEngine,
     empty_baseline,
 )
+from src.app.logic.entry import calculate_timing_history, summarize_timing
+from src.app.logic.screener import prepare_screener_snapshot
 from src.config.landing_page import LandingPageConfig, load_landing_page_config
 from src.config.models import Portfolio
 from src.config.settings import Config, load_config
 from src.core.admin_engine import UserPortfolioManager
 from src.core.company_names import normalize_company_names
+from src.core.domain_models import AssetType
 
 
 @st.cache_resource
@@ -42,6 +46,32 @@ class DashboardData:
 
     fundamentals_quarterly: pl.DataFrame | None = None
     valuation_baselines: pl.DataFrame = field(default_factory=empty_baseline)
+    load_id: str = field(default_factory=lambda: uuid4().hex, init=False)
+
+
+@st.cache_data(max_entries=4, show_spinner=False)
+def load_latest_timing(load_id: str, _data: DashboardData) -> pl.DataFrame:
+    """Reuse timing until the enriched data load is refreshed, including manual reloads."""
+    return (
+        _data.prices.select("ticker", "date", "close")
+        .pipe(calculate_timing_history)
+        .pipe(summarize_timing)
+    )
+
+
+@st.cache_data(max_entries=4, show_spinner=False)
+def load_screener_snapshot(
+    load_id: str, _data: DashboardData, _fx_engine: FXEngine
+) -> pl.DataFrame:
+    """Use the same generation as prices, FX and configured valuation anchors."""
+    return prepare_screener_snapshot(
+        _data.prices,
+        _data.fundamentals,
+        _data.metadata.filter(pl.col("asset_type") == AssetType.STOCK.value),
+        _fx_engine,
+        _data.valuation_baselines,
+        load_latest_timing(load_id, _data),
+    )
 
 
 class GlobalDataLoader:

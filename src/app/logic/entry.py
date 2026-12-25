@@ -1,7 +1,11 @@
+"""Local-price timing shared by Entry and the Screener.
+
+Monetary display and historical limit calculations are separate from timing.
+"""
+
 import math
 
 import polars as pl
-from dateutil.relativedelta import relativedelta
 
 from src.analysis.fx import FXEngine
 
@@ -13,36 +17,9 @@ def calculate_volatility_metrics(
     window_days: int,
     selected_tickers: list[str],
 ) -> pl.DataFrame:
-    """Calculate volatility-related metrics for entry analysis."""
-    selected_price_data = (
-        df_prices.filter(pl.col("ticker").is_in(selected_tickers))
-        .sort(["ticker", "date"])
-        # 1. Basics
-        .with_columns(
-            [
-                # tactical indicators for Z-Score and entry limits
-                pl.col("close").rolling_mean(50).over("ticker").alias("sma_50"),
-                pl.col("close").rolling_std(50).over("ticker").alias("std_50"),
-                # structural info to understand the stock and its business
-                pl.col("close").rolling_mean(200).over("ticker").alias("sma_200"),
-                pl.col("close").rolling_std(200).over("ticker").alias("std_200"),
-                pl.col("close").pct_change().over("ticker").alias("daily_return"),
-            ]
-        )
-        # 2. Derived Metrics
-        .with_columns(
-            # Tactical Z-Score
-            ((pl.col("close") - pl.col("sma_50")) / pl.col("std_50")).alias("z_score"),
-            # Strategic Distance to 200d SMA %
-            (((pl.col("close") / pl.col("sma_200")) - 1) * 100).alias("dist_200_pct"),
-            # Annualized Volatility %
-            (
-                (pl.col("daily_return").rolling_std(window_size=200).over("ticker"))
-                * (TRADING_DAYS_PER_YEAR**0.5)
-                * 100
-            ).alias("vola_annual_pct"),
-        )
-        # 3. Limit Calculator Logic (Future Lows)
+    """Add historical limit discounts to the shared timing series."""
+    return (
+        calculate_timing_history(df_prices.filter(pl.col("ticker").is_in(selected_tickers)))
         .with_columns(
             pl.col("low")
             .rolling_min(window_size=window_days)
@@ -50,14 +27,47 @@ def calculate_volatility_metrics(
             .over("ticker")
             .alias("future_min_low")
         )
-        # 4. Max Discount Calculation
         .with_columns(
             ((pl.col("close") - pl.col("future_min_low")) / pl.col("close") * 100).alias(
                 "max_possible_discount_pct"
             )
         )
     )
-    return selected_price_data
+
+
+def calculate_timing_history(df_prices: pl.DataFrame) -> pl.DataFrame:
+    close = pl.col("timing_close")
+    return (
+        df_prices.filter(pl.col("date").is_not_null())
+        .sort(["ticker", "date"])
+        .with_columns(
+            pl.when(pl.col("close").is_finite() & (pl.col("close") > 0))
+            .then(pl.col("close"))
+            .alias("timing_close")
+        )
+        .with_columns(
+            close.rolling_mean(50).over("ticker").alias("sma_50"),
+            close.rolling_std(50).over("ticker").alias("std_50"),
+            close.rolling_mean(200).over("ticker").alias("sma_200"),
+            (close / close.shift(1) - 1).over("ticker").alias("daily_return"),
+        )
+        .with_columns(
+            pl.when(pl.col("std_50") > 0)
+            .then((close - pl.col("sma_50")) / pl.col("std_50"))
+            .alias("z_score"),
+            ((close / pl.col("sma_200") - 1) * 100).alias("dist_200_pct"),
+            (
+                (pl.col("daily_return").rolling_std(window_size=200).over("ticker"))
+                * (TRADING_DAYS_PER_YEAR**0.5)
+                * 100
+            ).alias("vola_annual_pct"),
+        )
+        .with_columns(
+            pl.when(pl.col(column).is_finite()).then(pl.col(column)).alias(column)
+            for column in ("z_score", "dist_200_pct", "vola_annual_pct", "sma_50", "sma_200")
+        )
+        .drop("timing_close")
+    )
 
 
 def prepare_latest_price_display(
@@ -66,100 +76,121 @@ def prepare_latest_price_display(
     show_in_eur: bool,
 ) -> pl.DataFrame:
     """Prepare latest selector prices without masking strict EUR failures."""
-    latest = df_prices.sort(["ticker", "date"]).group_by("ticker").last()
-    converted = fx_engine.convert_to_target(latest, "close", "currency", strict=True)
-    price = pl.col("close_EUR") if show_in_eur else pl.col("close")
-    currency = pl.lit("EUR") if show_in_eur else pl.col("currency")
-    reason = pl.col("close_EUR_reason") if show_in_eur else pl.lit(None, dtype=pl.String)
-    return converted.with_columns(
-        price.alias("display_price"),
-        currency.alias("display_currency"),
-        reason.alias("price_fx_reason"),
-    ).select("ticker", "display_price", "display_currency", "price_fx_reason")
-
-
-def calculate_ticker_status(
-    df_data: pl.DataFrame,
-    selected_tickers: list[str],
-    show_in_eur: bool = True,
-) -> tuple[pl.DataFrame, dict[str, tuple[float | None, float | None]]]:
-    max_date = df_data.select(pl.col("date").max()).item()
-    if max_date is None:
-        return pl.DataFrame(), {ticker: (None, None) for ticker in selected_tickers}
-    date_3y_ago = max_date - relativedelta(years=3)
-
-    # Ensure data is sorted by ticker and date
-    df_window = df_data.filter(
-        pl.col("ticker").is_in(selected_tickers) & (pl.col("date") >= date_3y_ago)
-    ).sort(["ticker", "date"])
-
-    aggregations = [
-        # Current Values; technical signals always remain on local prices.
-        pl.col("z_score").last().alias("z_score"),
-        pl.col("dist_200_pct").last().alias("trend_dist"),
-        pl.col("vola_annual_pct").last().alias("vola_annual_pct"),
-        pl.col("close").last().alias("native_price"),
-        pl.col("currency").last().alias("native_currency"),
-        # Historical Context
-        pl.col("dist_200_pct").quantile(0.10).alias("p10_dist"),
-        pl.col("dist_200_pct").quantile(0.90).alias("p90_dist"),
-        pl.len().alias("data_points"),
-        # Percentile Rank Calculation
-        ((pl.col("dist_200_pct") < pl.col("dist_200_pct").last()).mean().alias("valuation_rank")),
-        pl.col("close").max().alias("all_time_high"),
-    ]
-    has_eur_prices = "close_EUR" in df_window.columns
-    has_eur_reason = "close_EUR_reason" in df_window.columns
-    if has_eur_prices:
-        aggregations.append(pl.col("close_EUR").last().alias("eur_price"))
-    if has_eur_reason:
-        aggregations.append(pl.col("close_EUR_reason").last().alias("eur_price_reason"))
-
-    df_result = (
-        df_window.group_by("ticker")
-        .agg(aggregations)
-        .with_columns(
-            (
-                (pl.col("all_time_high") - pl.col("native_price")) / pl.col("all_time_high") * 100
-            ).alias("draw_down_pct")
-        )
+    latest = (
+        df_prices.select("ticker", "date", "close", "currency")
+        .sort(["ticker", "date"])
+        .group_by("ticker")
+        .last()
     )
     if show_in_eur:
-        display_price = pl.col("eur_price") if has_eur_prices else pl.lit(None, dtype=pl.Float64)
-        display_currency = pl.lit("EUR")
-        display_reason = (
-            pl.col("eur_price_reason")
-            if has_eur_reason
-            else pl.lit("missing strict EUR conversion")
+        return fx_engine.convert_to_target(latest, "close", "currency", strict=True).select(
+            "ticker",
+            pl.col("close_EUR").alias("display_price"),
+            pl.lit("EUR").alias("display_currency"),
+            pl.col("close_EUR_reason").alias("price_fx_reason"),
         )
-    else:
-        display_price = pl.col("native_price")
-        display_currency = pl.col("native_currency")
-        display_reason = pl.lit(None, dtype=pl.String)
+    return latest.select(
+        "ticker",
+        pl.col("close").alias("display_price"),
+        pl.col("currency").alias("display_currency"),
+        pl.lit(None, dtype=pl.String).alias("price_fx_reason"),
+    )
 
-    df_final = df_result.with_columns(
-        pl.when(pl.col("data_points") >= 100)
-        .then(pl.col("valuation_rank"))
-        .otherwise(None)
-        .alias("valuation_rank"),
-        display_price.alias("price"),
-        display_currency.alias("price_currency"),
-        display_reason.alias("price_fx_reason"),
+
+def summarize_timing(df_data: pl.DataFrame) -> pl.DataFrame:
+    """Anchor the three-year window to each ticker's latest session, regardless of filters."""
+    if df_data.is_empty() or df_data["date"].null_count() == df_data.height:
+        return pl.DataFrame()
+    df_window = df_data.filter(
+        pl.col("date") >= pl.col("date").max().over("ticker").dt.offset_by("-3y")
+    ).sort(["ticker", "date"])
+
+    distance = pl.col("dist_200_pct")
+    z_score = pl.col("z_score")
+    price = pl.col("close")
+    return (
+        df_window.group_by("ticker")
+        .agg(
+            pl.when(z_score.last().is_finite()).then(z_score.last()).alias("z_score"),
+            distance.last().alias("trend_dist"),
+            pl.col("vola_annual_pct").last(),
+            pl.when(price.last().is_finite() & (price.last() > 0))
+            .then(price.last())
+            .alias("native_price"),
+            distance.quantile(0.10).alias("p10_dist"),
+            distance.quantile(0.90).alias("p90_dist"),
+            pl.when((distance.count() >= 100) & (distance.min() < distance.max()))
+            .then((distance < distance.last()).mean())
+            .alias("valuation_rank"),
+            price.filter(price.is_finite() & (price > 0)).max().alias("all_time_high"),
+        )
+        .with_columns(
+            ((1 - pl.col("native_price") / pl.col("all_time_high")) * 100).alias("draw_down_pct")
+        )
+    )
+
+
+def prepare_ticker_status(
+    timing: pl.DataFrame,
+    selected_tickers: list[str],
+    latest_price_display: pl.DataFrame,
+) -> tuple[pl.DataFrame, dict[str, tuple[float | None, float | None]]]:
+    if timing.is_empty():
+        return pl.DataFrame(), {ticker: (None, None) for ticker in selected_tickers}
+    df_final = timing.filter(pl.col("ticker").is_in(selected_tickers)).join(
+        latest_price_display.select(
+            "ticker",
+            pl.col("display_price").alias("price"),
+            pl.col("display_currency").alias("price_currency"),
+            "price_fx_reason",
+        ),
+        on="ticker",
+        how="left",
     )
     corridor_rows = (
-        df_final.filter(pl.col("data_points") > 100)
+        df_final.filter(pl.col("valuation_rank").is_not_null())
         .select("ticker", "p10_dist", "p90_dist")
         .to_dicts()
     )
 
     ticker_corridors = {row["ticker"]: (row["p10_dist"], row["p90_dist"]) for row in corridor_rows}
 
-    # Fill missing tickers with (None, None) to match original contract
     for t in selected_tickers:
-        if t not in ticker_corridors:
-            ticker_corridors[t] = (None, None)
+        ticker_corridors.setdefault(t, (None, None))
 
     return df_final, ticker_corridors
+
+
+VALUATION_CLASSES = (
+    (0.10, "💎", "Deep Pullback"),
+    (0.30, "↘️", "Pullback"),
+    (0.70, "➡️", "Typical Range"),
+    (0.90, "↗️", "Extended"),
+    (math.inf, "🔥", "Overextended"),
+)
+TACTICAL_CLASSES = (
+    (-2.0, "📉", "Oversold"),
+    (-1.0, "↘️", "Pullback"),
+    (1.0, "➡️", "Typical Range"),
+    (2.0, "↗️", "Extended"),
+    (math.inf, "📈", "Overbought"),
+)
+
+
+def classify_percentile(rank: float | None) -> str:
+    if rank is None or not math.isfinite(rank):
+        return "— Unavailable"
+    return next(f"{icon} {label}" for limit, icon, label in VALUATION_CLASSES if rank < limit)
+
+
+def classify_z_score(z_score: float | None) -> str:
+    if z_score is None or not math.isfinite(z_score):
+        return "— Unavailable"
+    return next(
+        f"{icon} {label}"
+        for limit, icon, label in TACTICAL_CLASSES
+        if z_score < limit or z_score == limit < 0
+    )
 
 
 def format_price(price: float | None, currency_sym: str) -> str:
@@ -193,8 +224,8 @@ def calculate_limit_recommendation_data(
         .join(df_status.select(["ticker", "valuation_rank"]), on="ticker", how="left")
     )
     for ticker in selected_tickers:
-        df_t = selected_price_data.filter(pl.col("ticker") == ticker).drop_nulls(
-            subset=["max_possible_discount_pct"]
+        df_t = selected_price_data.filter(
+            (pl.col("ticker") == ticker) & pl.col("max_possible_discount_pct").is_finite()
         )
 
         if df_t.height < 50:

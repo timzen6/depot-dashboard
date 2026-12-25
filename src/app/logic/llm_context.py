@@ -11,7 +11,7 @@ import polars as pl
 from src.analysis.fx import FXEngine
 from src.analysis.valuation_baseline import reliable_model_references
 from src.app.logic.data_loader import DashboardData
-from src.app.logic.entry import calculate_volatility_metrics
+from src.app.logic.entry import calculate_timing_history
 
 METRIC_DESCRIPTIONS = {
     "timing": {
@@ -235,11 +235,8 @@ class ContextBuilder:
 
     def get_timing(self, tickers: list[str]) -> dict[str, Any]:
         export_timing = (
-            calculate_volatility_metrics(
-                df_prices=self.dashboard_data.prices,
-                window_days=250,
-                selected_tickers=tickers,
-            )
+            self.dashboard_data.prices.filter(pl.col("ticker").is_in(tickers))
+            .pipe(calculate_timing_history)
             .group_by("ticker")
             .last()
             .pipe(

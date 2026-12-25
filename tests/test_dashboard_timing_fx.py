@@ -6,6 +6,8 @@ import polars as pl
 import pytest
 
 from src.analysis.fx import FXEngine
+from src.analysis.valuation_baseline import empty_baseline
+from src.app.logic import data_loader
 from src.app.logic import entry as entry_logic
 from src.app.logic.data_loader import DashboardData
 from src.app.logic.llm_context import ContextBuilder
@@ -285,7 +287,9 @@ def test_entry_empty_price_selection_returns_empty_status_and_limits() -> None:
         schema={"ticker": pl.String, "date": pl.Date},
     )
 
-    status, corridors = entry_logic.calculate_ticker_status(empty_prices, ["MISSING"])
+    status, corridors = entry_logic.prepare_ticker_status(
+        entry_logic.summarize_timing(empty_prices), ["MISSING"], pl.DataFrame()
+    )
     limits = entry_logic.calculate_limit_recommendation_data(empty_prices, status, ["MISSING"])
 
     assert status.is_empty()
@@ -336,11 +340,7 @@ def test_stock_selection_price_filter_is_entry_only(
         frames.append((frame, kwargs))
 
     monkeypatch.setattr(entry_view.st, "dataframe", capture_dataframe)
-    monkeypatch.setattr(
-        entry_view,
-        "key_to_selected_tickers",
-        lambda *args, **kwargs: [],
-    )
+    monkeypatch.setattr(entry_view.st, "session_state", {})
 
     entry_view.render_stock_selection(data, None)
     for reason in [None, "stale FX rate"]:
@@ -409,11 +409,12 @@ def test_entry_eur_native_toggle_preserves_timing_and_limit_percentages() -> Non
         local_metrics, ["close", "sma_200", "sma_50"], "currency", strict=True
     )
 
-    status_eur, corridors_eur = entry_logic.calculate_ticker_status(
-        converted, ["TEST"], show_in_eur=True
+    timing = entry_logic.summarize_timing(local_metrics)
+    status_eur, corridors_eur = entry_logic.prepare_ticker_status(
+        timing, ["TEST"], entry_logic.prepare_latest_price_display(assets, engine, True)
     )
-    status_native, corridors_native = entry_logic.calculate_ticker_status(
-        converted, ["TEST"], show_in_eur=False
+    status_native, corridors_native = entry_logic.prepare_ticker_status(
+        timing, ["TEST"], entry_logic.prepare_latest_price_display(assets, engine, False)
     )
 
     for column in ["z_score", "trend_dist", "valuation_rank", "draw_down_pct"]:
@@ -448,8 +449,13 @@ def test_entry_strict_eur_gap_is_na_and_native_timing_remains_available() -> Non
         local_metrics, ["close", "sma_200", "sma_50"], "currency", strict=True
     )
 
-    status_eur, _ = entry_logic.calculate_ticker_status(converted, ["TEST"], show_in_eur=True)
-    status_native, _ = entry_logic.calculate_ticker_status(converted, ["TEST"], show_in_eur=False)
+    timing = entry_logic.summarize_timing(local_metrics)
+    status_eur, _ = entry_logic.prepare_ticker_status(
+        timing, ["TEST"], entry_logic.prepare_latest_price_display(assets, engine, True)
+    )
+    status_native, _ = entry_logic.prepare_ticker_status(
+        timing, ["TEST"], entry_logic.prepare_latest_price_display(assets, engine, False)
+    )
     limits_eur = entry_logic.calculate_limit_recommendation_data(
         converted, status_eur, ["TEST"], show_in_eur=True
     )
@@ -549,6 +555,9 @@ def test_screener_strict_eur_gap_keeps_native_currency_and_nulls_valuation(
             {
                 "ticker": "TEST",
                 "report_date": date(2025, 12, 31),
+                "ebit": -20.0,
+                "net_debt": 40.0,
+                "free_cash_flow": -100.0,
                 "roce": 0.10,
                 "ebit_margin": 0.20,
                 "net_debt_to_ebit": 1.0,
@@ -574,14 +583,16 @@ def test_screener_strict_eur_gap_keeps_native_currency_and_nulls_valuation(
         fundamentals,
         metadata,
         FXEngine(prices),
-        ["TEST"],
+        empty_baseline(),
+        pl.DataFrame(),
     )
     row = snapshot.row(0, named=True)
 
-    assert row["currency"] == "AUD"
     assert row["close"] is None
-    assert row["median_pe"] is None
-    assert row["median_fcf_yield"] is None
+    assert row["close_30d"] == [None]
+    assert row["pe_status"] == row["fcf_status"] == "neutral"
+    assert row["total_payout_ratio"] is None
+    assert row["net_debt_to_ebit"] is None
     assert "unsupported currency AUD" in row["close_fx_reason"]
     assert {"fair_value", "fair_value_EUR", "fair_value_EUR_reason", "upside"}.isdisjoint(
         snapshot.columns
@@ -593,17 +604,77 @@ def test_screener_strict_eur_gap_keeps_native_currency_and_nulls_valuation(
         "dataframe",
         lambda *args, **kwargs: column_orders.append(kwargs["column_order"]),
     )
-    monkeypatch.setattr(
-        screener_view,
-        "key_to_selected_tickers",
-        lambda *args, **kwargs: [],
-    )
+    monkeypatch.setattr(screener_view.st, "session_state", {})
     screener_view.render_stats_table(snapshot)
     clean_snapshot = snapshot.with_columns(pl.lit(None, dtype=pl.String).alias("close_fx_reason"))
     screener_view.render_stats_table(clean_snapshot)
 
     assert "close_fx_reason" in column_orders[0]
     assert "close_fx_reason" not in column_orders[1]
+
+
+def test_timing_snapshot_guards_sparse_flat_and_nonfinite_series() -> None:
+    assets, _ = make_entry_prices()
+    invalid = assets.with_columns(
+        pl.lit("INVALID").alias("ticker"),
+        pl.when(pl.col("date") == pl.col("date").max())
+        .then(float("inf"))
+        .otherwise(pl.col("close"))
+        .alias("close"),
+    )
+    prices = pl.concat(
+        [
+            assets,
+            assets.head(49).with_columns(pl.lit("SHORT").alias("ticker")),
+            assets.with_columns(pl.lit("FLAT").alias("ticker"), pl.lit(100.0).alias("close")),
+            invalid,
+        ]
+    )
+    series = entry_logic.calculate_timing_history(prices)
+    assert "future_min_low" not in series.columns
+    status = entry_logic.summarize_timing(series)
+    for ticker in ("SHORT", "FLAT", "INVALID"):
+        row = status.filter(pl.col("ticker") == ticker).row(0, named=True)
+        assert row["z_score"] is None
+        assert row["valuation_rank"] is None
+    assert entry_logic.classify_percentile(0.5) == "➡️ Typical Range"
+    assert entry_logic.classify_z_score(float("nan")) == "— Unavailable"
+
+
+def test_snapshot_cache_reuses_loaded_generation_and_refreshes_on_new_data(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assets, rates = make_entry_prices()
+    metadata = pl.DataFrame({"ticker": ["TEST"], "name": ["Test Corp"], "asset_type": ["stock"]})
+    data = DashboardData(assets, pl.DataFrame(), metadata)
+    engine = FXEngine(rates)
+    timing_calls = []
+    snapshot_calls = []
+
+    def record_timing(frame: pl.DataFrame) -> pl.DataFrame:
+        timing_calls.append(frame.height)
+        return entry_logic.calculate_timing_history(frame)
+
+    def record_snapshot(*args: Any) -> pl.DataFrame:
+        snapshot_calls.append(True)
+        return prepare_screener_snapshot(*args)
+
+    monkeypatch.setattr(data_loader, "calculate_timing_history", record_timing)
+    monkeypatch.setattr(data_loader, "prepare_screener_snapshot", record_snapshot)
+
+    snapshot = data_loader.load_screener_snapshot(data.load_id, data, engine)
+    timing = data_loader.load_latest_timing(data.load_id, data)
+    assert snapshot["valuation_rank"].to_list() == timing["valuation_rank"].to_list()
+    assert snapshot["z_score"].to_list() == timing["z_score"].to_list()
+    assert data_loader.load_screener_snapshot(data.load_id, data, engine).equals(snapshot)
+    assert timing_calls == [400]
+    assert snapshot_calls == [True]
+
+    refreshed = DashboardData(assets.head(49), pl.DataFrame(), metadata)
+    new_snapshot = data_loader.load_screener_snapshot(refreshed.load_id, refreshed, engine)
+    assert new_snapshot["z_score"].item() is None
+    assert timing_calls == [400, 49]
+    assert snapshot_calls == [True, True]
 
 
 @pytest.mark.parametrize(

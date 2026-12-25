@@ -1,91 +1,110 @@
-"""Screener snapshots powered by shared model valuation references."""
+"""Prepare ticker-keyed Screener data before any UI filters or selection.
+
+The latest valuation statuses come from shared baselines; technical indicators
+are supplied separately and never depend on EUR conversion.
+"""
 
 import polars as pl
 
 from src.analysis.fx import FXEngine
-from src.analysis.valuation_baseline import empty_baseline, reliable_model_references
 
 
 def prepare_screener_snapshot(
-    df_prices: pl.DataFrame,
-    df_fundamentals: pl.DataFrame,
-    df_metadata: pl.DataFrame,
+    prices: pl.DataFrame,
+    fundamentals: pl.DataFrame,
+    metadata: pl.DataFrame,
     fx_engine: FXEngine,
-    selected_tickers: list[str],
-    valuation_baselines: pl.DataFrame | None = None,
+    baselines: pl.DataFrame,
+    timing: pl.DataFrame,
 ) -> pl.DataFrame:
-    """Prepare a snapshot without mechanical fair value or daily-sample reference levels."""
-    if not selected_tickers:
-        return pl.DataFrame()
-
-    baselines = valuation_baselines if valuation_baselines is not None else empty_baseline()
-    if "info" not in df_metadata.columns:
-        df_metadata = df_metadata.with_columns(
-            (pl.col("country") + " " + pl.col("sector")).alias("info")
-        )
-
-    df_fundamentals_latest = (
-        df_fundamentals.sort(["ticker", "report_date"])
-        .group_by("ticker")
-        .agg(
-            pl.last("roce").alias("roce"),
-            pl.last("ebit_margin").alias("ebit_margin"),
-            pl.last("net_debt_to_ebit").alias("net_debt_to_ebit"),
-            pl.last("revenue_growth").alias("revenue_growth"),
-            # pl.last (not drop_nulls().last()) so a negative-FCF / negative-NI latest
-            # year shows blank instead of silently carrying a stale ratio forward.
-            pl.last("total_payout_ratio").alias("total_payout_ratio"),
-            pl.last("cash_conversion_ratio").alias("cash_conversion_ratio"),
-        )
-    )
-
-    pe_references = reliable_model_references(baselines, "pe_ratio").select(
-        "ticker",
-        pl.col("model_p50").alias("median_pe"),
-        pl.col("as_of_date").alias("pe_reference_date"),
-    )
-    fcf_references = reliable_model_references(baselines, "fcf_yield").select(
-        "ticker",
-        pl.col("model_p50").alias("median_fcf_yield"),
-        pl.col("as_of_date").alias("fcf_reference_date"),
-    )
-
-    return (
-        df_prices.filter(pl.col("ticker").is_in(selected_tickers))
-        .pipe(
-            lambda df: fx_engine.convert_multiple_to_target(
-                df,
-                amount_cols=["close"],
-                source_currency_col="currency",
-                strict=True,
-            )
-        )
+    tickers = metadata.select("ticker")
+    # Convert only observations that will be displayed. Retain gaps within the sparkline.
+    recent = (
+        prices.select("ticker", "date", "close", "currency")
+        .join(tickers, on="ticker", how="semi")
         .sort(["ticker", "date"])
+        .group_by("ticker")
+        .tail(30)
+        .pipe(fx_engine.convert_to_target, "close", "currency", strict=True)
         .with_columns(
-            (pl.col("pe_ratio").rank("average") / pl.col("pe_ratio").count())
-            .over("ticker")
-            .alias("pe_rank")
+            pl.when(pl.col("close_EUR").is_finite() & (pl.col("close_EUR") > 0))
+            .then(pl.col("close_EUR"))
+            .alias("close_EUR"),
         )
         .group_by("ticker")
         .agg(
-            pl.last("close_EUR").alias("close"),
-            pl.last("close_EUR_reason").alias("close_fx_reason"),
-            pl.last("dividend_yield").alias("dividend_yield"),
-            pl.last("fcf_yield").alias("fcf_yield"),
-            pl.last("currency").alias("currency"),
-            pl.last("pe_ratio").alias("pe_ratio"),
-            pl.last("pe_rank").alias("pe_rank"),
-            pl.last("data_lag_days").alias("data_lag_days"),
-            pl.tail("close_EUR", 30).alias("close_30d"),
-            pl.last("peg_ratio").alias("peg_ratio"),
-            pl.last("pegy_ratio").alias("pegy_ratio"),
+            pl.col("close_EUR").last().alias("close"),
+            pl.col("close_EUR_reason").last().alias("close_fx_reason"),
+            pl.col("close_EUR").alias("close_30d"),
         )
-        .join(df_fundamentals_latest, on="ticker", how="left")
-        .join(pe_references, on="ticker", how="left")
-        .join(fcf_references, on="ticker", how="left")
-        .join(
-            df_metadata.select(["ticker", "name", "info", "forward_pe"]),
+    )
+    snapshot = (
+        metadata.select("ticker", "name")
+        .join(recent, on="ticker", how="left", maintain_order="left")
+        .with_columns(
+            pl.when(pl.col("close").is_null())
+            .then(pl.col("close_fx_reason").fill_null("No valid close price"))
+            .alias("close_fx_reason")
+        )
+    )
+    for metric, status in (
+        ("pe_ratio", "pe_status"),
+        ("fcf_yield", "fcf_status"),
+    ):
+        snapshot = snapshot.join(
+            baselines.filter(pl.col("metric") == metric).select(
+                "ticker", pl.col("current_value").alias(metric), pl.col("status").alias(status)
+            ),
             on="ticker",
             how="left",
+            maintain_order="left",
+        ).with_columns(pl.col(status).fill_null("neutral"))
+    if timing.is_empty():
+        timing = pl.DataFrame(
+            schema={"ticker": pl.String, "valuation_rank": pl.Float64, "z_score": pl.Float64}
+        )
+    return (
+        snapshot.join(
+            latest_screener_fundamentals(fundamentals),
+            on="ticker",
+            how="left",
+            maintain_order="left",
+        )
+        .join(
+            timing.select("ticker", "valuation_rank", "z_score"),
+            on="ticker",
+            how="left",
+            maintain_order="left",
+        )
+        .with_columns((pl.col("fcf_yield") * 100).alias("fcf_yield"))
+    )
+
+
+def latest_screener_fundamentals(fundamentals: pl.DataFrame) -> pl.DataFrame:
+    ratios = ("roce", "total_payout_ratio", "cash_conversion_ratio", "net_debt_to_ebit")
+    if fundamentals.is_empty():
+        return pl.DataFrame(schema={"ticker": pl.String, **dict.fromkeys(ratios, pl.Float64)})
+
+    # Use the latest report even when it invalidates a ratio from the previous year.
+    return (
+        fundamentals.sort(["ticker", "report_date"], nulls_last=False)
+        .group_by("ticker")
+        .last()
+        .with_columns(
+            pl.when(pl.col("free_cash_flow").is_finite() & (pl.col("free_cash_flow") > 0))
+            .then(pl.col("total_payout_ratio"))
+            .alias("total_payout_ratio"),
+            pl.when(pl.col("ebit").is_finite() & (pl.col("ebit") > 0))
+            .then(pl.col("net_debt") / pl.col("ebit"))
+            .alias("net_debt_to_ebit"),
+        )
+        .select(
+            "ticker",
+            *(
+                pl.when(pl.col(column).is_finite())
+                .then(pl.col(column) * (1 if column == "net_debt_to_ebit" else 100))
+                .alias(column)
+                for column in ratios
+            ),
         )
     )

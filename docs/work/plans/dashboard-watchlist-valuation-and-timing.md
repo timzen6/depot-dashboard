@@ -263,14 +263,24 @@ uv run just app
 - Visual follow-up and review hardening: `uv run just verify` passed with **314 tests**, including compact transmitted payloads, applied styles, same-count selection reorders, schema-less annual data, bounded report windows, and trailing suffix whitespace. Real local `AppTest` rendered **28 rows** with exactly seven transmitted watchlist columns, clean `BNR.DE` naming, compact report tables, and correct selected-row historical details. Streamlit startup also passed for 15 seconds on port 8502 (8501 was already in use).
 - Requested visual polish: `uv run just verify` passed with **317 tests**. Non-warning watchlist detail cells are blank; severe-diagnostic regressions still produce `⚠️` and warning boxes, with mixed severe/informational flags separated into warnings versus plain notes. The P/E chart removes inline reference labels and places one explanatory caption below the plot. Report tables use a tested fixed 240px scroll height.
 
+### Feature 5 — Unified Screener watch/buylist (2026-12-25)
+
+**Status:** Implemented and verified on `feat/135-unified-screener-watchlist`. Issue: [#135](https://github.com/timzen6/depot-dashboard/issues/135). Draft PR pending review and merge.
+
+- The comparison shows strict EUR price, current P/E and FCF yield with shared baseline status colors, ROCE, and timing badges with a text legend. Explicit comparison selections reveal payout/FCF, cash conversion, net debt/EBIT, 30-session EUR sparklines, and the existing historical charts. Non-positive FCF or EBIT leaves the corresponding ratio unavailable.
+- Screener and Entry use the same latest timing snapshot. The SMA200 percentile uses each ticker's latest session to anchor a three-year window and requires at least 100 valid distances with variation. Tactical Z requires 50 valid local closes and nonzero volatility. The timing snapshot runs without limit-order computations; EUR conversion leaves all timing values unchanged.
+- Ticker-keyed snapshots are cached per enriched data load, so filtering only subsets them. A data/config refresh replaces the cache key. Selection callbacks map rows from the render that emitted the event to ticker symbols, discard obsolete events, and intersect the saved symbols with the visible universe when it changes.
+- `uv run just verify` passed with 325 tests covering shared timing, sparse/flat/nonfinite histories, cache reuse and refresh, strict EUR gaps, and selection events across filter and order changes. Streamlit started successfully; local headless checks rendered Screener, Entry, and Reverse DCF with and without a selected ticker.
+
 ## 6. Next-Session Handoff
 
-### Verified state (2026-12-23)
+### Verified state (2026-12-25)
 
 - **Feature 1 is complete and merged.** PR [#105](https://github.com/timzen6/depot-dashboard/pull/105) was squash-merged as `684be10641ba4f74eae8a3e0784a3a1bff2afdf3`; issue [#104](https://github.com/timzen6/depot-dashboard/issues/104) is closed.
 - **Feature 2 is complete and merged.** PR [#107](https://github.com/timzen6/depot-dashboard/pull/107) was squash-merged as `025c1f19608e26a21458b75561931de00027bd0a`; issue [#106](https://github.com/timzen6/depot-dashboard/issues/106) is closed.
 - **Feature 3 is complete and merged.** PR [#112](https://github.com/timzen6/depot-dashboard/pull/112) was squash-merged as `be6b288`; issue [#111](https://github.com/timzen6/depot-dashboard/issues/111) is closed.
-- **Feature 4 is implemented and verified; independent review is complete with no blockers; manual merge is pending.** Issue: [#113](https://github.com/timzen6/depot-dashboard/issues/113). Branch: `feat/113-simplify-startpage`. Draft PR: [#114](https://github.com/timzen6/depot-dashboard/pull/114). Features 5–7 have not been started.
+- **Feature 4 is complete and merged.** PR [#114](https://github.com/timzen6/depot-dashboard/pull/114) was squash-merged as `8b335f5`; issue [#113](https://github.com/timzen6/depot-dashboard/issues/113) is closed.
+- **Feature 5 is implemented and verified; manual review and merge are pending.** Features 6–7 have not been started.
 - Feature 3 verification: **87 + 124 focused tests passed**, **278 full-suite tests passed**, `uv run just check` passed, and the 15-second app startup succeeded. The local enriched daily frame remains **577,178×54** and `DashboardData.valuation_baselines` remains **770×35**.
 - Feature 4 verification: **79 focused tests passed**, **291 full-suite tests passed**, `uv run just verify` passed, the 15-second app startup succeeded, and real local `AppTest` rendered all 24 configured rows with zero exceptions and one legacy warning.
 - Feature 1 contracts preserved:
@@ -296,4 +306,4 @@ uv run just app
 
 ### Next step
 
-Stop for the user's Feature 4 manual merge confirmation; independent review is complete with no blockers. After PR [#114](https://github.com/timzen6/depot-dashboard/pull/114) is merged, start Feature 5 from a freshly fetched `origin/main` using the same one-feature issue/branch/draft-PR workflow and section 3 step 5. Do not start Feature 5 before Feature 4 is merged.
+After the Feature 5 PR is merged, start Feature 6 (Reverse DCF enhancement) from a freshly fetched `origin/main`, using the one-feature issue/branch/draft-PR workflow and section 3 step 6.

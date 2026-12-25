@@ -28,6 +28,7 @@ selected_tickers = view.render_stock_selection(
     dashboard_data,
     base_selected_tickers,
     multi_select=False,
+    selection_key="dcf_stock_selection",
 )
 if selected_tickers:
     ticker = selected_tickers[0]
