@@ -8,11 +8,9 @@ Replace mechanical fair-value/upside heuristics with provenance-aware historical
 
 ## 2. Affected Files
 
-- **Completed (PRs 1–7 & Docs/Agent Prep):**
+- **Completed (PRs 1–8 & Docs/Agent Prep):**
   - Created: `src/analysis/valuation_baseline.py`, `src/app/views/tables.py`, `docs/knowledge/streamlit-visual-patterns.md`, `tests/test_valuation_baseline.py`, `tests/test_dashboard_timing_fx.py`, `tests/test_startpage.py`.
-  - Modified: `src/analysis/{metrics,fx}.py`, `src/config/landing_page.py`, `config/landing_page_example.yaml`, `src/app/00_Startpage.py`, `src/app/pages/{02_Asset_Detail,03_Stock_Screener,04_Entry_Analysis,06_Reverse_DCF_Simulation}.py`, `src/app/logic/{data_loader,startpage,screener,entry,dcf,llm_context}.py`, `src/app/logic/stock_detail/__init__.py`, `src/app/views/{startpage,screener,entry,stock_detail,dcf}.py`, `tests/{conftest,test_app_pages,test_valuation_baseline}.py`, `docs/adr/decisions.md`, `docs/knowledge/streamlit-strategy.md`, `AGENTS.md`, `.opencode/agents/planner.md`, `.opencode/commands/plan-feature.md`, `pyproject.toml`, `uv.lock`.
-- **Remaining Production Slice (PR 8):**
-  - PR 8 (Reverse DCF & EUR targets): `src/app/pages/06_Reverse_DCF_Simulation.py`, `src/app/logic/dcf.py`, `src/app/views/dcf.py`, `tests/test_dcf.py`, `README.md`.
+  - Modified: `src/analysis/{metrics,fx}.py`, `src/config/landing_page.py`, `config/landing_page_example.yaml`, `src/app/00_Startpage.py`, `src/app/pages/{02_Asset_Detail,03_Stock_Screener,04_Entry_Analysis,06_Reverse_DCF_Simulation}.py`, `src/app/logic/{data_loader,startpage,screener,entry,dcf,llm_context}.py`, `src/app/logic/stock_detail/__init__.py`, `src/app/views/{startpage,screener,entry,stock_detail,dcf}.py`, `tests/{conftest,test_app_pages,test_valuation_baseline}.py`, `docs/adr/decisions.md`, `docs/knowledge/streamlit-strategy.md`, `AGENTS.md`, `.opencode/agents/planner.md`, `.opencode/commands/plan-feature.md`, `pyproject.toml`, `uv.lock`, `README.md`.
 - **Optional Exploration (PR 9):**
   - Create only under `experiments/` and `docs/work/audits/` (zero `src/` or `config/` edits).
 
@@ -49,14 +47,9 @@ Replace mechanical fair-value/upside heuristics with provenance-aware historical
   - Summary: Added configurable Elevated anchors (P65/P35 defaults), 1.15x curated buffers, zero-width band support when Fair equals Elevated, and strict unknown-key config validation while preserving the 35-column schema.
   - Summary: Kept Startpage calm with elevated details; aligned Screener’s 10-column overview, both timing badges, and five empirical quantile bands. Verified `uv run just verify`.
 
-- [ ] **PR 8: Reverse DCF FCF Yields, Strict EUR Targets & Scenario A vs. B**
-  - Affected: `src/app/pages/06_Reverse_DCF_Simulation.py`, `src/app/logic/dcf.py`, `src/app/views/dcf.py`, `tests/test_dcf.py`, `README.md`
-  - Steps:
-    1. Keep DCF simulation math in native reporting/trading currency per ADR 005 (`FCF_t = NI_t * CC_t`, `TV = NI_10 * terminal_pe`) and add strict scalar EUR conversions (`FXEngine.convert_amount(..., strict=True)`) for current price and DCF-implied value per share (`N/A` + FX reason on failure).
-    2. Add **Observed Current FCF Yield** (`FCF_0 / P_0`) with TTM/annual provenance (and separate annual FCF yield when comparable) to `CurrentStockData`.
-    3. Add **Implied FCF Yield @ DCF Value (Y1)** (`FCF_1 / V_DCF`) and **Forward FCF Yield @ Current Price (Y1)** (`FCF_1 / P_0`) to `DCFResult`, returning unavailable on currency mismatch or non-positive denominators.
-    4. Add a **Scenario A vs. B** tab alongside **Single Scenario** and **Sensitivity Matrix** with namespaced widget keys, comparing native and strict-EUR value/share, Implied P/E, both Y1 FCF yields, and terminal-value share side by side.
-  - Verify: `uv run just verify` and `AppTest` checks on `06_Reverse_DCF_Simulation.py` covering invalid `median_pe`, native vs. strict-EUR outputs (including unsupported FX such as `KRW`), independent Scenario A/B widget state, and yield formulas.
+- [x] **PR 8: Reverse DCF FCF Yields, Strict EUR Targets & Scenario A vs. B** *(Issue #141)*
+  - Summary: Added provenance-aware observed and Year-1 FCF yields with currency/input guards, strict EUR current-price and DCF targets with explicit FX reasons, and independent Scenario A vs. B controls alongside Single Scenario, including dual-scenario JSON export.
+  - Verified: `uv run just verify` (446 tests), including exact formulas, invalid medians and denominators, blank/`GBp` currency guards, supported/unsupported FX, native-math invariance, Scenario A/B parity, ticker-scoped widget isolation, and dual-scenario JSON export.
 
 - [ ] **PR 9 (Optional): Exploratory Offline Quality Space & Archetype Clustering**
   - Affected: `experiments/quality_space_exploration.py`, `docs/work/audits/<YYYY-MM-DD>-quality-space-audit.md`
