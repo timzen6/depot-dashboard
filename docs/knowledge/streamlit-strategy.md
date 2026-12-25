@@ -78,9 +78,9 @@ class DashboardData:
 Reference named palette constants from `src/app/views/colors.py` and shared mappings from `src/app/views/constants.py` (use amber/gold instead of pure `#FFFF00` yellow on white backgrounds). See [Streamlit Visual Patterns](streamlit-visual-patterns.md) for progressive-disclosure mechanics.
 
 ### Surface-Specific Color Depth
-- **Startpage Watchlist (quick pulse):** Calm 2-color extremes (green = `good`, red = `outside`; `fair` and `neutral` stay unfilled) with 7 compact columns and click-to-reveal details.
-- **Stock Screener (active comparison):** Richer 9–10 column overview (`Price`, `P/E`, `Med P/E`, `Fwd P/E`, `FCF %`, `ROCE`, `EBIT %`, `Valuation Class`) with a **5-level baseline-relative color scale** (`P20/P35/P50/P65/P80`) so gradations across candidates remain visible.
-- **No forced uniformity:** Avoid forcing one page's column count or 2-color policy onto another page via shared helpers.
+- **Startpage Watchlist ("Calm" quick pulse):** 7 compact transmitted columns with click-to-reveal `@st.fragment` details. Uses active anchors (curated override when valid, else model `P20`/`P50`) with an `elevated` tolerance band (`(P50, P65]` or up to `1.15x` beyond curated `Fair`, mirrored for FCF yield). Only extremes fill with color (green = `good`, red = `outside`; `fair`, `elevated`, and `neutral` stay uncolored, with exact status and `Fair`-implied EUR anchor prices shown in details).
+- **Stock Screener ("Nuanced" active comparison):** Richer 9–10 column overview (`Name`/info, strict `EUR Price`, `P/E`, `Med P/E`, `Fwd P/E`, `FCF %`, `ROCE`, `EBIT %`, and timing badges `Valuation Class` / `Tactical Class`) using a purely empirical **5-level model-quantile color scale** (`<= P20` strong green, `(P20, P35]` soft green, `(P35, P65]` uncolored neutral corridor, `(P65, P80]` amber, `> P80` red; mirrored for FCF yield) so cross-sectional comparisons share a uniform statistical yardstick.
+- **No forced uniformity:** Keep surface-specific column budgets and color depth decoupled via view-level mapping helpers rather than forcing one 2-color or 5-color policy across all tables.
 
 ### Hygiene & Charting
 - **Honest neutral states:** Leave cells uncolored whenever a metric is `neutral`, stale, ineligible, tied, or backed by an unreliable baseline. Pair colors and icon badges with `help` tooltips or an expander legend.
