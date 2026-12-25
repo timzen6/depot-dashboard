@@ -648,17 +648,9 @@ def test_reverse_dcf_scenario_controls(
     granularity.set_value("buckets").run()
     assert_clean(at)
     assert granularity.value == "buckets"
-
-    x_axis = next(
-        multiselect
-        for multiselect in at.multiselect
-        if widget_label(multiselect) == "Select variables to vary on X-Axis"
+    assert all(
+        widget_label(control) != "Select variables to vary on X-Axis" for control in at.multiselect
     )
-    x_axis.set_value(["discount_rate"]).run()
-    assert_clean(at)
-    at.number_input(key="n_scen_1").set_value(3).run()
-    assert_clean(at)
-    assert at.number_input(key="n_scen_1").value == 3
 
 
 def test_reverse_dcf_negative_defaults_are_clamped(mock_app_data: AppHarness) -> None:
@@ -713,7 +705,6 @@ def test_reverse_dcf_invalid_shares_and_eps_render_unavailable(
     assert metric_value(at, "Scenario A Value per Share (native)") == "N/A"
     assert metric_value(at, "Scenario B Value per Share (native)") == "N/A"
     assert any("Value distribution unavailable" in info.value for info in at.info)
-    assert any(caption.value == "PE: N/A" for caption in at.caption)
 
 
 def test_reverse_dcf_scenario_a_b_parity_and_widget_isolation(
@@ -745,6 +736,31 @@ def test_reverse_dcf_scenario_a_b_parity_and_widget_isolation(
     assert at.slider(key=growth_widget_b).value == scenario_b_growth
     assert metric_value(at, "Scenario B Value per Share (native)") == scenario_b_native
     assert metric_value(at, "Scenario A Value per Share (native)") != scenario_a_native
+
+
+def test_reverse_dcf_scenario_comparison_json_export(
+    mock_app_data: AppHarness,
+) -> None:
+    use_single_holding(mock_app_data)
+    at = run_page("pages/06_Reverse_DCF_Simulation.py", selected_stock="TEST")
+    growth_widget_a = "scenario_a_TEST_growth_5y"
+    at.slider(key=growth_widget_a).set_value(12.5).run()
+    assert_clean(at)
+
+    payloads = [json.loads(element.value) for element in at.json]
+    export = next(payload for payload in payloads if "scenario_a" in payload)
+
+    assert set(export) == {"current_stock_data", "scenario_a", "scenario_b"}
+    assert export["current_stock_data"]["ticker"] == "TEST"
+    assert set(export["scenario_a"]) == {"dcf_inputs", "dcf_result"}
+    assert set(export["scenario_b"]) == {"dcf_inputs", "dcf_result"}
+    assert export["scenario_a"]["dcf_inputs"]["projected_growth_5y"] == pytest.approx(0.125)
+    assert export["scenario_b"]["dcf_inputs"]["projected_growth_5y"] == pytest.approx(0.10)
+    assert (
+        export["scenario_a"]["dcf_result"]["total_value_per_share"]
+        != export["scenario_b"]["dcf_result"]["total_value_per_share"]
+    )
+    assert any("dcf_inputs" in payload for payload in payloads if "scenario_a" not in payload)
 
 
 def test_reverse_dcf_form_defaults_are_scoped_to_selected_ticker(

@@ -16,7 +16,7 @@ import streamlit as st
 import src.app.logic.dcf as logic
 from src.analysis.fx import FXEngine
 from src.app.logic.data_loader import DashboardData
-from src.app.logic.dcf import CurrentStockData, DCFInputs, DCFResult, DCFScenario
+from src.app.logic.dcf import CurrentStockData, DCFInputs, DCFResult
 from src.app.views.colors import COLOR_SCALE_CONTRAST, Colors
 from src.app.views.constants import CURRENCY_SYMBOLS, assign_info_emojis
 
@@ -25,20 +25,6 @@ GRANULARITY_LABELS = {
     "buckets": "5-year buckets (stacked years, 3 bars)",
     "per_year_no_tv": "Per year, excl. terminal (10 bars)",
 }
-
-input_prettify_mapping = {
-    "projected_margin_5y": "5y Margin",
-    "projected_margin_10y": "10y Margin",
-    "projected_growth_5y": "5y Growth",
-    "projected_growth_10y": "10y Growth",
-    "discount_rate": "Discount Rate",
-    "terminal_pe": "Terminal PE",
-    "constant_cc": "Constant CC",
-}
-
-# Only the constant CC is offered in the sensitivity matrix: `cc_mode` is not part of the
-# matrix inputs, so the linear CC variables (5y / 10y) would have no effect there.
-CC_INPUT_VARS = ["constant_cc"]
 
 
 def _clamp(value: float, min_value: float, max_value: float) -> float:
@@ -453,35 +439,27 @@ def display_json_export(data: CurrentStockData, inputs: DCFInputs, result: DCFRe
         )
 
 
-def display_dcf_matrix_index_element(ind_dict: dict[str, float], order: str = "vertical") -> None:
-    if order == "vertical":
-        for k, v in ind_dict.items():
-            st.metric(label=input_prettify_mapping.get(k, k), value=v)
-    elif order == "horizontal":
-        cols = st.columns(len(ind_dict))
-        for i, (k, v) in enumerate(ind_dict.items()):
-            with cols[i]:
-                st.metric(label=input_prettify_mapping.get(k, k), value=v)
-    else:
-        raise ValueError("Invalid order value")
-
-
-def display_dcf_matrix(
-    data: pl.DataFrame, scenario_row: DCFScenario, scenario_col: DCFScenario
+def display_scenario_json_export(
+    data: CurrentStockData,
+    inputs_a: DCFInputs,
+    result_a: DCFResult,
+    inputs_b: DCFInputs,
+    result_b: DCFResult,
 ) -> None:
-    cols = st.columns(len(scenario_col) + 1)
-    for i, col in enumerate(scenario_col):
-        with cols[i + 1]:
-            display_dcf_matrix_index_element(col, order="vertical")
-    for i, row in enumerate(scenario_row):
-        cols = st.columns(len(scenario_col) + 1)
-        with cols[0]:
-            display_dcf_matrix_index_element(row, order="horizontal")
-        for j, _ in enumerate(scenario_col):
-            cell = data.filter((pl.col("row_id") == i) & (pl.col("col_id") == j)).row(0, named=True)
-            with cols[j + 1]:
-                st.metric("", _format_native(cell["value_per_share"]))
-                st.caption(f"PE: {_format_multiple(cell['implied_pe'])}")
+    with st.expander("LLM ready data for Scenario A vs. B (for debugging and export)"):
+        st.json(
+            {
+                "current_stock_data": asdict(data),
+                "scenario_a": {
+                    "dcf_inputs": asdict(inputs_a),
+                    "dcf_result": asdict(result_a),
+                },
+                "scenario_b": {
+                    "dcf_inputs": asdict(inputs_b),
+                    "dcf_result": asdict(result_b),
+                },
+            }
+        )
 
 
 def display_input_form(
@@ -663,118 +641,3 @@ def display_input_form(
     if cc_warning is not None:
         st.warning(cc_warning)
     return inputs
-
-
-def prettify_label(var_name: str) -> str:
-    return var_name.replace("_", " ").title()
-
-
-def get_default_input_value(var_name: str, data: CurrentStockData) -> tuple[float, float, str]:
-    # TODO: We can make this more elaborate later
-    if var_name == "terminal_pe":
-        return 20.0, 1.0, "%.1f"
-    if var_name in CC_INPUT_VARS:
-        return min(data.mean_cash_conversion_ratio, 1.0), 0.05, "%.2f"
-    return 0.10, 0.01, "%.3f"
-
-
-def display_sensitivity_analysis_input(
-    data: CurrentStockData,
-) -> tuple[DCFScenario, DCFScenario, dict[str, float]]:
-    st.subheader("🌡️ Sensitivity Matrix Configuration")
-    dcf_inputs = [
-        "projected_margin_5y",
-        "projected_margin_10y",
-        "projected_growth_5y",
-        "projected_growth_10y",
-        "discount_rate",
-        "terminal_pe",
-        *CC_INPUT_VARS,
-    ]
-
-    col1, col2 = st.columns(2)
-
-    scenario1_dict: dict[str, list[float]] = {}
-    scenario2_dict: dict[str, list[float]] = {}
-
-    with col1:
-        st.markdown("### X-Axis (Scenario 1)")
-        s_cols1 = st.multiselect(
-            options=dcf_inputs,
-            label="Select variables to vary on X-Axis",
-            format_func=prettify_label,
-            default=["projected_growth_5y"],
-        )
-        n_scenarios_1 = st.number_input(
-            "Number of steps", min_value=1, max_value=5, value=2, key="n_scen_1"
-        )
-
-        st.divider()
-        for c in s_cols1:
-            st.markdown(f"**{prettify_label(c)}**")
-            cols = st.columns(n_scenarios_1)
-            vals = []
-
-            for i in range(n_scenarios_1):
-                with cols[i]:
-                    default_val, step_size, fmt = get_default_input_value(c, data)
-                    val = st.number_input(
-                        f"Step {i + 1}",
-                        key=f"sc1_{c}_{i + 1}",
-                        value=default_val + (i * step_size),
-                        step=step_size,
-                        format=fmt,
-                    )
-                    vals.append(val)
-            scenario1_dict[c] = vals
-
-    with col2:
-        st.markdown("### Y-Axis (Scenario 2)")
-        remaining_cols = [col for col in dcf_inputs if col not in s_cols1]
-        s_cols2 = st.multiselect(
-            options=remaining_cols,
-            label="Select variables to vary on Y-Axis",
-            format_func=prettify_label,
-            default=["terminal_pe"] if "terminal_pe" in remaining_cols else [],
-        )
-        n_scenarios_2 = st.number_input(
-            "Number of steps", min_value=1, max_value=5, value=2, key="n_scen_2"
-        )
-
-        st.divider()
-        for c in s_cols2:
-            st.markdown(f"**{prettify_label(c)}**")
-            cols = st.columns(n_scenarios_2)
-            vals = []
-
-            default_val, step_size, fmt = get_default_input_value(c, data)
-
-            for i in range(n_scenarios_2):
-                with cols[i]:
-                    val = st.number_input(
-                        f"Step {i + 1}",
-                        key=f"sc2_{c}_{i + 1}",
-                        value=default_val + (i * step_size),
-                        step=step_size,
-                        format=fmt,
-                    )
-                    vals.append(val)
-            scenario2_dict[c] = vals
-    static_cols = [col for col in dcf_inputs if col not in s_cols1 and col not in s_cols2]
-
-    st.subheader("Static Variables")
-    static_dict = {}
-    col1, _ = st.columns([1, 2])
-    with col1:
-        for c in static_cols:
-            default_val, step_size, fmt = get_default_input_value(c, data)
-            val = st.number_input(
-                f"{prettify_label(c)}",
-                key=f"static_{c}",
-                value=default_val,
-                step=step_size,
-                format=fmt,
-            )
-            static_dict[c] = val
-
-    return DCFScenario(scenario1_dict), DCFScenario(scenario2_dict), static_dict

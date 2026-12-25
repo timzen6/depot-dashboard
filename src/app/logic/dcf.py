@@ -5,38 +5,15 @@ math independent of missing descriptive medians.
 """
 
 import math
-from collections.abc import Generator
 from dataclasses import dataclass
 from datetime import date
-from typing import Any, Literal
+from typing import Literal
 
 import polars as pl
 
 from src.analysis.valuation_baseline import reliable_model_references
 from src.app.logic.data_loader import DashboardData
 from src.core.domain_models import Sector
-
-
-class DCFScenario:
-    def __init__(self, scenario_dict: dict[str, list[float]]):
-        self.data = scenario_dict
-        self.keys = list(scenario_dict.keys())
-        self.values = list(zip(*scenario_dict.values(), strict=False))
-
-    def __len__(self) -> int:
-        return len(self.values)
-
-    def get_input(self, index: int) -> dict[str, float]:
-        if index < 0 or index >= len(self):
-            raise IndexError("Scenario index out of range")
-        return {k: v[index] for k, v in self.data.items()}
-
-    def get_var_records(self) -> list[tuple[str, float]]:
-        return list(zip(*self.data.values(), strict=False))
-
-    def __iter__(self) -> Generator[dict[str, float], None, None]:
-        for i in range(len(self)):
-            yield {k: v[i] for k, v in self.data.items()}
 
 
 @dataclass
@@ -570,34 +547,3 @@ def stack_value_distribution(distribution: pl.DataFrame) -> pl.DataFrame:
         "is_terminal",
     )
     return pl.concat([fcf_segments, tv_segment])
-
-
-def run_sensitivity_analysis(
-    data: CurrentStockData,
-    base_inputs: dict[str, float],
-    s1: DCFScenario,
-    s2: DCFScenario,
-) -> pl.DataFrame:
-    scenarios = []
-    for i in range(len(s1)):
-        for j in range(len(s2)):
-            input_dict: dict[str, Any] = {
-                **s1.get_input(i),
-                **s2.get_input(j),
-                **base_inputs,
-            }
-
-            test_input = DCFInputs(
-                **input_dict,
-            )
-            result = run_dcf_simulation(data, test_input)
-            scenarios.append(
-                {
-                    "row_id": i,
-                    "col_id": j,
-                    "value_per_share": result.total_value_per_share,
-                    "implied_pe": result.implied_pe,
-                }
-            )
-    df_scenarios = pl.DataFrame(scenarios)
-    return df_scenarios

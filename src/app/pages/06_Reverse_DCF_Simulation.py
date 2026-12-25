@@ -37,7 +37,7 @@ if selected_tickers:
     data = logic.extract_data(ticker, dashboard_data)
     dcf_view.display_relevant_data(ticker, dashboard_data, data, fx_engine)
 
-    tab1, tab2, tab3 = st.tabs(["Single Scenario", "Sensitivity Matrix", "Scenario A vs. B"])
+    tab1, tab2 = st.tabs(["Single Scenario", "Scenario A vs. B"])
     with tab1:
         input_col, result_col = st.columns([3, 2])
         with input_col:
@@ -49,20 +49,6 @@ if selected_tickers:
         dcf_view.display_value_distribution(data, inputs, result.tv_share)
         dcf_view.display_json_export(data, inputs, result)
     with tab2:
-        s1, s2, remaining_inputs = dcf_view.display_sensitivity_analysis_input(data)
-        df_scenarios = logic.run_sensitivity_analysis(
-            data,
-            base_inputs=remaining_inputs,
-            s1=s1,
-            s2=s2,
-        )
-
-        dcf_view.display_dcf_matrix(
-            df_scenarios,
-            scenario_row=s1,
-            scenario_col=s2,
-        )
-    with tab3:
         scenario_a_col, scenario_b_col = st.columns(2)
         with scenario_a_col:
             inputs_a = dcf_view.display_input_form(
@@ -75,3 +61,4 @@ if selected_tickers:
         result_a = logic.run_dcf_simulation(data, inputs_a)
         result_b = logic.run_dcf_simulation(data, inputs_b)
         dcf_view.display_scenario_comparison(result_a, result_b, data, fx_engine)
+        dcf_view.display_scenario_json_export(data, inputs_a, result_a, inputs_b, result_b)

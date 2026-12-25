@@ -21,7 +21,6 @@ from src.app.logic.dcf import (
     PRICE_COLS,
     CurrentStockData,
     DCFInputs,
-    DCFScenario,
     _project_cashflows,
     cc_soft_cap_warning,
     check_terminal_pe,
@@ -29,7 +28,6 @@ from src.app.logic.dcf import (
     currencies_comparable,
     extract_data,
     run_dcf_simulation,
-    run_sensitivity_analysis,
     stack_value_distribution,
 )
 from src.app.views.dcf import _format_model_median_pe, _strict_eur, _terminal_pe_default
@@ -798,22 +796,12 @@ def test_invalid_shares_make_per_share_metrics_unavailable_without_changing_tota
     assert distribution.columns == ["year", "value_per_share", "label", "is_terminal"]
 
 
-def test_sensitivity_analysis_uses_guarded_implied_pe() -> None:
-    base_inputs = {
-        "projected_margin_5y": 0.12,
-        "projected_margin_10y": 0.12,
-        "discount_rate": 0.10,
-        "terminal_pe": 20.0,
-        "constant_cc": 1.0,
-    }
-    growth_5y = DCFScenario({"projected_growth_5y": [0.08]})
-    growth_10y = DCFScenario({"projected_growth_10y": [0.06]})
+@pytest.mark.parametrize("eps", [0.0, -1.0, float("nan"), float("inf")])
+def test_implied_pe_guards_invalid_eps(eps: float) -> None:
+    result = run_dcf_simulation(make_stock_data(earnings_per_share=eps), make_inputs())
 
-    result = run_sensitivity_analysis(
-        make_stock_data(earnings_per_share=0.0), base_inputs, growth_5y, growth_10y
-    )
-
-    assert result["implied_pe"].to_list() == [None]
+    assert result.total_value_per_share is not None
+    assert result.implied_pe is None
 
 
 # ---------------------------------------------------------------------------
