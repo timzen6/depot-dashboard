@@ -474,7 +474,6 @@ def _model_is_reliable(
         or fair is None
         or elevated is None
         or _tied(good, fair)
-        or _tied(fair, elevated)
         or _tied(stats["p20"], stats["p80"])
     ):
         return False
@@ -517,11 +516,7 @@ def _diagnostic_flags(
     if (
         not model_reliable
         and model_good is not None
-        and (
-            _tied(model_good, model_fair)
-            or _tied(model_fair, model_elevated)
-            or _tied(stats["p20"], stats["p80"])
-        )
+        and (_tied(model_good, model_fair) or _tied(stats["p20"], stats["p80"]))
     ):
         flags.append("tied_baseline")
     if metric == "fcf_yield" and any(
@@ -668,8 +663,6 @@ def _classify(
         or fair <= 0
         or elevated <= 0
         or _tied(good, fair)
-        or _tied(good, elevated)
-        or _tied(fair, elevated)
         or (anchor_source == "model" and not model_reliable)
         or (metric == "pe_ratio" and (good > fair or fair > elevated))
         or (metric == "fcf_yield" and (good < fair or fair < elevated))

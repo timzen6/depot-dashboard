@@ -46,8 +46,8 @@ Replace mechanical fair-value/upside heuristics with provenance-aware historical
   - Verify: `uv run just verify` and `AppTest` smoke check on `00_Startpage.py` against local config (zero warnings, configured ticker order intact).
 
 - [x] **PR 7: Valuation Tolerance Band (`elevated`), Calm/Nuanced Coloring & Screener Column Alignment**
-  - Summary: Added configurable Elevated anchors (P65/P35 defaults), 1.15x curated buffers, tied-anchor neutral handling, and strict unknown-key config validation while preserving the 35-column schema.
-  - Summary: Kept Startpage calm with elevated details; aligned Screener’s 10-column overview, both timing badges, and five empirical quantile bands. Verified `uv run just verify` (382 passed).
+  - Summary: Added configurable Elevated anchors (P65/P35 defaults), 1.15x curated buffers, zero-width band support when Fair equals Elevated, and strict unknown-key config validation while preserving the 35-column schema.
+  - Summary: Kept Startpage calm with elevated details; aligned Screener’s 10-column overview, both timing badges, and five empirical quantile bands. Verified `uv run just verify`.
 
 - [ ] **PR 8: Reverse DCF FCF Yields, Strict EUR Targets & Scenario A vs. B**
   - Affected: `src/app/pages/06_Reverse_DCF_Simulation.py`, `src/app/logic/dcf.py`, `src/app/views/dcf.py`, `tests/test_dcf.py`, `README.md`

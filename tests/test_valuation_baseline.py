@@ -588,27 +588,87 @@ def test_sparse_and_tied_model_bands_are_neutral() -> None:
 
 
 @pytest.mark.parametrize(
-    ("metric", "quantiles"),
+    ("metric", "sorted_values", "current", "quantiles", "expected"),
     [
-        ("pe_ratio", {"pe_fair_quantile": 0.50, "pe_elevated_quantile": 0.50}),
-        ("fcf_yield", {"fcf_fair_quantile": 0.50, "fcf_elevated_quantile": 0.50}),
+        (
+            "pe_ratio",
+            [10.0, 11.0, 12.0, 13.0, 14.0, 18.0, 18.0, 20.0, 22.0, 25.0, 30.0, 35.0],
+            18.0,
+            {"pe_fair_quantile": 0.50, "pe_elevated_quantile": 0.50},
+            "fair",
+        ),
+        (
+            "pe_ratio",
+            [10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 20.0, 20.0, 25.0, 30.0, 36.0],
+            36.0,
+            {"pe_fair_quantile": 0.50, "pe_elevated_quantile": 0.50},
+            "outside",
+        ),
+        (
+            "fcf_yield",
+            [0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.06, 0.07, 0.08, 0.09, 0.10, 0.11],
+            0.06,
+            {"fcf_fair_quantile": 0.50, "fcf_elevated_quantile": 0.50},
+            "fair",
+        ),
+        (
+            "fcf_yield",
+            [0.01, 0.02, 0.03, 0.04, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09, 0.10, 0.11],
+            0.01,
+            {"fcf_fair_quantile": 0.50, "fcf_elevated_quantile": 0.50},
+            "outside",
+        ),
     ],
 )
-def test_tied_fair_and_elevated_anchors_are_neutral(
-    metric: str, quantiles: dict[str, float]
+def test_equal_fair_and_elevated_quantiles_allow_zero_width_band(
+    metric: str,
+    sorted_values: list[float],
+    current: float,
+    quantiles: dict[str, float],
+    expected: str,
 ) -> None:
-    prices = history(
-        [float(value) for value in range(10, 33, 2)],
-        TWELVE_MONTHS,
-        TWELVE_REPORTS,
-        [value / 100 for value in range(1, 13)],
-    )
+    prices = history_with_current(sorted_values, current, metric=metric)
 
-    row = baseline_row(prices, metric, **quantiles)
+    baselines = ValuationBaselineEngine().calculate(prices, **quantiles)
+    row = baselines.filter(pl.col("metric") == metric).row(0, named=True)
+    reference = reliable_model_references(baselines, metric)
 
-    assert row["model_reliable"] is False
-    assert row["status"] == "neutral"
-    assert "tied_baseline" in row["diagnostic_flags"]
+    assert row["model_reliable"] is True
+    assert row["model_fair"] == pytest.approx(row["p50"])
+    assert "tied_baseline" not in row["diagnostic_flags"]
+    assert row["status"] == expected
+    assert reference.height == 1
+    assert reference["model_p50"].item() == pytest.approx(row["p50"])
+
+
+@pytest.mark.parametrize(
+    ("metric", "sorted_values", "current"),
+    [
+        (
+            "pe_ratio",
+            [10.0, 11.0, 12.0, 13.0, 14.0, 20.0, 20.0, 20.0, 20.0, 25.0, 30.0, 35.0],
+            20.0,
+        ),
+        (
+            "fcf_yield",
+            [0.01, 0.02, 0.03, 0.04, 0.04, 0.04, 0.04, 0.07, 0.08, 0.09, 0.10, 0.11],
+            0.04,
+        ),
+    ],
+)
+def test_flat_fair_and_elevated_plateau_preserves_model_p50(
+    metric: str, sorted_values: list[float], current: float
+) -> None:
+    prices = history_with_current(sorted_values, current, metric=metric)
+
+    baselines = ValuationBaselineEngine().calculate(prices)
+    row = baselines.filter(pl.col("metric") == metric).row(0, named=True)
+
+    assert row["model_fair"] == pytest.approx(row["p50"])
+    assert row["model_reliable"] is True
+    assert "tied_baseline" not in row["diagnostic_flags"]
+    assert row["status"] == "fair"
+    assert reliable_model_references(baselines, metric).height == 1
 
 
 def test_reliable_model_references_gate_p50_and_ignore_curated_anchors() -> None:
