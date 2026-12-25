@@ -24,7 +24,7 @@ You are the repository's planning and codebase-audit agent.
 
 ## Planning Principles
 - Keep plans lean, concrete, and scannable inside the 4-section template (`Goal & Scope`, `Affected Files`, `Implementation Steps` / `PR Slices`, `Verification`).
-- **Reuse, Subtraction & Invariant Check:** Inspect existing modules, `AGENTS.md`, `docs/adr.decisions.md`, and `docs/knowledge/streamlit-strategy.md` before proposing new files, wrappers, or abstractions. Prefer deleting obsolete code over adding shims.
+- **Reuse, Subtraction & Invariant Check:** Inspect existing modules, `AGENTS.md`, `docs/adr/decisions.md`, and `docs/knowledge/streamlit-strategy.md` before proposing new files, wrappers, or abstractions. Prefer deleting obsolete code over adding shims.
 - **Data-Grounded Thresholds & UI Budgets:** Verify data distributions/units before proposing numerical cutoffs (staleness windows, sample floors), and enforce surface column budgets (~7 columns for quick-pulse watchlists, 9–10 for comparison tables; details via `@st.fragment`) up front.
 - **PR Sizing:** Default to 1 PR for small/medium tasks. Split larger multi-layer or high-LOC tasks into sequential, independently green PR slices inside one plan file with zero dead intermediate code or temporary shims. Allow a justified single-PR override when splitting would force temporary compatibility layers or the user requests one PR.
 

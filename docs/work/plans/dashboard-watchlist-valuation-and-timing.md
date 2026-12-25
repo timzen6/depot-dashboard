@@ -31,6 +31,7 @@ No file deletions or migration scripts. The scoring experiment has no production
 
 ## 3. Implementation Steps & Checkpoints
 
+
 1. **Build the shared three-part valuation baseline** (`src/analysis/valuation_baseline.py`, `src/analysis/metrics.py`, `src/app/logic/data_loader.py`, landing-page config).
 
    - **Quantiles:** For each ticker and metric, use the last trading observation in each available month up to the as-of date, over at most five years. Publish P20/P35/P50/P65/P80, observation count, dates, and distinct underlying report count. Use finite, positive P/E and finite signed FCF yields on valid price/share inputs. Start with P20/P50 as Good/Fair for P/E (lower is better), P80/P50 for FCF yield (higher is better); expose the full spread in tooltips/details. Zero or negative FCF yield can be shown as data but must not earn a favorable status. Surface sparse/tied bands without forcing a color signal.
