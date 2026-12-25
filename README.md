@@ -35,7 +35,7 @@ Dealing with mechanical fair-value estimates and inconsistent reference windows 
 * **Consumer Contract:** Screener, Asset Detail, Reverse DCF, and LLM exports use the reliable model P50; sparse, tied, or invalid history leaves the descriptive median unavailable. Curated Good/Fair anchors never replace that model median, and legacy `_ttm` export keys may reflect annual fallback. Mechanical fair value and Upside are not used.
 
 ### 3. Reverse DCF Scenarios & Strict EUR Targets 💶
-* **Scenario Comparison:** Single Scenario, Sensitivity Matrix, and independent Scenario A vs. B controls compare native and strict-EUR value per share, Implied P/E, both Year-1 FCF yields, and terminal-value share.
+* **Scenario Comparison:** Single Scenario and Sensitivity Matrix retain native-currency analysis; independent Scenario A vs. B controls compare native and strict-EUR value per share, Implied P/E, both Year-1 FCF yields, and terminal-value share.
 * **Provenance & FX Gaps:** Observed TTM/annual and separate annual FCF yields stay currency-comparable; EUR current-price and DCF targets show `N/A` with the explicit reason when FX rates are missing, stale, or unsupported.
 
 ### 4. Strict Schema Validation (The Gatekeeper) 🛡️

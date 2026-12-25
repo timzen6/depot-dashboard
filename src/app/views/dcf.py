@@ -69,13 +69,19 @@ def _format_eur(value: float | None) -> str:
     return f"{value:,.2f} €" if value is not None and math.isfinite(value) else "N/A"
 
 
+def _format_native(value: float | None, currency_symbol: str = "") -> str:
+    if value is None or not math.isfinite(value):
+        return "N/A"
+    return f"{value:.2f} {currency_symbol}".strip()
+
+
 def _strict_eur(
-    amount: float,
+    amount: float | None,
     source_currency: str | None,
     on_date: date | None,
     fx_engine: FXEngine,
 ) -> tuple[float | None, str | None]:
-    if not math.isfinite(amount):
+    if amount is None or not math.isfinite(amount):
         return None, "invalid native amount for EUR conversion"
     return fx_engine.convert_amount(
         amount=amount,
@@ -222,12 +228,13 @@ def display_dcf_result(result: DCFResult, data: CurrentStockData, fx_engine: FXE
         result.total_value_per_share / data.current_price - 1
         if logic.currencies_comparable(data.currency, data.price_currency)
         and _finite_positive(data.current_price) is not None
+        and result.total_value_per_share is not None
         and math.isfinite(result.total_value_per_share)
         else None
     )
     st.metric(
         "Value per Share (native)",
-        f"{result.total_value_per_share:.2f} {currency_symbol}",
+        _format_native(result.total_value_per_share, currency_symbol),
         delta=(
             f"{value_premium:+.1%} vs. current {data.current_price:.2f} {price_currency_symbol}"
             if value_premium is not None
@@ -253,19 +260,22 @@ def display_dcf_result(result: DCFResult, data: CurrentStockData, fx_engine: FXE
     # FCF PV + Terminal Value = Value per Share
     metric_col1, metric_col2, metric_col3 = st.columns(3)
     with metric_col1:
-        st.metric("FCF PV per Share", f"{result.pv_fcf_per_share:.2f} {currency_symbol}")
+        st.metric("FCF PV per Share", _format_native(result.pv_fcf_per_share, currency_symbol))
     with metric_col2:
         st.metric(
             "Terminal Value per Share",
-            f"{result.terminal_value_per_share:.2f} {currency_symbol}",
+            _format_native(result.terminal_value_per_share, currency_symbol),
         )
     with metric_col3:
         st.metric("Total Company Value", f"{result.total_value / 1e9:.2f}B {currency_symbol}")
 
     # Percentage of the total value that sits in the terminal value
-    badge_color, badge_label = tv_share_status(result.tv_share)
-    st.metric("Terminal Value Share", f"{result.tv_share:.1%}")
-    st.markdown(f":{badge_color}[**{badge_label}**]")
+    if result.tv_share is None:
+        st.metric("Terminal Value Share", "N/A")
+    else:
+        badge_color, badge_label = tv_share_status(result.tv_share)
+        st.metric("Terminal Value Share", f"{result.tv_share:.1%}")
+        st.markdown(f":{badge_color}[**{badge_label}**]")
 
 
 def display_scenario_comparison(
@@ -290,7 +300,7 @@ def display_scenario_comparison(
             st.markdown(f"### {label}")
             st.metric(
                 f"{label} Value per Share (native)",
-                f"{result.total_value_per_share:.2f} {currency_symbol}",
+                _format_native(result.total_value_per_share, currency_symbol),
             )
             st.metric(f"{label} DCF Value per Share (EUR)", _format_eur(value_eur))
             if value_fx_reason:
@@ -347,18 +357,23 @@ def display_terminal_pe_check(result: DCFResult, data: CurrentStockData) -> None
         st.markdown("\n\n".join(pe_check.messages))
 
 
-def display_value_distribution(data: CurrentStockData, inputs: DCFInputs, tv_share: float) -> None:
+def display_value_distribution(
+    data: CurrentStockData, inputs: DCFInputs, tv_share: float | None
+) -> None:
     """Value distribution chart: discounted FCF per share + discounted terminal value.
 
     The terminal bar usually dwarfs the 10 yearly bars, so the granularity selector
     offers stacked 5-year buckets (per-year segments stay visible) or a terminal-free
     per-year view where the yearly nuances get the full y-axis.
     """
+    st.subheader("Annual Value Distribution")
     distribution = logic.compute_value_distribution(data, inputs)
+    if distribution.is_empty() or tv_share is None:
+        st.info("Value distribution unavailable: check diluted shares and total value.")
+        return
     badge_color, _ = tv_share_status(tv_share)
     tv_color = {"red": Colors.red, "orange": Colors.yellow, "green": Colors.green}[badge_color]
 
-    st.subheader("Annual Value Distribution")
     granularity = (
         st.segmented_control(
             "Granularity",
@@ -465,14 +480,14 @@ def display_dcf_matrix(
         for j, _ in enumerate(scenario_col):
             cell = data.filter((pl.col("row_id") == i) & (pl.col("col_id") == j)).row(0, named=True)
             with cols[j + 1]:
-                st.metric("", f"{cell['value_per_share']:.2f}")
-                st.caption(f"PE: {cell['implied_pe']:.1f}")
+                st.metric("", _format_native(cell["value_per_share"]))
+                st.caption(f"PE: {_format_multiple(cell['implied_pe'])}")
 
 
 def display_input_form(
     data: CurrentStockData,
     *,
-    key_prefix: str = "single",
+    key_prefix: str,
     heading: str = "DCF Simulation Inputs",
 ) -> DCFInputs:
     st.subheader(heading)

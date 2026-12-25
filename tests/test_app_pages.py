@@ -697,6 +697,25 @@ def test_reverse_dcf_invalid_model_median_renders_na(
     )
 
 
+def test_reverse_dcf_invalid_shares_and_eps_render_unavailable(
+    mock_app_data: AppHarness,
+) -> None:
+    mock_app_data.data.fundamentals = mock_app_data.data.fundamentals.with_columns(
+        pl.lit(0.0).alias("diluted_average_shares"),
+        pl.lit(0.0).alias("diluted_eps"),
+    )
+    use_single_holding(mock_app_data)
+
+    at = run_page("pages/06_Reverse_DCF_Simulation.py", selected_stock="TEST")
+
+    assert metric_value(at, "Value per Share (native)") == "N/A"
+    assert metric_value(at, "Implied P/E") == "N/A"
+    assert metric_value(at, "Scenario A Value per Share (native)") == "N/A"
+    assert metric_value(at, "Scenario B Value per Share (native)") == "N/A"
+    assert any("Value distribution unavailable" in info.value for info in at.info)
+    assert any(caption.value == "PE: N/A" for caption in at.caption)
+
+
 def test_reverse_dcf_scenario_a_b_parity_and_widget_isolation(
     mock_app_data: AppHarness,
 ) -> None:
@@ -714,8 +733,8 @@ def test_reverse_dcf_scenario_a_b_parity_and_widget_isolation(
     for suffix in metric_suffixes:
         assert metric_value(at, f"Scenario A {suffix}") == metric_value(at, f"Scenario B {suffix}")
     assert metric_value(at, "Scenario A DCF Value per Share (EUR)") != "N/A"
-    growth_widget_a = "scenario_a_growth_5y"
-    growth_widget_b = "scenario_b_growth_5y"
+    growth_widget_a = "scenario_a_TEST_growth_5y"
+    growth_widget_b = "scenario_b_TEST_growth_5y"
     scenario_b_growth = at.slider(key=growth_widget_b).value
     scenario_b_native = metric_value(at, "Scenario B Value per Share (native)")
     scenario_a_native = metric_value(at, "Scenario A Value per Share (native)")
@@ -726,6 +745,36 @@ def test_reverse_dcf_scenario_a_b_parity_and_widget_isolation(
     assert at.slider(key=growth_widget_b).value == scenario_b_growth
     assert metric_value(at, "Scenario B Value per Share (native)") == scenario_b_native
     assert metric_value(at, "Scenario A Value per Share (native)") != scenario_a_native
+
+
+def test_reverse_dcf_form_defaults_are_scoped_to_selected_ticker(
+    mock_app_data: AppHarness,
+) -> None:
+    second_fundamentals = mock_app_data.data.fundamentals.with_columns(
+        pl.lit("Z_NEGATIVE").alias("ticker"),
+        pl.lit("AUD").alias("currency"),
+        pl.lit(0.25).alias("net_profit_margin"),
+        pl.lit(0.20).alias("revenue_growth"),
+        pl.lit(0.80).alias("cash_conversion_ratio"),
+    )
+    mock_app_data.data.fundamentals = pl.concat(
+        [mock_app_data.data.fundamentals, second_fundamentals]
+    )
+    at = run_page("pages/06_Reverse_DCF_Simulation.py", selected_stock="TEST")
+    for prefix in ("single_TEST", "scenario_a_TEST", "scenario_b_TEST"):
+        margin_widget = f"{prefix}_margin_constant"
+        at.slider(key=margin_widget).set_value(33.0).run()
+        assert_clean(at)
+
+    at.session_state["dcf_stock_selection_selected_tickers"] = ["Z_NEGATIVE"]
+    at.run()
+
+    assert_clean(at)
+    for prefix in ("single_Z_NEGATIVE", "scenario_a_Z_NEGATIVE", "scenario_b_Z_NEGATIVE"):
+        assert at.slider(key=f"{prefix}_margin_constant").value == 25.0
+        assert at.slider(key=f"{prefix}_growth_5y").value == 20.0
+        assert at.slider(key=f"{prefix}_cc_constant").value == 80.0
+        assert at.slider(key=f"{prefix}_terminal_pe").value == 20
 
 
 def test_reverse_dcf_unsupported_fx_preserves_native_targets_and_explains_na(

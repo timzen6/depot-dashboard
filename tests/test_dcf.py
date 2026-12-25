@@ -21,6 +21,7 @@ from src.app.logic.dcf import (
     PRICE_COLS,
     CurrentStockData,
     DCFInputs,
+    DCFScenario,
     _project_cashflows,
     cc_soft_cap_warning,
     check_terminal_pe,
@@ -28,6 +29,7 @@ from src.app.logic.dcf import (
     currencies_comparable,
     extract_data,
     run_dcf_simulation,
+    run_sensitivity_analysis,
     stack_value_distribution,
 )
 from src.app.views.dcf import _format_model_median_pe, _strict_eur, _terminal_pe_default
@@ -660,6 +662,24 @@ def test_gbp_pence_mismatch_preserves_native_math_but_disables_yields() -> None:
     assert result.pv_fcf_total == pytest.approx(reference.pv_fcf_total)
 
 
+def test_blank_currencies_disable_observed_annual_and_forward_yields() -> None:
+    assert not currencies_comparable("", " ")
+    assert not currencies_comparable("USD", " ")
+    dashboard = make_extract_dashboard(make_baseline())
+    dashboard.prices = dashboard.prices.with_columns(
+        pl.lit(" ").alias("currency"),
+        pl.lit("\t").alias("fcf_currency"),
+    )
+    dashboard.fundamentals = dashboard.fundamentals.with_columns(pl.lit("").alias("currency"))
+    data = extract_data("TEST", dashboard)
+
+    result = run_dcf_simulation(data, make_inputs())
+
+    assert data.observed_fcf_yield is None
+    assert data.annual_fcf_yield is None
+    assert result.forward_fcf_yield_y1 is None
+
+
 @pytest.mark.parametrize("value", [None, 0.0, -1.0, float("nan"), float("inf")])
 @pytest.mark.parametrize("column", ["fcf", "fcf_shares", "close"])
 def test_extract_data_observed_fcf_yield_guards_invalid_inputs(
@@ -742,13 +762,58 @@ def test_implied_fcf_yield_guards_zero_and_negative_dcf_value() -> None:
     assert zero.implied_fcf_yield_y1 is None
     assert negative.total_value_per_share < 0.0
     assert negative.implied_fcf_yield_y1 is None
+    assert negative.tv_share is None
 
 
 def test_implied_fcf_yield_guards_non_finite_dcf_value() -> None:
     result = run_dcf_simulation(make_stock_data(), make_inputs(terminal_pe=float("inf")))
 
-    assert math.isinf(result.total_value_per_share)
+    assert math.isinf(result.total_value)
+    assert result.total_value_per_share is None
     assert result.implied_fcf_yield_y1 is None
+    assert result.tv_share is None
+
+
+@pytest.mark.parametrize("shares", [None, 0.0, -1.0, float("nan"), float("inf")])
+def test_invalid_shares_make_per_share_metrics_unavailable_without_changing_totals(
+    shares: float | None,
+) -> None:
+    data = make_stock_data(diluted_average_shares=shares)
+    reference = run_dcf_simulation(make_stock_data(), make_inputs())
+
+    result = run_dcf_simulation(data, make_inputs())
+    distribution = compute_value_distribution(data, make_inputs())
+
+    assert result.total_value == pytest.approx(reference.total_value)
+    assert result.terminal_value == pytest.approx(reference.terminal_value)
+    assert result.total_value_per_share is None
+    assert result.terminal_value_per_share is None
+    assert result.pv_fcf_per_share is None
+    assert result.fcf_year_1_per_share is None
+    assert result.implied_fcf_yield_y1 is None
+    assert result.forward_fcf_yield_y1 is None
+    assert result.implied_pe is None
+    assert result.tv_share == pytest.approx(reference.tv_share)
+    assert distribution.is_empty()
+    assert distribution.columns == ["year", "value_per_share", "label", "is_terminal"]
+
+
+def test_sensitivity_analysis_uses_guarded_implied_pe() -> None:
+    base_inputs = {
+        "projected_margin_5y": 0.12,
+        "projected_margin_10y": 0.12,
+        "discount_rate": 0.10,
+        "terminal_pe": 20.0,
+        "constant_cc": 1.0,
+    }
+    growth_5y = DCFScenario({"projected_growth_5y": [0.08]})
+    growth_10y = DCFScenario({"projected_growth_10y": [0.06]})
+
+    result = run_sensitivity_analysis(
+        make_stock_data(earnings_per_share=0.0), base_inputs, growth_5y, growth_10y
+    )
+
+    assert result["implied_pe"].to_list() == [None]
 
 
 # ---------------------------------------------------------------------------

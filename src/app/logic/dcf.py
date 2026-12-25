@@ -50,18 +50,18 @@ class TerminalPECheck:
 
 @dataclass
 class DCFResult:
-    # Legacy fields (kept first, unchanged — backward compatible for downstream readers)
+    # Native-currency company values and guarded per-share metrics
     n_year: int
     total_value: float
-    total_value_per_share: float
+    total_value_per_share: float | None
     terminal_value: float
-    terminal_value_per_share: float
+    terminal_value_per_share: float | None
     # Enriched guardrail payload (Issue #84)
     pv_fcf_total: float  # sum of discounted FCFs, years 1-10
-    pv_fcf_per_share: float  # pv_fcf_total / diluted_average_shares
-    tv_share: float  # terminal_value / total_value (0.0 if total_value == 0)
+    pv_fcf_per_share: float | None  # pv_fcf_total / diluted_average_shares
+    tv_share: float | None  # 0.0 at zero total value; None when undefined
     terminal_pe_check: TerminalPECheck
-    fcf_year_1_per_share: float
+    fcf_year_1_per_share: float | None
     implied_fcf_yield_y1: float | None
     forward_fcf_yield_y1: float | None
     implied_pe: float | None
@@ -75,7 +75,7 @@ class CurrentStockData:
     net_income: float
     earnings_per_share: float
     free_cash_flow: float
-    diluted_average_shares: float
+    diluted_average_shares: float | None
     profit_margin: float
     revenue_growth: float
     mean_revenue_growth: float
@@ -178,7 +178,11 @@ def _safe_ratio(numerator: float | None, denominator: float | None) -> float | N
 def currencies_comparable(left: str | None, right: str | None) -> bool:
     if left is None or right is None:
         return False
-    return left.strip() == right.strip()
+    normalized_left = left.strip()
+    normalized_right = right.strip()
+    if not normalized_left or not normalized_right:
+        return False
+    return normalized_left == normalized_right
 
 
 def _observed_fcf_yield(
@@ -337,9 +341,10 @@ def run_dcf_simulation(data: CurrentStockData, inputs: DCFInputs) -> DCFResult:
     terminal_value = _compute_terminal_value(df_dcf, inputs)
 
     total_value = pv_fcf_total + terminal_value
-    total_value_per_share = total_value / data.diluted_average_shares
-    tv_share = terminal_value / total_value if total_value != 0 else 0.0
-    fcf_year_1_per_share = df_dcf.select(pl.col("fcf").first()).item() / data.diluted_average_shares
+    shares = data.diluted_average_shares
+    total_value_per_share = _safe_ratio(total_value, shares)
+    tv_share = 0.0 if total_value == 0 else _safe_ratio(terminal_value, total_value)
+    fcf_year_1_per_share = _safe_ratio(df_dcf.select(pl.col("fcf").first()).item(), shares)
     implied_fcf_yield_y1 = _safe_ratio(fcf_year_1_per_share, total_value_per_share)
     forward_fcf_yield_y1 = (
         _safe_ratio(fcf_year_1_per_share, data.current_price)
@@ -361,9 +366,9 @@ def run_dcf_simulation(data: CurrentStockData, inputs: DCFInputs) -> DCFResult:
         total_value=total_value,
         total_value_per_share=total_value_per_share,
         terminal_value=terminal_value,
-        terminal_value_per_share=terminal_value / data.diluted_average_shares,
+        terminal_value_per_share=_safe_ratio(terminal_value, shares),
         pv_fcf_total=pv_fcf_total,
-        pv_fcf_per_share=pv_fcf_total / data.diluted_average_shares,
+        pv_fcf_per_share=_safe_ratio(pv_fcf_total, shares),
         tv_share=tv_share,
         terminal_pe_check=pe_check,
         fcf_year_1_per_share=fcf_year_1_per_share,
@@ -510,14 +515,25 @@ def cc_soft_cap_warning(inputs: DCFInputs) -> str | None:
 def compute_value_distribution(data: CurrentStockData, inputs: DCFInputs) -> pl.DataFrame:
     """11 bars: discounted FCF per share (Years 1-10) + discounted TV per share (bar 11).
 
-    The sum of `value_per_share` equals `DCFResult.total_value_per_share`.
+    The sum of `value_per_share` equals `DCFResult.total_value_per_share` for valid inputs.
+    Invalid share counts return an empty frame with the same schema.
     """
+    shares = _finite_positive(data.diluted_average_shares)
+    if shares is None:
+        return pl.DataFrame(
+            schema={
+                "year": pl.Int64,
+                "value_per_share": pl.Float64,
+                "label": pl.String,
+                "is_terminal": pl.Boolean,
+            }
+        )
     df_dcf = _project_cashflows(data, inputs)
-    tv_per_share = _compute_terminal_value(df_dcf, inputs) / data.diluted_average_shares
+    tv_per_share = _safe_ratio(_compute_terminal_value(df_dcf, inputs), shares)
 
     fcf_bars = df_dcf.select(
         pl.col("year"),
-        (pl.col("discounted_fcf") / data.diluted_average_shares).alias("value_per_share"),
+        (pl.col("discounted_fcf") / shares).alias("value_per_share"),
     ).with_columns(
         pl.format("Year {}", pl.col("year")).alias("label"),
         pl.lit(False).alias("is_terminal"),
@@ -580,7 +596,7 @@ def run_sensitivity_analysis(
                     "row_id": i,
                     "col_id": j,
                     "value_per_share": result.total_value_per_share,
-                    "implied_pe": result.total_value_per_share / data.earnings_per_share,
+                    "implied_pe": result.implied_pe,
                 }
             )
     df_scenarios = pl.DataFrame(scenarios)

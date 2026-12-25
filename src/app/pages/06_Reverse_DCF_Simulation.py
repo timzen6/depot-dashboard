@@ -41,7 +41,7 @@ if selected_tickers:
     with tab1:
         input_col, result_col = st.columns([3, 2])
         with input_col:
-            inputs = dcf_view.display_input_form(data)
+            inputs = dcf_view.display_input_form(data, key_prefix=f"single_{ticker}")
         result = logic.run_dcf_simulation(data, inputs)
         with result_col:
             dcf_view.display_dcf_result(result, data, fx_engine)
@@ -66,11 +66,11 @@ if selected_tickers:
         scenario_a_col, scenario_b_col = st.columns(2)
         with scenario_a_col:
             inputs_a = dcf_view.display_input_form(
-                data, key_prefix="scenario_a", heading="Scenario A Inputs"
+                data, key_prefix=f"scenario_a_{ticker}", heading="Scenario A Inputs"
             )
         with scenario_b_col:
             inputs_b = dcf_view.display_input_form(
-                data, key_prefix="scenario_b", heading="Scenario B Inputs"
+                data, key_prefix=f"scenario_b_{ticker}", heading="Scenario B Inputs"
             )
         result_a = logic.run_dcf_simulation(data, inputs_a)
         result_b = logic.run_dcf_simulation(data, inputs_b)

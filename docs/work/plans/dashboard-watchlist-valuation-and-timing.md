@@ -49,7 +49,7 @@ Replace mechanical fair-value/upside heuristics with provenance-aware historical
 
 - [x] **PR 8: Reverse DCF FCF Yields, Strict EUR Targets & Scenario A vs. B** *(Issue #141)*
   - Summary: Added provenance-aware observed and Year-1 FCF yields with currency/input guards, strict EUR current-price and DCF targets with explicit FX reasons, and independent Scenario A vs. B controls alongside Single Scenario and Sensitivity Matrix.
-  - Verified: `uv run just verify` (427 tests), including exact formulas, invalid medians, supported/unsupported FX, native-math invariance, Scenario A/B parity, and widget isolation.
+  - Verified: `uv run just verify` (442 tests), including exact formulas, invalid medians and denominators, blank/`GBp` currency guards, supported/unsupported FX, native-math invariance, Scenario A/B parity, and ticker-scoped widget isolation.
 
 - [ ] **PR 9 (Optional): Exploratory Offline Quality Space & Archetype Clustering**
   - Affected: `experiments/quality_space_exploration.py`, `docs/work/audits/<YYYY-MM-DD>-quality-space-audit.md`
