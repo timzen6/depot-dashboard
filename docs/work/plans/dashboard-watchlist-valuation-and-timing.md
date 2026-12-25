@@ -265,7 +265,7 @@ uv run just app
 
 ### Feature 5 — Unified Screener watch/buylist (2026-12-25)
 
-**Status:** Implemented and verified on `feat/135-unified-screener-watchlist`. Issue: [#135](https://github.com/timzen6/depot-dashboard/issues/135). Draft PR pending review and merge.
+**Status:** Implemented and verified on `feat/135-unified-screener-watchlist`. Issue: [#135](https://github.com/timzen6/depot-dashboard/issues/135). Draft PR [#136](https://github.com/timzen6/depot-dashboard/pull/136) is pending review and merge.
 
 - The comparison shows strict EUR price, current P/E and FCF yield with shared baseline status colors, ROCE, and timing badges with a text legend. Explicit comparison selections reveal payout/FCF, cash conversion, net debt/EBIT, 30-session EUR sparklines, and the existing historical charts. Non-positive FCF or EBIT leaves the corresponding ratio unavailable.
 - Screener and Entry use the same latest timing snapshot. The SMA200 percentile uses each ticker's latest session to anchor a three-year window and requires at least 100 valid distances with variation. Tactical Z requires 50 valid local closes and nonzero volatility. The timing snapshot runs without limit-order computations; EUR conversion leaves all timing values unchanged.
@@ -306,4 +306,4 @@ uv run just app
 
 ### Next step
 
-After the Feature 5 PR is merged, start Feature 6 (Reverse DCF enhancement) from a freshly fetched `origin/main`, using the one-feature issue/branch/draft-PR workflow and section 3 step 6.
+After PR [#136](https://github.com/timzen6/depot-dashboard/pull/136) is merged, start Feature 6 (Reverse DCF enhancement) from a freshly fetched `origin/main`, using the one-feature issue/branch/draft-PR workflow and section 3 step 6.
