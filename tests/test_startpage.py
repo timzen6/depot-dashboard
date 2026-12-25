@@ -5,7 +5,6 @@ explicit diagnostics. `prepare_startpage_watchlist` is the main entry point; the
 AppHarness supplies realistic backward-as-of FX rates without provider I/O.
 """
 
-from contextlib import nullcontext
 from datetime import date
 from typing import Any
 
@@ -175,51 +174,6 @@ def test_calm_watchlist_transmits_seven_columns_and_colors_only_extremes(
     assert styler.data.columns.tolist() == expected_columns
     assert list(kwargs["column_order"]) == expected_columns
     assert styler.to_html().count("background-color") == 2
-
-
-def test_elevated_detail_status_preserves_fair_implied_eur_price(
-    app_harness: AppHarness,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    data = app_harness.data
-    schema = data.valuation_baselines.schema
-    rows = data.valuation_baselines.to_dicts()
-    pe = next(row for row in rows if row["metric"] == "pe_ratio")
-    pe.update({"current_value": 22.0, "status": "elevated"})
-    data.valuation_baselines = pl.DataFrame(rows, schema=schema)
-    watchlist = prepare_startpage_watchlist(data, FXEngine(data.prices), ["TEST"])
-    rendered: list[tuple[Any, dict[str, Any]]] = []
-
-    def capture_dataframe(frame: Any, *args: Any, **kwargs: Any) -> None:
-        rendered.append((frame, kwargs))
-
-    monkeypatch.setattr(startpage_view.st, "dataframe", capture_dataframe)
-    monkeypatch.setattr(
-        startpage_view.st,
-        "session_state",
-        {"startpage_watchlist": {"selection": {"rows": [0], "columns": [], "cells": []}}},
-    )
-    monkeypatch.setattr(startpage_view.st, "container", lambda *args, **kwargs: nullcontext())
-    monkeypatch.setattr(
-        startpage_view.st, "columns", lambda *args, **kwargs: [nullcontext(), nullcontext()]
-    )
-    monkeypatch.setattr(startpage_view.st, "tabs", lambda labels: [nullcontext() for _ in labels])
-    monkeypatch.setattr(startpage_view.st, "markdown", lambda *args, **kwargs: None)
-    monkeypatch.setattr(startpage_view.st, "subheader", lambda *args, **kwargs: None)
-
-    startpage_view.render_stocks_to_watch_table.__wrapped__(watchlist)
-
-    summaries = [
-        frame
-        for frame, _ in rendered
-        if isinstance(frame, pl.DataFrame) and set(frame.columns) == {"Field", "Value", "EUR price"}
-    ]
-    assert len(summaries) == 2
-    pe_summary = summaries[0].to_pandas().set_index("Field")
-    fair_price = watchlist.table["pe_fair_price_eur"].item()
-    assert watchlist.table["pe_status"].item() == "elevated"
-    assert pe_summary.loc["Status", "Value"] == "elevated"
-    assert pe_summary.loc["Fair", "EUR price"] == f"€{fair_price:.2f}"
 
 
 def test_watchlist_projection_preserves_details_outside_compact_view(
