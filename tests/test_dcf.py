@@ -25,6 +25,7 @@ from src.app.logic.dcf import (
     cc_soft_cap_warning,
     check_terminal_pe,
     compute_value_distribution,
+    currencies_comparable,
     extract_data,
     run_dcf_simulation,
     stack_value_distribution,
@@ -635,6 +636,30 @@ def test_extract_data_annual_fcf_yield_rejects_currency_mismatch() -> None:
     assert result.observed_fcf_yield == pytest.approx(120.0 / 100.0 / 50.0)
 
 
+def test_gbp_pence_mismatch_preserves_native_math_but_disables_yields() -> None:
+    assert not currencies_comparable("GBP", "GBp")
+    dashboard = make_extract_dashboard(make_baseline())
+    dashboard.prices = dashboard.prices.with_columns(
+        pl.lit("GBp").alias("currency"),
+        pl.lit("GBP").alias("fcf_currency"),
+    )
+    dashboard.fundamentals = dashboard.fundamentals.with_columns(pl.lit("GBP").alias("currency"))
+    data = extract_data("TEST", dashboard)
+
+    result = run_dcf_simulation(data, make_inputs())
+    reference = run_dcf_simulation(
+        make_stock_data(currency="GBP", price_currency="GBP"), make_inputs()
+    )
+
+    assert data.observed_fcf_yield is None
+    assert data.annual_fcf_yield is None
+    assert result.forward_fcf_yield_y1 is None
+    assert result.total_value == pytest.approx(reference.total_value)
+    assert result.total_value_per_share == pytest.approx(reference.total_value_per_share)
+    assert result.terminal_value == pytest.approx(reference.terminal_value)
+    assert result.pv_fcf_total == pytest.approx(reference.pv_fcf_total)
+
+
 @pytest.mark.parametrize("value", [None, 0.0, -1.0, float("nan"), float("inf")])
 @pytest.mark.parametrize("column", ["fcf", "fcf_shares", "close"])
 def test_extract_data_observed_fcf_yield_guards_invalid_inputs(
@@ -645,20 +670,29 @@ def test_extract_data_observed_fcf_yield_guards_invalid_inputs(
 
     result = extract_data("TEST", dashboard)
 
-    assert result.observed_fcf_yield is None
+    if column == "fcf" and value is not None and math.isfinite(value):
+        assert result.observed_fcf_yield == pytest.approx(value / 100.0 / 50.0)
+    else:
+        assert result.observed_fcf_yield is None
 
 
 @pytest.mark.parametrize("value", [None, 0.0, -1.0, float("nan"), float("inf")])
-@pytest.mark.parametrize("column", ["free_cash_flow", "diluted_average_shares"])
+@pytest.mark.parametrize("column", ["free_cash_flow", "diluted_average_shares", "close"])
 def test_extract_data_annual_fcf_yield_guards_invalid_inputs(
     column: str, value: float | None
 ) -> None:
     dashboard = make_extract_dashboard(make_baseline())
-    dashboard.fundamentals = dashboard.fundamentals.with_columns(pl.lit(value).alias(column))
+    if column == "close":
+        dashboard.prices = dashboard.prices.with_columns(pl.lit(value).alias(column))
+    else:
+        dashboard.fundamentals = dashboard.fundamentals.with_columns(pl.lit(value).alias(column))
 
     result = extract_data("TEST", dashboard)
 
-    assert result.annual_fcf_yield is None
+    if column == "free_cash_flow" and value is not None and math.isfinite(value):
+        assert result.annual_fcf_yield == pytest.approx(value / 100.0 / 50.0)
+    else:
+        assert result.annual_fcf_yield is None
 
 
 def test_dcf_result_year_1_fcf_yield_formulas() -> None:

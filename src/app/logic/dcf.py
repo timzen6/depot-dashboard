@@ -178,17 +178,14 @@ def _safe_ratio(numerator: float | None, denominator: float | None) -> float | N
 def currencies_comparable(left: str | None, right: str | None) -> bool:
     if left is None or right is None:
         return False
-    return left.strip().upper() == right.strip().upper()
+    return left.strip() == right.strip()
 
 
 def _observed_fcf_yield(
     fcf: float | None, shares: float | None, price: float | None
 ) -> float | None:
-    if fcf is None or shares is None or price is None:
-        return None
-    if not all(math.isfinite(value) and value > 0 for value in (fcf, shares, price)):
-        return None
-    return fcf / shares / price
+    fcf_per_share = _safe_ratio(fcf, shares)
+    return _safe_ratio(fcf_per_share, price)
 
 
 def extract_data(ticker: str, data: DashboardData) -> CurrentStockData:
