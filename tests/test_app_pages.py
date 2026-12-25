@@ -186,6 +186,7 @@ def test_startpage_empty_watchlist_keeps_portfolio_and_earnings(
 def test_only_actionable_valuation_statuses_have_background_styling() -> None:
     assert valuation_status_style("neutral") == ""
     assert valuation_status_style("fair") == ""
+    assert valuation_status_style("elevated") == ""
     assert valuation_status_style(None) == ""
     assert valuation_status_style("good") != ""
     assert valuation_status_style("outside") != ""
@@ -259,15 +260,15 @@ def test_startpage_shows_curated_and_model_anchors_with_diagnostics(
             "model_good": 18.0,
             "model_fair": 22.0,
             "curated_good": 21.0,
-            "curated_fair": 26.0,
+            "curated_fair": 22.0,
             "curated_rationale": "Documented review",
             "curated_review_date": date(2026, 12, 1),
             "curated_expiry_date": date(2027, 12, 31),
             "curated_active": True,
             "good": 21.0,
-            "fair": 26.0,
+            "fair": 22.0,
             "anchor_source": "curated",
-            "status": "fair",
+            "status": "elevated",
             "diagnostic_flags": ["depressed_eps"],
         }
     )
@@ -295,8 +296,8 @@ def test_startpage_shows_curated_and_model_anchors_with_diagnostics(
         if set(dataframe.value.columns) == {"Field", "Value", "EUR price"}
     ]
     assert len(summaries) == 2
-    assert summaries[0]["Value"].tolist() == ["24.00", "21.00", "26.00", "curated", "fair"]
-    assert summaries[0]["EUR price"].tolist() == ["€118.76", "€103.92", "€128.66", "—", "—"]
+    assert summaries[0]["Value"].tolist() == ["24.00", "21.00", "22.00", "curated", "elevated"]
+    assert summaries[0]["EUR price"].tolist() == ["€118.76", "€103.92", "€108.86", "—", "—"]
     assert summaries[1]["Value"].tolist() == ["5.00%", "4.50%", "4.00%", "model", "neutral"]
     assert summaries[1]["EUR price"].tolist() == ["€118.76", "—", "—", "—", "—"]
     warnings = [warning.value for warning in at.warning]
@@ -311,7 +312,7 @@ def test_startpage_shows_curated_and_model_anchors_with_diagnostics(
     assert pe_details["pe_model_good"].tolist() == [18.0]
     assert pe_details["pe_model_fair"].tolist() == [22.0]
     assert pe_details["pe_curated_good"].tolist() == [21.0]
-    assert pe_details["pe_curated_fair"].tolist() == [26.0]
+    assert pe_details["pe_curated_fair"].tolist() == [22.0]
     assert pe_details["pe_curated_rationale"].tolist() == ["Documented review"]
 
 
@@ -388,10 +389,11 @@ def test_screener_sector_filter_and_clear(mock_app_data: AppHarness) -> None:
         "roce",
         "ebit_margin",
         "valuation_badge",
+        "tactical_badge",
     ]
-    assert "tactical_badge" not in stats_table.columns
+    assert stats_table["tactical_badge"].notna().all()
     assert not any("close_30d" in element.value.columns for element in at.dataframe)
-    assert any("Five colors" in caption.value for caption in at.caption)
+    assert any("Five empirical bands" in caption.value for caption in at.caption)
 
     clear_filters = next(button for button in at.button if button.label == "Clear Filters")
     clear_filters.click().run()
@@ -416,10 +418,11 @@ def test_screener_legend_explains_overview_then_optional_details(
         "model-only historical P50",
         "💰 Fwd P/E",
         "💎 ROCE / 💎 EBIT %",
-        "P20/P35/P50/P65/P80",
+        "(P35, P65] no fill",
         "💎 Deep Pullback (<10%)",
         "🔥 Overextended (≥90%)",
-        "⏱️ Tact. — 50-session tactical class",
+        "⏱️ Valuation Class — SMA200",
+        "⏱️ Tactical Class — 50-session Z-score",
         "🥶 Oversold (z ≤ -2)",
         "🌋 Overbought (z ≥ 2)",
         "💸 Payout",
@@ -435,20 +438,19 @@ def test_screener_selected_details_follow_tickers_across_filter_changes(
 ) -> None:
     at = run_page("pages/03_Stock_Screener.py")
     comparison = at.dataframe[1]
+    assert comparison.value["tactical_badge"].notna().all()
     chosen_row = comparison.value["name"].tolist().index("Negative Metrics Corp")
     select_dataframe_rows(at, comparison, [chosen_row])
 
     details = at.dataframe[2].value
     assert details.columns.tolist() == [
         "ticker",
-        "tactical_badge",
         "total_payout_ratio",
         "cash_conversion_ratio",
         "net_debt_to_ebit",
         "close_30d",
     ]
     assert details["ticker"].tolist() == ["Z_NEGATIVE"]
-    assert details["tactical_badge"].notna().all()
     assert len(details["close_30d"].iloc[0]) == 30
     assert pd.isna(details["close_30d"].iloc[0]).all()
     assert len(at.get("plotly_chart")) >= 4

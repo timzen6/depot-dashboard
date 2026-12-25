@@ -95,10 +95,10 @@ def test_report_table_uses_fixed_scroll_height(monkeypatch: pytest.MonkeyPatch) 
 def test_valuation_styler_transmits_only_visible_columns_and_applies_styles() -> None:
     frame = pd.DataFrame(
         {
-            "name": ["Good", "Fair", "Outside", "Neutral"],
-            "pe_ratio": [10.0, 20.0, 30.0, 40.0],
-            "pe_status": ["good", "fair", "outside", "neutral"],
-            "pe_good": [12.0, 12.0, 12.0, 12.0],
+            "name": ["Good", "Fair", "Elevated", "Outside", "Neutral"],
+            "pe_ratio": [10.0, 20.0, 25.0, 30.0, 40.0],
+            "pe_status": ["good", "fair", "elevated", "outside", "neutral"],
+            "pe_good": [12.0, 12.0, 12.0, 12.0, 12.0],
         }
     )
 

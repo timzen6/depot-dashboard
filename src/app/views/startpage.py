@@ -291,13 +291,13 @@ def render_stocks_to_watch_table(
                 "P/E",
                 format="%.2f",
                 width="small",
-                help="P/E details: Good/Fair EUR prices, source, and diagnostics.",
+                help="P/E details: Good/Fair EUR prices, exact status, source, and diagnostics.",
             ),
             "fcf_yield": st.column_config.NumberColumn(
                 "FCF Yield",
                 format="%.2f%%",
                 width="small",
-                help="FCF details: Good/Fair EUR prices, source, and diagnostics.",
+                help=("FCF details: Good/Fair EUR prices, exact status, source, and diagnostics."),
             ),
             "details": st.column_config.TextColumn(
                 "",
@@ -317,6 +317,6 @@ def render_stocks_to_watch_table(
         st.caption(
             "Select details for thresholds, EUR prices, sources, and diagnostics; "
             "⚠️ marks price or severe valuation warnings. "
-            "Green means Good; red means Outside. Fair and Neutral intentionally have no fill. "
-            "Historical anchors are context, not price targets."
+            "Green means Good; red means Outside. Fair, Elevated, and Neutral intentionally "
+            "have no fill. Historical anchors are context, not price targets."
         )

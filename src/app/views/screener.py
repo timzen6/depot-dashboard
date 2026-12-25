@@ -4,7 +4,6 @@ Timing badges use the same classes as the Entry overview.
 """
 
 import math
-from bisect import bisect_right
 from collections.abc import Sequence
 
 import pandas as pd
@@ -21,7 +20,11 @@ from src.app.logic.entry import (
     classify_z_score,
 )
 from src.app.logic.screener import BASELINE_QUANTILES
-from src.app.views.colors import COLOR_SCALE_CONTRAST, COLOR_SCALE_GREEN_RED, Colors
+from src.app.views.colors import (
+    COLOR_SCALE_CONTRAST,
+    SCREENER_VALUATION_COLORS,
+    Colors,
+)
 from src.app.views.constants import get_valid_portfolios
 from src.app.views.tables import key_to_selected_tickers, prepare_ticker_selection
 from src.core.strategy_engine import StrategyEngine
@@ -142,7 +145,7 @@ def baseline_color_band(
     *,
     lower_is_better: bool,
 ) -> int | None:
-    """Center five color bands on the baseline quantiles, with midpoint boundaries."""
+    """Map values to empirical P20/P35/P65/P80 boundaries, mirrored for FCF yield."""
     if value is None or not math.isfinite(value) or len(quantiles) != len(BASELINE_QUANTILES):
         return None
     levels: list[float] = []
@@ -152,9 +155,25 @@ def baseline_color_band(
         levels.append(float(quantile))
     if any(left >= right for left, right in zip(levels, levels[1:], strict=False)):
         return None
-    boundaries = [(left + right) / 2 for left, right in zip(levels, levels[1:], strict=False)]
-    band = bisect_right(boundaries, value)
-    return band if lower_is_better else len(BASELINE_QUANTILES) - 1 - band
+    if lower_is_better:
+        if value <= levels[0]:
+            return 0
+        if value <= levels[1]:
+            return 1
+        if value <= levels[3]:
+            return 2
+        if value <= levels[4]:
+            return 3
+        return 4
+    if value >= levels[4]:
+        return 0
+    if value >= levels[3]:
+        return 1
+    if value >= levels[1]:
+        return 2
+    if value >= levels[0]:
+        return 3
+    return 4
 
 
 def color_screener_valuation(
@@ -167,13 +186,17 @@ def color_screener_valuation(
     lower_is_better: bool,
 ) -> str:
     """Color only current, eligible values with a reliable historical baseline."""
-    if status not in {"good", "fair", "outside"} or not current_eligible or not model_reliable:
+    if (
+        status not in {"good", "fair", "elevated", "outside"}
+        or not current_eligible
+        or not model_reliable
+    ):
         return ""
     band = baseline_color_band(value, quantiles, lower_is_better=lower_is_better)
-    if band is None:
+    if band is None or not SCREENER_VALUATION_COLORS[band]:
         return ""
     text_color = "white" if band in {0, 4} else "black"
-    return f"background-color: {COLOR_SCALE_GREEN_RED[band]}; color: {text_color}"
+    return f"background-color: {SCREENER_VALUATION_COLORS[band]}; color: {text_color}"
 
 
 def render_info_table(filtered_metadata: pl.DataFrame) -> list[str]:
@@ -215,7 +238,7 @@ def render_screener_legend() -> None:
             strict=True,
         )
     )
-    with st.expander("Valuation class legend"):
+    with st.expander("Comparison legend"):
         st.markdown("**Overview — Watchlist Comparison**")
         st.markdown(
             "- **💶 Price (€):** latest strict-EUR close. **EUR price note** appears only when "
@@ -230,23 +253,22 @@ def render_screener_legend() -> None:
             "report; blank when unavailable or non-finite."
         )
         st.markdown(
-            "**Valuation colors:** five bands are centered on the shared "
-            "P20/P35/P50/P65/P80 references: dark green → light green → amber → light red → red. "
-            "Lower P/E and higher FCF % map to greener bands. No fill means Neutral, "
-            "ineligible/stale, unreliable, or missing data."
+            "**Valuation colors:** P/E uses <= P20 strong green, (P20, P35] soft green, "
+            "(P35, P65] no fill, (P65, P80] amber, and > P80 red; FCF % is mirrored. "
+            "No fill also means Neutral, ineligible/stale, unreliable, tied, or missing data."
         )
-        st.markdown(f"**⏱️ Val. — SMA200 valuation class:** {valuation_classes}")
+        st.markdown(f"**⏱️ Valuation Class — SMA200:** {valuation_classes}")
         st.caption(
             "Valuation class is the three-year percentile of local-price distance to SMA200; "
             "lower percentiles indicate deeper pullbacks. — = unavailable."
         )
-
-        st.markdown("**Optional details — select comparison rows**")
-        st.markdown(f"**⏱️ Tact. — 50-session tactical class:** {tactical_classes}")
+        st.markdown(f"**⏱️ Tactical Class — 50-session Z-score:** {tactical_classes}")
         st.caption(
             "Tactical class compares the local close with its 50-session mean in standard "
             "deviations (z). — = unavailable."
         )
+
+        st.markdown("**Optional details — select comparison rows**")
         st.markdown(
             "- **💸 Payout:** dividends plus buybacks as a percentage of free cash flow; red "
             "above 100%, blank when FCF is missing or non-positive.\n"
@@ -274,6 +296,7 @@ def render_stats_table(df_prices_latest: pl.DataFrame) -> list[str]:
         "roce",
         "ebit_margin",
         "valuation_badge",
+        "tactical_badge",
     ]
     if df_prices_latest["close_fx_reason"].is_not_null().any():
         columns.insert(2, "close_fx_reason")
@@ -282,14 +305,19 @@ def render_stats_table(df_prices_latest: pl.DataFrame) -> list[str]:
         .map_elements(classify_percentile, return_dtype=pl.String, skip_nulls=False)
         .str.split(" ")
         .list.first()
-        .alias("valuation_badge")
+        .alias("valuation_badge"),
+        pl.col("z_score")
+        .map_elements(classify_z_score, return_dtype=pl.String, skip_nulls=False)
+        .str.split(" ")
+        .list.first()
+        .alias("tactical_badge"),
     )
     style_columns = ["pe_status", "fcf_status"]
     for prefix in ("pe", "fcf"):
         style_columns.extend([f"{prefix}_current_eligible", f"{prefix}_model_reliable"])
         style_columns.extend(f"{prefix}_{quantile}" for quantile in BASELINE_QUANTILES)
-    display_frame = display.select(*columns, *style_columns).to_pandas()
-    records = display_frame.to_dict(orient="records")
+    records = display.select(*columns, *style_columns).to_dicts()
+    display_frame = display.select(*columns).to_pandas()
     styles: dict[str, list[str]] = {}
     for value_column, prefix, status, lower_is_better in (
         ("pe_ratio", "pe", "pe_status", True),
@@ -306,10 +334,11 @@ def render_stats_table(df_prices_latest: pl.DataFrame) -> list[str]:
             )
             for row in records
         ]
-    styler = display_frame.loc[:, columns].style
+    styler = display_frame.style
     for value_column, cell_styles in styles.items():
         styler = styler.apply(lambda _, cell_styles=cell_styles: cell_styles, subset=[value_column])
     valuation_legend = " · ".join(f"{icon} {label}" for _, icon, label in VALUATION_CLASSES)
+    tactical_legend = " · ".join(f"{icon} {label}" for _, icon, label in TACTICAL_CLASSES)
     st.dataframe(
         styler,
         hide_index=True,
@@ -332,13 +361,21 @@ def render_stats_table(df_prices_latest: pl.DataFrame) -> list[str]:
             "roce": st.column_config.NumberColumn("💎 ROCE", format="%.1f%%"),
             "ebit_margin": st.column_config.NumberColumn("💎 EBIT %", format="%.1f%%"),
             "valuation_badge": st.column_config.TextColumn(
-                "⏱️ Val.", width="small", help=f"SMA200 timing: {valuation_legend}"
+                "⏱️ Valuation Class",
+                width="small",
+                help=f"SMA200 timing: {valuation_legend}",
+            ),
+            "tactical_badge": st.column_config.TextColumn(
+                "⏱️ Tactical Class",
+                width="small",
+                help=f"50-session Z-score: {tactical_legend}",
             ),
         },
     )
     st.caption(
-        "P/E: lower is greener; FCF %: higher is greener. Five colors use the shared "
-        "P20/P35/P50/P65/P80 spread; no fill = Neutral, ineligible, unreliable, or missing data."
+        "Five empirical bands use P20/P35/P65/P80: strong green, soft green, uncolored "
+        "neutral corridor, amber, then red for P/E; FCF % is mirrored. No fill also means "
+        "Neutral, ineligible, unreliable, tied, or missing data."
     )
     render_screener_legend()
     return key_to_selected_tickers(selection_key, tickers)
@@ -347,38 +384,23 @@ def render_stats_table(df_prices_latest: pl.DataFrame) -> list[str]:
 def render_selected_details(rows: pl.DataFrame) -> None:
     columns = [
         "ticker",
-        "tactical_badge",
         "total_payout_ratio",
         "cash_conversion_ratio",
         "net_debt_to_ebit",
         "close_30d",
     ]
-    display = (
-        rows.with_columns(
-            pl.col("z_score")
-            .map_elements(classify_z_score, return_dtype=pl.String, skip_nulls=False)
-            .str.split(" ")
-            .list.first()
-            .alias("tactical_badge")
-        )
-        .select(columns)
-        .to_pandas()
-    )
+    display = rows.select(columns).to_pandas()
     styler = display.style.apply(
         lambda values: values.map(color_total_payout_warning), subset=["total_payout_ratio"]
     ).apply(
         lambda values: values.map(color_cash_conversion_warning), subset=["cash_conversion_ratio"]
     )
-    tactical_legend = " · ".join(f"{icon} {label}" for _, icon, label in TACTICAL_CLASSES)
     st.dataframe(
         styler,
         hide_index=True,
         column_order=columns,
         column_config={
             "ticker": st.column_config.TextColumn("Ticker"),
-            "tactical_badge": st.column_config.TextColumn(
-                "⏱️ Tact.", width="small", help=f"50-session Z-score: {tactical_legend}"
-            ),
             "close_30d": st.column_config.LineChartColumn(
                 "📈 30d (€)", width="medium", color="auto"
             ),

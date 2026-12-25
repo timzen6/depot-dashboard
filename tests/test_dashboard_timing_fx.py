@@ -16,7 +16,7 @@ from src.app.logic.stock_detail import aggregate_yearly_price_metrics
 from src.app.views import entry as entry_view
 from src.app.views import screener as screener_view
 from src.app.views import stock_detail as stock_detail_view
-from src.app.views.colors import COLOR_SCALE_GREEN_RED
+from src.app.views.colors import SCREENER_VALUATION_COLORS
 
 
 def make_model_reference(**overrides: Any) -> dict[str, Any]:
@@ -628,13 +628,17 @@ def test_screener_strict_eur_gap_keeps_native_currency_and_nulls_valuation(
         (18.0, (18.0, 19.0, 20.0, 22.0, 24.0), True, 0),
         (19.0, (18.0, 19.0, 20.0, 22.0, 24.0), True, 1),
         (20.0, (18.0, 19.0, 20.0, 22.0, 24.0), True, 2),
-        (22.0, (18.0, 19.0, 20.0, 22.0, 24.0), True, 3),
-        (24.0, (18.0, 19.0, 20.0, 22.0, 24.0), True, 4),
-        (3.0, (3.0, 3.5, 4.0, 4.5, 5.0), False, 4),
-        (3.5, (3.0, 3.5, 4.0, 4.5, 5.0), False, 3),
-        (4.0, (3.0, 3.5, 4.0, 4.5, 5.0), False, 2),
-        (4.5, (3.0, 3.5, 4.0, 4.5, 5.0), False, 1),
+        (22.0, (18.0, 19.0, 20.0, 22.0, 24.0), True, 2),
+        (23.0, (18.0, 19.0, 20.0, 22.0, 24.0), True, 3),
+        (24.0, (18.0, 19.0, 20.0, 22.0, 24.0), True, 3),
+        (25.0, (18.0, 19.0, 20.0, 22.0, 24.0), True, 4),
         (5.0, (3.0, 3.5, 4.0, 4.5, 5.0), False, 0),
+        (4.5, (3.0, 3.5, 4.0, 4.5, 5.0), False, 1),
+        (4.0, (3.0, 3.5, 4.0, 4.5, 5.0), False, 2),
+        (3.5, (3.0, 3.5, 4.0, 4.5, 5.0), False, 2),
+        (3.25, (3.0, 3.5, 4.0, 4.5, 5.0), False, 3),
+        (3.0, (3.0, 3.5, 4.0, 4.5, 5.0), False, 3),
+        (2.99, (3.0, 3.5, 4.0, 4.5, 5.0), False, 4),
     ],
 )
 def test_screener_five_level_color_scale(
@@ -645,14 +649,17 @@ def test_screener_five_level_color_scale(
 ) -> None:
     style = screener_view.color_screener_valuation(
         value,
-        "outside",
+        "elevated",
         True,
         True,
         quantiles,
         lower_is_better=lower_is_better,
     )
 
-    assert f"background-color: {COLOR_SCALE_GREEN_RED[expected_band]}" in style
+    if expected_band == 2:
+        assert style == ""
+    else:
+        assert f"background-color: {SCREENER_VALUATION_COLORS[expected_band]}" in style
 
 
 @pytest.mark.parametrize(
@@ -725,7 +732,7 @@ def test_screener_restored_columns_styles_and_selected_details(
         [
             baseline_row(
                 metric="pe_ratio",
-                current_value=24.0,
+                current_value=25.0,
                 current_eligible=True,
                 model_reliable=True,
                 status="outside",
@@ -793,16 +800,26 @@ def test_screener_restored_columns_styles_and_selected_details(
     screener_view.render_selected_details(snapshot)
 
     comparison, comparison_kwargs = rendered[0]
-    assert comparison.data.columns.tolist() == comparison_kwargs["column_order"]
+    expected_columns = [
+        "name",
+        "close",
+        "pe_ratio",
+        "median_pe",
+        "forward_pe",
+        "fcf_yield",
+        "roce",
+        "ebit_margin",
+        "valuation_badge",
+        "tactical_badge",
+    ]
+    assert comparison.data.columns.tolist() == expected_columns
+    assert comparison_kwargs["column_order"] == expected_columns
     assert comparison.data["valuation_badge"].tolist() == ["⚖️"]
-    assert not any(
-        column.startswith(("pe_p", "fcf_p", "pe_current", "fcf_current"))
-        for column in comparison.data.columns
-    )
+    assert comparison.data["tactical_badge"].tolist() == ["⚖️"]
     html = comparison.to_html()
-    assert {color for color in COLOR_SCALE_GREEN_RED if color in html} == {
-        COLOR_SCALE_GREEN_RED[0],
-        COLOR_SCALE_GREEN_RED[4],
+    assert {color for color in SCREENER_VALUATION_COLORS if color and color in html} == {
+        SCREENER_VALUATION_COLORS[0],
+        SCREENER_VALUATION_COLORS[4],
     }
     assert [
         comparison_kwargs["column_config"][column]["label"]
@@ -816,15 +833,17 @@ def test_screener_restored_columns_styles_and_selected_details(
         "💰 FCF %",
         "💎 ROCE",
         "💎 EBIT %",
-        "⏱️ Val.",
+        "⏱️ Valuation Class",
+        "⏱️ Tactical Class",
     ]
 
     details, details_kwargs = rendered[1]
-    assert details.data["tactical_badge"].tolist() == ["⚖️"]
+    assert details.data.columns.tolist() == details_kwargs["column_order"]
+    assert "tactical_badge" not in details.data.columns
     assert [
         details_kwargs["column_config"][column]["label"]
         for column in details_kwargs["column_order"]
-    ] == ["Ticker", "⏱️ Tact.", "💸 Payout", "💧 Cash Conv.", "🏰 Debt/EBIT", "📈 30d (€)"]
+    ] == ["Ticker", "💸 Payout", "💧 Cash Conv.", "🏰 Debt/EBIT", "📈 30d (€)"]
 
 
 def test_timing_snapshot_guards_sparse_flat_and_nonfinite_series() -> None:

@@ -15,7 +15,7 @@ status without filtering history or inventing an FX/ADR conversion.
 
 Statement dates are used as report dates; this is diagnostic history, not a point-in-time
 backtest. FCF yields are ratios throughout this module (0.025 means 2.5%). The display
-spread remains P20/P35/P50/P65/P80 while Good/Fair anchor quantiles are configurable.
+spread remains P20/P35/P50/P65/P80 while Good/Fair/Elevated anchor quantiles are configurable.
 """
 
 import math
@@ -27,7 +27,7 @@ from typing import Any, Literal
 import polars as pl
 
 Metric = Literal["pe_ratio", "fcf_yield"]
-ValuationStatus = Literal["good", "fair", "outside", "neutral"]
+ValuationStatus = Literal["good", "fair", "elevated", "outside", "neutral"]
 
 METRICS: tuple[Metric, ...] = ("pe_ratio", "fcf_yield")
 MIN_MONTHLY_OBSERVATIONS = 12
@@ -39,6 +39,7 @@ MAX_ANNUAL_FUNDAMENTAL_AGE_DAYS = 430
 EXTREME_PE_THRESHOLD = 100.0
 EXTREME_PE_MONTHS = 3
 DEPRESSED_EPS_RATIO = 0.5
+CURATED_ELEVATED_BUFFER = 1.15
 
 _REQUIRED_PRICE_COLUMNS = {
     "ticker",
@@ -162,16 +163,18 @@ class ValuationBaselineEngine:
         *,
         pe_good_quantile: float = 0.20,
         pe_fair_quantile: float = 0.50,
+        pe_elevated_quantile: float = 0.65,
         fcf_good_quantile: float = 0.80,
         fcf_fair_quantile: float = 0.50,
+        fcf_elevated_quantile: float = 0.35,
     ) -> pl.DataFrame:
         """Build baseline rows through five explicit stages.
 
         1. Filter to the inclusive five-year/as-of window and take each ticker's latest
            snapshot. 2. Partition last-valid-day monthly samples by ticker. 3. Calculate
-           the fixed display spread, configurable Good/Fair anchors, and reliability gates.
-           4. Resolve active curated anchors, falling back to model anchors on expiry.
-           5. Apply current eligibility, diagnostics, and Good/Fair/outside/neutral status.
+           the fixed display spread, configurable Good/Fair/Elevated anchors, and reliability
+           gates. 4. Resolve active curated anchors, falling back to model anchors on expiry.
+           5. Apply current eligibility, diagnostics, and valuation status.
 
         Monthly last-valid sampling prevents daily price frequency from dominating the
         sample and falls back within a month when its final trading observation is invalid.
@@ -232,6 +235,9 @@ class ValuationBaselineEngine:
                 override=curated.get(latest["ticker"], {}).get(metric),
                 good_quantile=(pe_good_quantile if metric == "pe_ratio" else fcf_good_quantile),
                 fair_quantile=(pe_fair_quantile if metric == "pe_ratio" else fcf_fair_quantile),
+                elevated_quantile=(
+                    pe_elevated_quantile if metric == "pe_ratio" else fcf_elevated_quantile
+                ),
             )
             for latest in latest_rows
             for metric in METRICS
@@ -248,6 +254,7 @@ class ValuationBaselineEngine:
         override: CuratedAnchor | None,
         good_quantile: float,
         fair_quantile: float,
+        elevated_quantile: float,
     ) -> dict[str, Any]:
         value_column = metric
         report_column = "metric_date" if metric == "pe_ratio" else "fcf_metric_date"
@@ -266,11 +273,22 @@ class ValuationBaselineEngine:
         scale_mismatch = bool(latest.get("metadata_scale_mismatch", False))
 
         stats = _sample_stats(sample, value_column, report_column)
-        model_good, model_fair = _model_anchors(sample, value_column, good_quantile, fair_quantile)
-        model_reliable = _model_is_reliable(stats, model_good, model_fair)
+        model_good, model_fair, model_elevated = _model_anchors(
+            sample, value_column, good_quantile, fair_quantile, elevated_quantile
+        )
+        model_reliable = _model_is_reliable(stats, model_good, model_fair, model_elevated)
         curated_active = override is not None and as_of <= override.expiry_date
         active_good = override.good if curated_active and override else model_good
         active_fair = override.fair if curated_active and override else model_fair
+        active_elevated: float | None
+        if curated_active and override:
+            active_elevated = (
+                override.fair * CURATED_ELEVATED_BUFFER
+                if metric == "pe_ratio"
+                else override.fair / CURATED_ELEVATED_BUFFER
+            )
+        else:
+            active_elevated = model_elevated
         anchor_source = (
             "curated" if curated_active else "model" if model_good is not None else "none"
         )
@@ -292,6 +310,7 @@ class ValuationBaselineEngine:
             model_reliable=model_reliable,
             model_good=model_good,
             model_fair=model_fair,
+            model_elevated=model_elevated,
             curated_active=curated_active,
             active_good=active_good,
             active_fair=active_fair,
@@ -314,6 +333,7 @@ class ValuationBaselineEngine:
             current_value=current_value,
             good=active_good,
             fair=active_fair,
+            elevated=active_elevated,
             current_eligible=current_eligible,
             anchor_source=anchor_source,
             model_reliable=model_reliable,
@@ -427,18 +447,36 @@ def _model_anchors(
     value_column: str,
     good_quantile: float,
     fair_quantile: float,
-) -> tuple[float | None, float | None]:
+    elevated_quantile: float,
+) -> tuple[float | None, float | None, float | None]:
     if sample.is_empty():
-        return None, None
+        return None, None, None
     anchors = sample.select(
         pl.col(value_column).quantile(good_quantile, interpolation="linear").alias("good"),
         pl.col(value_column).quantile(fair_quantile, interpolation="linear").alias("fair"),
+        pl.col(value_column).quantile(elevated_quantile, interpolation="linear").alias("elevated"),
     ).row(0, named=True)
-    return _finite_float(anchors["good"]), _finite_float(anchors["fair"])
+    return (
+        _finite_float(anchors["good"]),
+        _finite_float(anchors["fair"]),
+        _finite_float(anchors["elevated"]),
+    )
 
 
-def _model_is_reliable(stats: Mapping[str, Any], good: float | None, fair: float | None) -> bool:
-    if good is None or fair is None or _tied(good, fair) or _tied(stats["p20"], stats["p80"]):
+def _model_is_reliable(
+    stats: Mapping[str, Any],
+    good: float | None,
+    fair: float | None,
+    elevated: float | None,
+) -> bool:
+    if (
+        good is None
+        or fair is None
+        or elevated is None
+        or _tied(good, fair)
+        or _tied(fair, elevated)
+        or _tied(stats["p20"], stats["p80"])
+    ):
         return False
     return (
         int(stats["observation_count"]) >= MIN_MONTHLY_OBSERVATIONS
@@ -464,6 +502,7 @@ def _diagnostic_flags(
     model_reliable: bool,
     model_good: float | None,
     model_fair: float | None,
+    model_elevated: float | None,
     curated_active: bool,
     active_good: float | None,
     active_fair: float | None,
@@ -478,14 +517,15 @@ def _diagnostic_flags(
     if (
         not model_reliable
         and model_good is not None
-        and (_tied(model_good, model_fair) or _tied(stats["p20"], stats["p80"]))
+        and (
+            _tied(model_good, model_fair)
+            or _tied(model_fair, model_elevated)
+            or _tied(stats["p20"], stats["p80"])
+        )
     ):
         flags.append("tied_baseline")
-    if (
-        metric == "fcf_yield"
-        and model_good is not None
-        and model_fair is not None
-        and (model_good <= 0 or model_fair <= 0)
+    if metric == "fcf_yield" and any(
+        value is not None and value <= 0 for value in (model_good, model_fair, model_elevated)
     ):
         flags.append("non_positive_model_anchors")
     if price_date is None or (as_of - price_date).days > MAX_PRICE_AGE_DAYS:
@@ -613,6 +653,7 @@ def _classify(
     current_value: float | None,
     good: float | None,
     fair: float | None,
+    elevated: float | None,
     current_eligible: bool,
     anchor_source: str,
     model_reliable: bool,
@@ -622,10 +663,16 @@ def _classify(
         or current_value is None
         or good is None
         or fair is None
+        or elevated is None
         or good <= 0
         or fair <= 0
+        or elevated <= 0
         or _tied(good, fair)
+        or _tied(good, elevated)
+        or _tied(fair, elevated)
         or (anchor_source == "model" and not model_reliable)
+        or (metric == "pe_ratio" and (good > fair or fair > elevated))
+        or (metric == "fcf_yield" and (good < fair or fair < elevated))
     ):
         return "neutral"
     if metric == "pe_ratio":
@@ -633,11 +680,15 @@ def _classify(
             return "good"
         if current_value <= fair:
             return "fair"
+        if current_value <= elevated:
+            return "elevated"
         return "outside"
     if current_value >= good:
         return "good"
     if current_value >= fair:
         return "fair"
+    if current_value >= elevated:
+        return "elevated"
     return "outside"
 
 

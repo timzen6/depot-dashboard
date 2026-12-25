@@ -125,6 +125,20 @@ def history(
     return enriched(rows)
 
 
+def history_with_current(
+    sorted_values: list[float], current: float, *, metric: str = "pe_ratio"
+) -> pl.DataFrame:
+    remaining = list(sorted_values)
+    remaining.remove(current)
+    pe_values = (
+        [10.0 + float(index) for index in range(12)]
+        if metric == "fcf_yield"
+        else [*remaining, current]
+    )
+    fcf_values = [*remaining, current] if metric == "fcf_yield" else None
+    return history(pe_values, TWELVE_MONTHS, TWELVE_REPORTS, fcf_values)
+
+
 def with_current_fundamentals(
     prices: pl.DataFrame,
     metric: str,
@@ -155,8 +169,10 @@ def baseline_row(
     *,
     pe_good_quantile: float = 0.20,
     pe_fair_quantile: float = 0.50,
+    pe_elevated_quantile: float = 0.65,
     fcf_good_quantile: float = 0.80,
     fcf_fair_quantile: float = 0.50,
+    fcf_elevated_quantile: float = 0.35,
 ) -> dict[str, Any]:
     result = ValuationBaselineEngine().calculate(
         prices,
@@ -164,8 +180,10 @@ def baseline_row(
         overrides=overrides,
         pe_good_quantile=pe_good_quantile,
         pe_fair_quantile=pe_fair_quantile,
+        pe_elevated_quantile=pe_elevated_quantile,
         fcf_good_quantile=fcf_good_quantile,
         fcf_fair_quantile=fcf_fair_quantile,
+        fcf_elevated_quantile=fcf_elevated_quantile,
     )
     assert result.height == 2
     return result.filter(pl.col("metric") == metric).row(0, named=True)
@@ -273,8 +291,10 @@ def test_custom_anchor_quantiles_keep_fixed_display_spread() -> None:
     quantiles = {
         "pe_good_quantile": 0.10,
         "pe_fair_quantile": 0.70,
+        "pe_elevated_quantile": 0.80,
         "fcf_good_quantile": 0.90,
         "fcf_fair_quantile": 0.40,
+        "fcf_elevated_quantile": 0.30,
     }
 
     custom_pe = baseline_row(prices, "pe_ratio", **quantiles)
@@ -361,6 +381,99 @@ def test_reliable_model_status_uses_metric_direction() -> None:
     assert fcf["model_good"] == pytest.approx(0.098)
     assert fcf["model_fair"] == pytest.approx(0.065)
     assert fcf["status"] == "good"
+
+
+@pytest.mark.parametrize(
+    ("sorted_values", "current", "anchor", "expected"),
+    [
+        (
+            [10.0, 11.0, 15.0, 15.0, 16.0, 18.0, 20.0, 22.0, 25.0, 30.0, 35.0, 40.0],
+            15.0,
+            "p20",
+            "good",
+        ),
+        (
+            [10.0, 11.0, 12.0, 13.0, 14.0, 18.0, 18.0, 20.0, 22.0, 25.0, 30.0, 35.0],
+            18.0,
+            "p50",
+            "fair",
+        ),
+        (
+            [10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 20.0, 20.0, 25.0, 30.0, 35.0],
+            20.0,
+            "p65",
+            "elevated",
+        ),
+    ],
+)
+def test_model_pe_status_includes_exact_anchor_boundaries(
+    sorted_values: list[float], current: float, anchor: str, expected: str
+) -> None:
+    row = baseline_row(history_with_current(sorted_values, current), "pe_ratio")
+
+    assert row["current_value"] == pytest.approx(row[anchor])
+    assert row["status"] == expected
+
+
+def test_model_pe_status_is_outside_only_above_elevated() -> None:
+    row = baseline_row(
+        history_with_current(
+            [10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 20.0, 20.0, 25.0, 30.0, 36.0],
+            36.0,
+        ),
+        "pe_ratio",
+    )
+
+    assert row["current_value"] > row["p65"]
+    assert row["status"] == "outside"
+
+
+@pytest.mark.parametrize(
+    ("sorted_values", "current", "anchor", "expected"),
+    [
+        (
+            [0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09, 0.09, 0.10, 0.11],
+            0.09,
+            "p80",
+            "good",
+        ),
+        (
+            [0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.06, 0.07, 0.08, 0.09, 0.10, 0.11],
+            0.06,
+            "p50",
+            "fair",
+        ),
+        (
+            [0.01, 0.02, 0.03, 0.04, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09, 0.10, 0.11],
+            0.04,
+            "p35",
+            "elevated",
+        ),
+    ],
+)
+def test_model_fcf_status_includes_exact_anchor_boundaries(
+    sorted_values: list[float], current: float, anchor: str, expected: str
+) -> None:
+    row = baseline_row(
+        history_with_current(sorted_values, current, metric="fcf_yield"), "fcf_yield"
+    )
+
+    assert row["current_value"] == pytest.approx(row[anchor])
+    assert row["status"] == expected
+
+
+def test_model_fcf_status_is_outside_only_below_elevated() -> None:
+    row = baseline_row(
+        history_with_current(
+            [0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09, 0.10, 0.11, 0.12],
+            0.01,
+            metric="fcf_yield",
+        ),
+        "fcf_yield",
+    )
+
+    assert row["current_value"] < row["p35"]
+    assert row["status"] == "outside"
 
 
 @pytest.mark.parametrize("metric", ["pe_ratio", "fcf_yield"])
@@ -472,6 +585,30 @@ def test_sparse_and_tied_model_bands_are_neutral() -> None:
     assert tied_row["model_reliable"] is False
     assert tied_row["status"] == "neutral"
     assert "tied_baseline" in tied_row["diagnostic_flags"]
+
+
+@pytest.mark.parametrize(
+    ("metric", "quantiles"),
+    [
+        ("pe_ratio", {"pe_fair_quantile": 0.50, "pe_elevated_quantile": 0.50}),
+        ("fcf_yield", {"fcf_fair_quantile": 0.50, "fcf_elevated_quantile": 0.50}),
+    ],
+)
+def test_tied_fair_and_elevated_anchors_are_neutral(
+    metric: str, quantiles: dict[str, float]
+) -> None:
+    prices = history(
+        [float(value) for value in range(10, 33, 2)],
+        TWELVE_MONTHS,
+        TWELVE_REPORTS,
+        [value / 100 for value in range(1, 13)],
+    )
+
+    row = baseline_row(prices, metric, **quantiles)
+
+    assert row["model_reliable"] is False
+    assert row["status"] == "neutral"
+    assert "tied_baseline" in row["diagnostic_flags"]
 
 
 def test_reliable_model_references_gate_p50_and_ignore_curated_anchors() -> None:
@@ -608,6 +745,56 @@ def test_active_override_preserves_model_spread_and_records_active_source() -> N
     assert row["status"] == "good"
 
 
+@pytest.mark.parametrize(
+    ("current", "expected"),
+    [
+        (20.0, "fair"),
+        (20.0001, "elevated"),
+        (23.0, "elevated"),
+        (23.0001, "outside"),
+    ],
+)
+def test_curated_pe_elevated_band_ends_at_fifteen_percent(current: float, expected: str) -> None:
+    prices = history([10.0, 20.0, 30.0, 40.0, current], FIVE_MONTHS, FIVE_REPORTS)
+
+    row = baseline_row(
+        prices,
+        "pe_ratio",
+        overrides={"TEST": {"pe_ratio": curated(good=10.0, fair=20.0)}},
+    )
+
+    assert row["anchor_source"] == "curated"
+    assert row["status"] == expected
+
+
+@pytest.mark.parametrize(
+    ("current", "expected"),
+    [
+        (0.08, "good"),
+        (0.05, "fair"),
+        (0.049, "elevated"),
+        (0.05 / 1.15, "elevated"),
+        (0.05 / 1.15 - 0.000001, "outside"),
+    ],
+)
+def test_curated_fcf_elevated_band_ends_at_fifteen_percent(current: float, expected: str) -> None:
+    prices = history(
+        [10.0, 20.0, 30.0, 40.0, 50.0],
+        FIVE_MONTHS,
+        FIVE_REPORTS,
+        [0.06, 0.055, 0.052, 0.051, current],
+    )
+
+    row = baseline_row(
+        prices,
+        "fcf_yield",
+        overrides={"TEST": {"fcf_yield": curated(good=0.08, fair=0.05)}},
+    )
+
+    assert row["anchor_source"] == "curated"
+    assert row["status"] == expected
+
+
 def test_expired_override_falls_back_to_model_anchors() -> None:
     prices = history([10.0, 20.0, 30.0, 40.0, 50.0], FIVE_MONTHS, FIVE_REPORTS)
     overrides = {"TEST": {"pe_ratio": curated(60.0, 70.0, expiry=date(2025, 12, 31))}}
@@ -742,8 +929,10 @@ watchlist_tickers: [MSFT]
 valuation_baseline:
   pe_good_quantile: 0.10
   pe_fair_quantile: 0.60
+  pe_elevated_quantile: 0.70
   fcf_good_quantile: 0.90
   fcf_fair_quantile: 0.40
+  fcf_elevated_quantile: 0.30
 """,
         encoding="utf-8",
     )
@@ -753,16 +942,20 @@ valuation_baseline:
     assert config.watchlist_tickers == ["MSFT"]
     assert config.valuation_baseline.pe_good_quantile == 0.10
     assert config.valuation_baseline.pe_fair_quantile == 0.60
+    assert config.valuation_baseline.pe_elevated_quantile == 0.70
     assert config.valuation_baseline.fcf_good_quantile == 0.90
     assert config.valuation_baseline.fcf_fair_quantile == 0.40
+    assert config.valuation_baseline.fcf_elevated_quantile == 0.30
 
 
 def test_valuation_baseline_quantile_defaults() -> None:
     config = LandingPageConfig().valuation_baseline
     assert config.pe_good_quantile == 0.20
     assert config.pe_fair_quantile == 0.50
+    assert config.pe_elevated_quantile == 0.65
     assert config.fcf_good_quantile == 0.80
     assert config.fcf_fair_quantile == 0.50
+    assert config.fcf_elevated_quantile == 0.35
 
 
 @pytest.mark.parametrize(
@@ -770,17 +963,68 @@ def test_valuation_baseline_quantile_defaults() -> None:
     [
         {"pe_good_quantile": 0.50, "pe_fair_quantile": 0.50},
         {"pe_good_quantile": 0.60, "pe_fair_quantile": 0.50},
+        {"pe_fair_quantile": 0.70, "pe_elevated_quantile": 0.65},
         {"fcf_good_quantile": 0.50, "fcf_fair_quantile": 0.50},
         {"fcf_good_quantile": 0.40, "fcf_fair_quantile": 0.50},
+        {"fcf_fair_quantile": 0.40, "fcf_elevated_quantile": 0.45},
         {"pe_good_quantile": 0.0},
         {"pe_fair_quantile": 1.0},
+        {"pe_elevated_quantile": 0.0},
+        {"pe_elevated_quantile": 1.0},
         {"fcf_good_quantile": 0.0},
         {"fcf_fair_quantile": 1.0},
+        {"fcf_elevated_quantile": 0.0},
+        {"fcf_elevated_quantile": 1.0},
     ],
 )
 def test_invalid_valuation_baseline_quantiles_are_rejected(section: dict[str, float]) -> None:
     with pytest.raises(ValidationError):
         LandingPageConfig(valuation_baseline=section)
+
+
+def test_quantile_ordering_allows_equal_fair_and_elevated_quantiles() -> None:
+    config = LandingPageConfig(
+        valuation_baseline={
+            "pe_fair_quantile": 0.60,
+            "pe_elevated_quantile": 0.60,
+            "fcf_fair_quantile": 0.40,
+            "fcf_elevated_quantile": 0.40,
+        }
+    )
+
+    assert config.valuation_baseline.pe_fair_quantile == 0.60
+    assert config.valuation_baseline.fcf_fair_quantile == 0.40
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"unknown": True},
+        {"valuation_baseline": {"unknown": 0.5}},
+        {
+            "watchlist_tickers": ["MSFT"],
+            "valuation_overrides": {"MSFT": {"unknown": {}}},
+        },
+        {
+            "watchlist_tickers": ["MSFT"],
+            "valuation_overrides": {
+                "MSFT": {
+                    "pe_ratio": {
+                        "good": 20.0,
+                        "fair": 25.0,
+                        "rationale": "Reviewed",
+                        "review_date": date(2026, 1, 31),
+                        "expiry_date": date(2027, 12, 31),
+                        "unknown": True,
+                    }
+                }
+            },
+        },
+    ],
+)
+def test_unknown_config_keys_are_rejected_at_every_level(payload: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        LandingPageConfig(**payload)
 
 
 @pytest.mark.parametrize(
@@ -859,6 +1103,14 @@ valuation_overrides:
         load_landing_page_config(path)
 
 
+def test_unknown_yaml_key_is_not_silently_ignored(tmp_path: Path) -> None:
+    path = tmp_path / "unknown.yaml"
+    path.write_text("watchlist_tickers: [MSFT]\nunknown: true\n", encoding="utf-8")
+
+    with pytest.raises(ValidationError):
+        load_landing_page_config(path)
+
+
 def test_load_data_reloads_landing_config_for_each_baseline_build(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -880,8 +1132,10 @@ def test_load_data_reloads_landing_config_for_each_baseline_build(
             valuation_baseline={
                 "pe_good_quantile": 0.10,
                 "pe_fair_quantile": 0.70,
+                "pe_elevated_quantile": 0.80,
                 "fcf_good_quantile": 0.90,
                 "fcf_fair_quantile": 0.40,
+                "fcf_elevated_quantile": 0.30,
             },
             valuation_overrides={
                 "TEST": {
@@ -909,7 +1163,7 @@ def test_load_data_reloads_landing_config_for_each_baseline_build(
     class RecordingBaselineEngine:
         def __init__(self) -> None:
             self.calls: list[dict[str, dict[str, CuratedAnchor]]] = []
-            self.quantile_calls: list[tuple[float, float, float, float]] = []
+            self.quantile_calls: list[tuple[float, float, float, float, float, float]] = []
 
         def calculate(
             self,
@@ -918,16 +1172,20 @@ def test_load_data_reloads_landing_config_for_each_baseline_build(
             *,
             pe_good_quantile: float = 0.20,
             pe_fair_quantile: float = 0.50,
+            pe_elevated_quantile: float = 0.65,
             fcf_good_quantile: float = 0.80,
             fcf_fair_quantile: float = 0.50,
+            fcf_elevated_quantile: float = 0.35,
         ) -> pl.DataFrame:
             self.calls.append(overrides)
             self.quantile_calls.append(
                 (
                     pe_good_quantile,
                     pe_fair_quantile,
+                    pe_elevated_quantile,
                     fcf_good_quantile,
                     fcf_fair_quantile,
+                    fcf_elevated_quantile,
                 )
             )
             return empty_baseline()
@@ -951,8 +1209,8 @@ def test_load_data_reloads_landing_config_for_each_baseline_build(
     assert recorder.calls[0] == {}
     assert recorder.calls[1]["TEST"]["pe_ratio"].good == 20.0
     assert recorder.quantile_calls == [
-        (0.20, 0.50, 0.80, 0.50),
-        (0.10, 0.70, 0.90, 0.40),
+        (0.20, 0.50, 0.65, 0.80, 0.50, 0.35),
+        (0.10, 0.70, 0.80, 0.90, 0.40, 0.30),
     ]
 
 
