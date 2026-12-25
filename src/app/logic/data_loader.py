@@ -130,8 +130,10 @@ class GlobalDataLoader:
             overrides=_analysis_overrides(landing_page_config),
             pe_good_quantile=baseline_config.pe_good_quantile,
             pe_fair_quantile=baseline_config.pe_fair_quantile,
+            pe_elevated_quantile=baseline_config.pe_elevated_quantile,
             fcf_good_quantile=baseline_config.fcf_good_quantile,
             fcf_fair_quantile=baseline_config.fcf_fair_quantile,
+            fcf_elevated_quantile=baseline_config.fcf_elevated_quantile,
         )
 
         return DashboardData(

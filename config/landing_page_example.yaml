@@ -13,13 +13,16 @@ watchlist_tickers:
   - RO.SW
   - NOVO-B.CO
 
-# Optional model Good/Fair anchor quantiles. Values must be between 0 and 1;
-# P/E Good < Fair, while FCF-yield Good > Fair. Display spread columns stay fixed.
+# Optional model Good/Fair/Elevated anchor quantiles. Values must be between 0 and 1;
+# P/E Good < Fair <= Elevated, while FCF-yield Good > Fair >= Elevated.
+# Display spread columns stay fixed; curated Elevated anchors use a 15% Fair buffer.
 # valuation_baseline:
 #   pe_good_quantile: 0.20
 #   pe_fair_quantile: 0.50
+#   pe_elevated_quantile: 0.65
 #   fcf_good_quantile: 0.80
 #   fcf_fair_quantile: 0.50
+#   fcf_elevated_quantile: 0.35
 
 # Optional curated Good/Fair anchors for configured watchlist tickers. These are review
 # inputs, not price targets. Both dates are required; expired anchors use model levels.

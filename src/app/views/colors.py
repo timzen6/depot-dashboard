@@ -43,6 +43,15 @@ COLOR_SCALE_GREEN_RED = [
     Colors.red,  # Critical (Dark red)
 ]
 
+# Screener-only empirical quantile bands; the neutral corridor has no fill.
+SCREENER_VALUATION_COLORS = [
+    Colors.green,
+    Colors.light_green,
+    "",
+    Colors.amber,
+    Colors.red,
+]
+
 # 2. Contrast Scale (Categories)
 # Used for: Sectors, ticker comparison
 # Optimized order for maximum distinguishability

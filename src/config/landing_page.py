@@ -11,25 +11,27 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 # --- Valuation baseline ---
 class ValuationBaselineConfig(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     pe_good_quantile: float = Field(default=0.20, gt=0, lt=1)
     pe_fair_quantile: float = Field(default=0.50, gt=0, lt=1)
+    pe_elevated_quantile: float = Field(default=0.65, gt=0, lt=1)
     fcf_good_quantile: float = Field(default=0.80, gt=0, lt=1)
     fcf_fair_quantile: float = Field(default=0.50, gt=0, lt=1)
+    fcf_elevated_quantile: float = Field(default=0.35, gt=0, lt=1)
 
     @model_validator(mode="after")
     def validate_quantile_ordering(self) -> Self:
-        if self.pe_good_quantile >= self.pe_fair_quantile:
-            raise ValueError("pe_good_quantile must be less than pe_fair_quantile")
-        if self.fcf_good_quantile <= self.fcf_fair_quantile:
-            raise ValueError("fcf_good_quantile must be greater than fcf_fair_quantile")
+        if not self.pe_good_quantile < self.pe_fair_quantile <= self.pe_elevated_quantile:
+            raise ValueError("P/E quantiles must satisfy good < fair <= elevated")
+        if not self.fcf_good_quantile > self.fcf_fair_quantile >= self.fcf_elevated_quantile:
+            raise ValueError("FCF-yield quantiles must satisfy good > fair >= elevated")
         return self
 
 
 # --- Curated valuation anchors ---
 class ValuationOverrideBase(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     good: float = Field(gt=0)
     fair: float = Field(gt=0)
@@ -72,7 +74,7 @@ class FcfYieldValuationOverride(ValuationOverrideBase):
 
 
 class TickerValuationOverrides(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     pe_ratio: PeValuationOverride | None = None
     fcf_yield: FcfYieldValuationOverride | None = None
@@ -84,7 +86,7 @@ class LandingPageConfig(BaseModel):
     Root configuration model for the Dashboard Start Page.
     """
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     watchlist_tickers: list[str] = Field(default_factory=list)
     valuation_baseline: ValuationBaselineConfig = Field(default_factory=ValuationBaselineConfig)

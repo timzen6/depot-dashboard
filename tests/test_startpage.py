@@ -6,6 +6,7 @@ AppHarness supplies realistic backward-as-of FX rates without provider I/O.
 """
 
 from datetime import date
+from typing import Any
 
 import polars as pl
 import pytest
@@ -13,7 +14,12 @@ import pytest
 from src.analysis.fx import FXEngine
 from src.analysis.valuation_baseline import empty_baseline
 from src.app.logic.data_loader import DashboardData
-from src.app.logic.startpage import prepare_recent_reports, prepare_startpage_watchlist
+from src.app.logic.startpage import (
+    StartpageWatchlistData,
+    prepare_recent_reports,
+    prepare_startpage_watchlist,
+)
+from src.app.views import startpage as startpage_view
 from tests.conftest import AppHarness
 
 
@@ -120,6 +126,54 @@ def test_nonfinite_converted_close_is_null_with_a_diagnostic() -> None:
     row = result.table.row(0, named=True)
     assert row["price_eur"] is None
     assert "invalid EUR close after conversion" in row["price_diagnostic"]
+
+
+def test_calm_watchlist_transmits_seven_columns_and_colors_only_extremes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tickers = ["GOOD", "FAIR", "ELEVATED", "OUTSIDE", "NEUTRAL"]
+    table = pl.DataFrame(
+        {
+            "ticker": tickers,
+            "name": tickers,
+            "sector": ["Technology"] * 5,
+            "country": ["United States"] * 5,
+            "asset_type": ["stock"] * 5,
+            "price_eur": [100.0] * 5,
+            "price_diagnostic": [None] * 5,
+            "pe_ratio": [10.0, 20.0, 30.0, 40.0, 50.0],
+            "pe_status": ["good", "fair", "elevated", "outside", "neutral"],
+            "fcf_yield": [5.0] * 5,
+            "fcf_status": ["neutral"] * 5,
+            "pe_has_warnings": [False] * 5,
+            "fcf_has_warnings": [False] * 5,
+        }
+    )
+    watchlist = StartpageWatchlistData(table, pl.DataFrame(), pl.DataFrame())
+    rendered: list[tuple[Any, dict[str, Any]]] = []
+
+    def capture_dataframe(frame: Any, *args: Any, **kwargs: Any) -> None:
+        rendered.append((frame, kwargs))
+
+    monkeypatch.setattr(startpage_view.st, "dataframe", capture_dataframe)
+    monkeypatch.setattr(startpage_view.st, "session_state", {})
+    monkeypatch.setattr(startpage_view.st, "caption", lambda *args, **kwargs: None)
+
+    startpage_view.render_stocks_to_watch_table.__wrapped__(watchlist)
+
+    styler, kwargs = rendered[0]
+    expected_columns = [
+        "ticker_emoji",
+        "name",
+        "info",
+        "price_eur",
+        "pe_ratio",
+        "fcf_yield",
+        "details",
+    ]
+    assert styler.data.columns.tolist() == expected_columns
+    assert list(kwargs["column_order"]) == expected_columns
+    assert styler.to_html().count("background-color") == 2
 
 
 def test_watchlist_projection_preserves_details_outside_compact_view(

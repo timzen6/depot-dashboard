@@ -8,11 +8,10 @@ Replace mechanical fair-value/upside heuristics with provenance-aware historical
 
 ## 2. Affected Files
 
-- **Completed (PRs 1–6 & Docs/Agent Prep):**
+- **Completed (PRs 1–7 & Docs/Agent Prep):**
   - Created: `src/analysis/valuation_baseline.py`, `src/app/views/tables.py`, `docs/knowledge/streamlit-visual-patterns.md`, `tests/test_valuation_baseline.py`, `tests/test_dashboard_timing_fx.py`, `tests/test_startpage.py`.
   - Modified: `src/analysis/{metrics,fx}.py`, `src/config/landing_page.py`, `config/landing_page_example.yaml`, `src/app/00_Startpage.py`, `src/app/pages/{02_Asset_Detail,03_Stock_Screener,04_Entry_Analysis,06_Reverse_DCF_Simulation}.py`, `src/app/logic/{data_loader,startpage,screener,entry,dcf,llm_context}.py`, `src/app/logic/stock_detail/__init__.py`, `src/app/views/{startpage,screener,entry,stock_detail,dcf}.py`, `tests/{conftest,test_app_pages,test_valuation_baseline}.py`, `docs/adr/decisions.md`, `docs/knowledge/streamlit-strategy.md`, `AGENTS.md`, `.opencode/agents/planner.md`, `.opencode/commands/plan-feature.md`, `pyproject.toml`, `uv.lock`.
-- **Remaining Production Slices (PRs 7–8):**
-  - PR 7 (Tolerance band & Calm/Nuanced coloring): `src/analysis/valuation_baseline.py`, `src/app/logic/{startpage,screener}.py`, `src/app/views/{colors,tables,startpage,screener}.py`, `tests/{test_valuation_baseline,test_startpage,test_dashboard_timing_fx}.py`.
+- **Remaining Production Slice (PR 8):**
   - PR 8 (Reverse DCF & EUR targets): `src/app/pages/06_Reverse_DCF_Simulation.py`, `src/app/logic/dcf.py`, `src/app/views/dcf.py`, `tests/test_dcf.py`, `README.md`.
 - **Optional Exploration (PR 9):**
   - Create only under `experiments/` and `docs/work/audits/` (zero `src/` or `config/` edits).
@@ -46,14 +45,9 @@ Replace mechanical fair-value/upside heuristics with provenance-aware historical
     3. Remove legacy-alert round-trip and deprecation-banner tests while keeping clean YAML validation and curated-override coverage.
   - Verify: `uv run just verify` and `AppTest` smoke check on `00_Startpage.py` against local config (zero warnings, configured ticker order intact).
 
-- [ ] **PR 7: Valuation Tolerance Band (`elevated`), Calm/Nuanced Coloring & Screener Column Alignment**
-  - Affected: `src/analysis/valuation_baseline.py`, `src/app/logic/startpage.py`, `src/app/logic/screener.py`, `src/app/views/colors.py`, `src/app/views/tables.py`, `src/app/views/startpage.py`, `src/app/views/screener.py`, `tests/test_valuation_baseline.py`, `tests/test_startpage.py`, `tests/test_dashboard_timing_fx.py`
-  - Steps:
-    1. Keep model `Fair` at `P50` (`Good` at `P20` P/E and `P80` FCF yield) and preserve the 35-column `BASELINE_SCHEMA`. Add `elevated` to status values (`good`, `fair`, `elevated`, `outside`, `neutral`).
-    2. Classify `(P50, P65]` for model P/E (`[P35, P50)` for model FCF yield) and `(curated_fair, curated_fair * 1.15]` for active curated P/E overrides (`[curated_fair / 1.15, curated_fair)` for curated FCF yield) as `elevated`; assign `outside` only beyond that tolerance bound.
-    3. Keep Startpage ("Calm") on 2-color extremes (`good` = green, `outside` = red; `fair`, `elevated`, `neutral` uncolored) and surface the explicit `elevated` status alongside `Fair`-implied EUR prices in the detail fragment.
-    4. Align the Screener ("Nuanced") overview with the 9–10 column comparison layout (`Name`/info, strict `EUR Price`, `P/E`, `Med P/E`, `Fwd P/E`, `FCF %`, `ROCE`, `EBIT %`, and timing badges `Valuation Class` / `Tactical Class`) and apply the 5-level empirical model-quantile palette (`<= P20` strong green, `(P20, P35]` soft green, `(P35, P65]` uncolored, `(P65, P80]` amber, `> P80` red; mirrored for FCF yield; uncolored when `neutral`).
-  - Verify: `uv run just verify` plus view assertions for all five quantile fills, `1.15x` override boundaries, and transmitted column lists on Startpage and Screener.
+- [x] **PR 7: Valuation Tolerance Band (`elevated`), Calm/Nuanced Coloring & Screener Column Alignment**
+  - Summary: Added configurable Elevated anchors (P65/P35 defaults), 1.15x curated buffers, zero-width band support when Fair equals Elevated, and strict unknown-key config validation while preserving the 35-column schema.
+  - Summary: Kept Startpage calm with elevated details; aligned Screener’s 10-column overview, both timing badges, and five empirical quantile bands. Verified `uv run just verify`.
 
 - [ ] **PR 8: Reverse DCF FCF Yields, Strict EUR Targets & Scenario A vs. B**
   - Affected: `src/app/pages/06_Reverse_DCF_Simulation.py`, `src/app/logic/dcf.py`, `src/app/views/dcf.py`, `tests/test_dcf.py`, `README.md`
