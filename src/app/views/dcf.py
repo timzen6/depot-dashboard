@@ -173,21 +173,24 @@ def display_relevant_data(
             )
             st.metric("Current PE", f"{current_data.current_pe:.1f}")
         st.metric("Sector PE", f"{current_data.sector_pe:.1f}")
-        st.metric(
-            "Current Price",
-            f"{current_data.current_price:.2f} {price_currency_symbol}",
-        )
-        st.caption(_eur_caption(current_price_eur, current_price_fx_reason))
-        st.metric(
-            fcf_yield_label,
-            _format_percent(current_data.observed_fcf_yield),
-        )
-        if (
-            fcf_source == "TTM"
-            and current_data.annual_fcf_yield is not None
-            and math.isfinite(current_data.annual_fcf_yield)
-        ):
-            st.caption(f"Annual FCF Yield: {_format_percent(current_data.annual_fcf_yield)}")
+        price_col, fcf_yield_col = st.columns(2)
+        with price_col:
+            st.metric(
+                "Current Price",
+                f"{current_data.current_price:.2f} {price_currency_symbol}",
+            )
+            st.caption(_eur_caption(current_price_eur, current_price_fx_reason))
+        with fcf_yield_col:
+            st.metric(
+                fcf_yield_label,
+                _format_percent(current_data.observed_fcf_yield),
+            )
+            if (
+                fcf_source == "TTM"
+                and current_data.annual_fcf_yield is not None
+                and math.isfinite(current_data.annual_fcf_yield)
+            ):
+                st.caption(f"Annual FCF Yield: {_format_percent(current_data.annual_fcf_yield)}")
     with col1:
         margin_tab, cash_tab, valuation_tab = st.tabs(
             ["Margin & Growth", "Cash Conversion", "P/E & FCF Yield"]
@@ -251,13 +254,14 @@ def display_relevant_data(
             prices = data.prices.filter(pl.col("ticker") == ticker)
             pe_reference = get_model_reference(data.valuation_baselines, ticker, "pe_ratio")
             fcf_reference = get_model_reference(data.valuation_baselines, ticker, "fcf_yield")
+            valuation_chart_height = 300
             pe_col, fcf_col = st.columns(2)
             with pe_col:
                 render_pe_ratio_chart(
                     prices,
                     ticker,
                     model_reference=pe_reference,
-                    height=300,
+                    height=valuation_chart_height,
                 )
             with fcf_col:
                 render_fcf_yield_chart(
@@ -266,7 +270,7 @@ def display_relevant_data(
                     fx_engine,
                     use_log=False,
                     model_reference=fcf_reference,
-                    height=300,
+                    height=valuation_chart_height,
                 )
 
     with st.expander("Metric definitions & provenance"):

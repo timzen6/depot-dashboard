@@ -435,6 +435,7 @@ def render_fcf_yield_chart(
         secondary_y=True,
     )
 
+    st.plotly_chart(fig, use_container_width=True)
     latest_fx_reason = df_price.tail(1).select("close_EUR_reason").item()
     if latest_fx_reason:
         st.caption(f"Latest EUR price unavailable: {latest_fx_reason}")
@@ -454,7 +455,6 @@ def render_fcf_yield_chart(
             "Current model FCF yield reference unavailable: reliable monthly history is "
             "insufficient or tied."
         )
-    st.plotly_chart(fig, use_container_width=True)
 
 
 def render_price_chart(
