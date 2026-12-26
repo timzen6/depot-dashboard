@@ -192,11 +192,11 @@ def test_startpage_empty_watchlist_keeps_portfolio_and_earnings(
     assert all("priority" not in dataframe.value.columns for dataframe in at.dataframe)
 
 
-def test_valuation_warning_statuses_have_background_styling() -> None:
+def test_actionable_valuation_statuses_have_background_styling() -> None:
     assert valuation_status_style("neutral") == ""
     assert valuation_status_style("fair") == ""
-    assert valuation_status_style("good") == ""
     assert valuation_status_style(None) == ""
+    assert valuation_status_style("good") != ""
     assert valuation_status_style("elevated") != ""
     assert valuation_status_style("outside") != ""
 

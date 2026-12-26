@@ -92,7 +92,7 @@ def test_report_table_uses_fixed_scroll_height(monkeypatch: pytest.MonkeyPatch) 
     assert dataframe.call_args.kwargs["height"] == 240
 
 
-def test_valuation_styler_transmits_only_visible_columns_and_applies_warning_styles() -> None:
+def test_valuation_styler_transmits_only_visible_columns_and_applies_valuation_styles() -> None:
     frame = pd.DataFrame(
         {
             "name": ["Good", "Fair", "Elevated", "Outside", "Neutral"],
@@ -110,10 +110,10 @@ def test_valuation_styler_transmits_only_visible_columns_and_applies_warning_sty
 
     assert styler.data.columns.tolist() == ["name", "pe_ratio"]
     html = styler.to_html()
-    assert html.count("background-color") == 2
+    assert html.count("background-color") == 3
+    assert "#6ee7b7" in html
     assert "#f59e0b" in html
     assert "#fca5a5" in html
-    assert "#6ee7b7" not in html
     assert "#93c5fd" not in html
 
 

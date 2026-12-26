@@ -128,7 +128,7 @@ def test_nonfinite_converted_close_is_null_with_a_diagnostic() -> None:
     assert "invalid EUR close after conversion" in row["price_diagnostic"]
 
 
-def test_watchlist_transmits_columns_and_colors_above_fair_valuations(
+def test_watchlist_transmits_columns_and_colors_valuation_statuses(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     tickers = ["GOOD", "FAIR", "ELEVATED", "OUTSIDE", "NEUTRAL"]
@@ -174,10 +174,10 @@ def test_watchlist_transmits_columns_and_colors_above_fair_valuations(
     assert styler.data.columns.tolist() == expected_columns
     assert list(kwargs["column_order"]) == expected_columns
     html = styler.to_html()
-    assert html.count("background-color") == 2
+    assert html.count("background-color") == 3
+    assert html.count("#6ee7b7") == 1
     assert html.count("#f59e0b") == 1
     assert html.count("#fca5a5") == 1
-    assert "#6ee7b7" not in html
 
 
 def test_watchlist_projection_preserves_details_outside_compact_view(

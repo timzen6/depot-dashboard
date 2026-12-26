@@ -317,6 +317,6 @@ def render_stocks_to_watch_table(
         st.caption(
             "Select details for thresholds, EUR prices, sources, and diagnostics; "
             "⚠️ marks price or severe valuation warnings. "
-            "Amber means Elevated (above Fair); red means Outside. Good, Fair, and Neutral "
-            "have no fill. Historical anchors are context, not price targets."
+            "Green means Good; amber means Elevated (above Fair); red means Outside. "
+            "Fair and Neutral have no fill. Historical anchors are context, not price targets."
         )

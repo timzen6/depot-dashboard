@@ -1,7 +1,8 @@
 """Shared visual patterns for compact, progressively disclosed data tables.
 
-Below-fair and neutral states have no fill; elevated valuations are amber and outside
-valuations are red. Exact meanings remain available in progressive details.
+Good valuations are green, elevated valuations amber, and outside valuations red.
+Fair and neutral states have no fill; exact meanings remain available in progressive
+details.
 """
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -14,8 +15,9 @@ from src.app.views.colors import Colors
 
 
 def valuation_status_style(value: object) -> str:
-    """Leave Good/Fair/Neutral unfilled; warn on Elevated and Outside."""
+    """Style Good/Elevated/Outside; Fair and Neutral remain visually quiet."""
     color = {
+        "good": Colors.light_green,
         "elevated": Colors.yellow,
         "outside": Colors.light_red,
     }.get(str(value))
