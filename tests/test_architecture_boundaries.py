@@ -7,11 +7,6 @@ from pathlib import Path
 
 import pytest
 
-import src.app.logic.data_loader as data_loader_module
-import src.core.admin_engine as admin_engine_module
-from src.config.models import Portfolio, PortfoliosConfig, PortfolioType
-from src.config.settings import AppSettings, Config, UniverseConfig
-
 ROOT = Path(__file__).parents[1]
 SRC_ROOT = ROOT / "src"
 
@@ -66,7 +61,7 @@ class _RuntimeAppImports(ast.NodeVisitor):
         self.violations.append(f"{path}:{line}: runtime import of {module}")
 
 
-@pytest.mark.parametrize("layer", ["core", "analysis", "etl"])
+@pytest.mark.parametrize("layer", ["core", "analysis", "etl", "research"])
 def test_domain_layers_do_not_runtime_import_app(layer: str) -> None:
     violations: list[str] = []
     for path in sorted((SRC_ROOT / layer).rglob("*.py")):
@@ -98,24 +93,58 @@ def test_stock_data_import_does_not_load_app_or_streamlit() -> None:
     )
 
 
-def test_dashboard_loader_uses_loaded_config_without_admin_engine(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    portfolio = Portfolio(name="system", type=PortfolioType.WATCHLIST, positions=[])
-    config = Config(
-        universe=UniverseConfig(stocks=[], price_only=[]),
-        settings=AppSettings(base_dir=tmp_path / "data"),
-        portfolios=PortfoliosConfig(portfolios={"system": portfolio}),
+def test_read_loading_has_no_ui_or_write_dependencies(tmp_path: Path) -> None:
+    code = """
+import sys
+from datetime import date
+from pathlib import Path
+
+import polars as pl
+
+from src.config.landing_page import LandingPageConfig
+from src.config.settings import load_config
+from src.core.portfolio_reader import PortfolioReader
+from src.research.dataset import load_market_dataset
+
+root = Path(sys.argv[1])
+config_path = root / 'config.yaml'
+config = load_config(config_path)
+settings = config.settings
+settings.metadata_dir.mkdir(parents=True)
+settings.prices_dir.mkdir()
+pl.DataFrame({'ticker': ['TEST'], 'name': ['Test Co']}).write_parquet(
+    settings.metadata_dir / 'asset_metadata.parquet'
+)
+pl.DataFrame({'ticker': ['TEST'], 'date': [date(2026, 9, 30)], 'close': [10.0]}).write_parquet(
+    settings.prices_dir / 'TEST.parquet'
+)
+before = sorted(root.rglob('*'))
+assert set(PortfolioReader(root / 'missing', config).get_all_portfolios()) == {'system'}
+data = load_market_dataset(settings, LandingPageConfig())
+assert data.prices['ticker'].to_list() == ['TEST']
+assert not any(n.split('.')[0] == 'streamlit' or n.startswith('src.app') for n in sys.modules)
+
+from src.app.logic.data_loader import load_dashboard_data
+
+dashboard = load_dashboard_data(config_path)
+assert set(dashboard.portfolios) == {'system', 'user'}
+assert dashboard.open_tickers == {'system': [], 'user': ['TEST']}
+assert 'src.core.admin_engine' not in sys.modules
+assert not any(n.split('.')[0] == 'yfinance' or n.startswith('src.etl') for n in sys.modules)
+assert sorted(root.rglob('*')) == before
+"""
+    (tmp_path / "config.yaml").write_text(
+        "universe: {stocks: [TEST], price_only: []}\n"
+        f"settings: {{base_dir: '{tmp_path / 'market'}'}}\n",
+        encoding="utf-8",
     )
-    monkeypatch.setattr(data_loader_module, "load_config", lambda _path: config)
-
-    def fail_load_config() -> Config:
-        raise AssertionError("Dashboard reads must not reload config through AdminEngine")
-
-    monkeypatch.setattr(admin_engine_module, "load_config", fail_load_config)
-
-    loader = data_loader_module.GlobalDataLoader(tmp_path / "config.yaml")
-
-    assert set(loader.load_portfolios()) == {"system"}
-    assert not hasattr(loader, "admin_engine")
+    (tmp_path / "portfolios.yaml").write_text(
+        "portfolios: {system: {type: watchlist, positions: []}}\n", encoding="utf-8"
+    )
+    (tmp_path / "user_portfolios.yaml").write_text(
+        "portfolios: {user: {type: watchlist, positions: [{ticker: TEST}]}}\n", encoding="utf-8"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path)], cwd=ROOT, capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr

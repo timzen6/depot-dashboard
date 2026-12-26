@@ -8,9 +8,8 @@ import polars as pl
 import streamlit as st
 from loguru import logger
 
-from src.analysis.fx import FXEngine
 from src.analysis.portfolio import PortfolioEngine
-from src.app.logic.data_loader import GlobalDataLoader
+from src.app.logic.data_loader import load_dashboard_data
 from src.app.logic.etf import calculate_etf_weighted_exposure
 from src.app.logic.overview import get_market_snapshot
 from src.app.logic.portfolio import (
@@ -45,34 +44,22 @@ st.set_page_config(
 # Sidebar
 render_sidebar_header("Portfolio Overview", "Select a portfolio to analyze")
 
-# Load data
-try:
-    loader = GlobalDataLoader()
-    data = loader.load_data()
-    df_prices = data.prices
-    df_fund = data.fundamentals
-except Exception as e:
-    st.error(f"Failed to load data: {e}")
-    logger.error(f"Data loading error: {e}", exc_info=True)
-    raise e
-
-portfolios = loader.load_portfolios()
-
-
-fx_engine = FXEngine(df_prices=df_prices, target_currency="EUR")
+dashboard = load_dashboard_data()
+data = dashboard.data
+fx_engine = dashboard.fx_engine
 strategy_engine = StrategyEngine()
 portfolio_engine = PortfolioEngine()
-etf_loader = ETFLoader(loader.config.settings.etf_config_dir)
+etf_loader = ETFLoader(dashboard.config.settings.etf_config_dir)
 
-if not portfolios:
+if not dashboard.portfolios:
     render_empty_state("No portfolios configured. Please add portfolios to portfolios.yaml")
     st.stop()
 
 selected_portfolio = portfolio_selection(
-    portfolios=list(portfolios.values()),
+    portfolios=list(dashboard.portfolios.values()),
     on_sidebar=True,
     default_index=0,
-    default_portfolio=loader.config.settings.default_portfolio,
+    default_portfolio=dashboard.config.settings.default_portfolio,
 )
 if selected_portfolio is None:
     st.error("No portfolio selected")
@@ -92,7 +79,7 @@ st.title(f"📊 {selected_portfolio.ui_name}")
 try:
     # Get portfolio performance
     df_history = (
-        get_portfolio_performance(selected_portfolio, df_prices, fx_engine, portfolio_engine)
+        get_portfolio_performance(selected_portfolio, data.prices, fx_engine, portfolio_engine)
         .join(data.metadata, on="ticker", how="left")
         .with_columns(
             pl.col("sector").fill_null("Other"),
@@ -170,7 +157,7 @@ try:
     render_positions_table(df_latest, selected_portfolio.display_name or selected_portfolio.name)
     # Market snapshot & factor profiles: open positions only (charts above keep the
     # full history incl. closed positions for performance/PnL)
-    open_tickers = portfolio_engine.get_open_tickers(selected_portfolio, df_prices)
+    open_tickers = dashboard.open_tickers[selected_portfolio.name]
     snapshot = get_market_snapshot(data, fx_engine, open_tickers)
 
     st.subheader("📋 Market Fundamentals")

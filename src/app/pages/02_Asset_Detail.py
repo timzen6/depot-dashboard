@@ -13,7 +13,7 @@ from loguru import logger
 
 import src.app.views.stock_detail as view
 from src.app.logic.common import get_sorted_occurrences
-from src.app.logic.data_loader import GlobalDataLoader, load_all_stock_data
+from src.app.logic.data_loader import load_dashboard_data
 from src.app.logic.stock_detail import get_model_reference
 from src.app.views.common import (
     portfolio_selection,
@@ -34,20 +34,13 @@ st.set_page_config(
 
 # Sidebar
 render_sidebar_header("Stock Detail", "Deep dive into individual stocks")
-loader = GlobalDataLoader()
-config = loader.config
-
-portfolios = loader.load_portfolios()
-
-dashboard_data, portfolio_dict, fx_engine = load_all_stock_data()
-
-if dashboard_data.prices.is_empty():
-    render_empty_state("No price data available")
-    st.stop()
+dashboard = load_dashboard_data()
+dashboard_data = dashboard.data
+fx_engine = dashboard.fx_engine
 
 # Selectable tickers: only currently open positions (closed positions stay in the
 # overview, where they matter for performance/PnL)
-all_active_tickers = sorted({t for tickers in portfolio_dict.values() for t in tickers})
+all_active_tickers = sorted({t for tickers in dashboard.open_tickers.values() for t in tickers})
 
 all_sectors = get_sorted_occurrences(dashboard_data.metadata, "sector")
 selection_mode = st.sidebar.pills(
@@ -59,13 +52,13 @@ selection_mode = st.sidebar.pills(
 
 if selection_mode == "Portfolio":  # Portfolio mode
     selected_portfolio = portfolio_selection(
-        (list(portfolios.values()) if portfolios else []),
+        list(dashboard.portfolios.values()),
         allow_none=True,
         on_sidebar=True,
-        default_portfolio=config.settings.default_portfolio,
+        default_portfolio=dashboard.config.settings.default_portfolio,
     )
     tickers = (
-        portfolio_dict.get(selected_portfolio.ui_name, [])
+        dashboard.open_tickers[selected_portfolio.name]
         if selected_portfolio
         else all_active_tickers
     )
@@ -121,7 +114,6 @@ try:
         dashboard_data.valuation_baselines, selected_ticker, "fcf_yield"
     )
     strategy_engine = StrategyEngine()
-    etf_loader = ETFLoader(config.settings.etf_config_dir)
 
     filtered_stock_data = stock_data.filter_date_range(
         start_date=date_range[0],
@@ -225,9 +217,10 @@ try:
         )
 
     asset_type = stock_data.metadata.get("asset_type")
-    etf_data = etf_loader.get(selected_ticker)
-    if asset_type == AssetType.ETF and etf_data is not None:
-        view.render_etf_composition_charts(etf_data, strategy_engine)
+    if asset_type == AssetType.ETF:
+        etf_data = ETFLoader(dashboard.config.settings.etf_config_dir).get(selected_ticker)
+        if etf_data is not None:
+            view.render_etf_composition_charts(etf_data, strategy_engine)
 
     if filtered_stock_data.fundamentals.is_empty():
         st.info("No fundamental data available for this ticker")

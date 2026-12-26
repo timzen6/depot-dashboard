@@ -3,7 +3,7 @@
 These tests guard rendering, widgets, negative/missing metrics, and DCF scenario inputs.
 They also verify strict FX gaps, independent Scenario A/B state, and EUR/native toggles without
 changing timing or limit semantics.
-`run_page` is the main entry point; `tests/conftest.py` supplies isolated synthetic data.
+`run_page` is the main entry point; `tests/app_harness.py` supplies isolated synthetic data.
 """
 
 import json
@@ -21,7 +21,8 @@ import src.app.logic.dcf as dcf_logic
 from src.app.logic.dcf import CurrentStockData, DCFInputs, DCFResult
 from src.app.views.tables import valuation_status_style
 from src.config.landing_page import LandingPageConfig
-from tests.conftest import AppHarness
+from src.config.models import Position
+from tests.app_harness import AppHarness, app_harness_fixture, mock_app_data_fixture  # noqa: F401
 
 ROOT = Path(__file__).parents[1]
 APP_DIR = ROOT / "src" / "app"
@@ -135,6 +136,7 @@ def test_core_pages_initial_render(
 def test_startpage_watchlist_valuation_and_dashboard_sections(
     mock_app_data: AppHarness,
 ) -> None:
+    use_single_holding(mock_app_data)
     at = run_page("00_Startpage.py")
 
     element = watchlist_element(at)
@@ -155,7 +157,8 @@ def test_startpage_watchlist_valuation_and_dashboard_sections(
     portfolio = next(
         dataframe.value for dataframe in at.dataframe if "portfolio_name" in dataframe.value.columns
     )
-    assert not portfolio.empty
+    assert portfolio["portfolio_name"].tolist() == ["Quality Core"]
+    assert portfolio["europe_percentage"].tolist() == [0.0]
 
 
 def test_startpage_preserves_configured_order_and_marks_data_gaps(
@@ -325,7 +328,28 @@ def test_startpage_shows_curated_and_model_anchors_with_diagnostics(
     assert pe_details["pe_curated_rationale"].tolist() == ["Documented review"]
 
 
-def test_overview_time_range_control(mock_app_data: AppHarness) -> None:
+@pytest.mark.parametrize("include_etf", [False, True], ids=["stocks-only", "etf-without-yaml"])
+def test_overview_time_range_control(mock_app_data: AppHarness, include_etf: bool) -> None:
+    if include_etf:
+        data = mock_app_data.data
+        data.prices = pl.concat(
+            [
+                data.prices,
+                data.prices.filter(pl.col("ticker") == "TEST").with_columns(ticker=pl.lit("FUND")),
+            ]
+        )
+        data.metadata = pl.concat(
+            [
+                data.metadata,
+                data.metadata.filter(pl.col("ticker") == "TEST").with_columns(
+                    ticker=pl.lit("FUND"),
+                    short_name=pl.lit("Test ETF"),
+                    asset_type=pl.lit("etf"),
+                ),
+            ]
+        )
+        mock_app_data.portfolio.positions.append(Position(ticker="FUND", shares=1.0, group="Core"))
+
     at = run_page("pages/01_Overview.py")
     time_range = at.pills(key="portfolio_chart_all_time_select")
 
@@ -335,6 +359,8 @@ def test_overview_time_range_control(mock_app_data: AppHarness) -> None:
     assert not at.error
     assert time_range.value == "1Y"
     assert any(metric.label == "Current Value" for metric in at.metric)
+    if include_etf:
+        assert any("Unknown" in chart.proto.spec for chart in at.get("plotly_chart"))
 
 
 def test_asset_detail_negative_missing_metrics_and_native_prices(

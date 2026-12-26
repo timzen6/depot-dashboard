@@ -9,7 +9,6 @@ from src.analysis.fx import FXEngine
 from src.analysis.valuation_baseline import empty_baseline
 from src.app.logic import data_loader
 from src.app.logic import entry as entry_logic
-from src.app.logic.data_loader import DashboardData
 from src.app.logic.llm_context import ContextBuilder
 from src.app.logic.screener import prepare_screener_snapshot
 from src.app.logic.stock_detail import aggregate_yearly_price_metrics
@@ -17,6 +16,7 @@ from src.app.views import entry as entry_view
 from src.app.views import screener as screener_view
 from src.app.views import stock_detail as stock_detail_view
 from src.app.views.colors import SCREENER_VALUATION_COLORS
+from src.research.dataset import MarketDataset
 
 
 def make_model_reference(**overrides: Any) -> dict[str, Any]:
@@ -269,7 +269,7 @@ def make_entry_prices() -> tuple[pl.DataFrame, pl.DataFrame]:
 
 def test_llm_timing_export_keeps_only_shared_fx_reason() -> None:
     assets, rates = make_entry_prices()
-    data = DashboardData(
+    data = MarketDataset(
         prices=assets,
         fundamentals=pl.DataFrame(),
         metadata=pl.DataFrame(),
@@ -330,7 +330,7 @@ def test_stock_selection_price_filter_is_entry_only(
             "forward_pe": pl.Float64,
         },
     )
-    data = DashboardData(
+    data = MarketDataset(
         prices=pl.DataFrame({"ticker": ["MSFT"]}),
         fundamentals=pl.DataFrame(),
         metadata=metadata,
@@ -901,7 +901,7 @@ def test_snapshot_cache_reuses_loaded_generation_and_refreshes_on_new_data(
             "forward_pe": [18.0],
         }
     )
-    data = DashboardData(assets, pl.DataFrame(), metadata)
+    data = MarketDataset(assets, pl.DataFrame(), metadata)
     engine = FXEngine(rates)
     timing_calls = []
     snapshot_calls = []
@@ -925,7 +925,7 @@ def test_snapshot_cache_reuses_loaded_generation_and_refreshes_on_new_data(
     assert timing_calls == [400]
     assert snapshot_calls == [True]
 
-    refreshed = DashboardData(assets.head(49), pl.DataFrame(), metadata)
+    refreshed = MarketDataset(assets.head(49), pl.DataFrame(), metadata)
     new_snapshot = data_loader.load_screener_snapshot(refreshed.load_id, refreshed, engine)
     assert new_snapshot["z_score"].item() is None
     assert timing_calls == [400, 49]

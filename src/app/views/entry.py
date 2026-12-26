@@ -1,4 +1,12 @@
+"""Render entry analysis controls and prepared timing tables and charts.
+
+EUR and native displays share the same underlying timing signals.
+"""
+
+from __future__ import annotations
+
 from datetime import date
+from typing import TYPE_CHECKING
 
 import plotly.graph_objects as go
 import polars as pl
@@ -6,12 +14,14 @@ import streamlit as st
 from dateutil.relativedelta import relativedelta
 from plotly.subplots import make_subplots
 
-from src.app.logic.data_loader import DashboardData
 from src.app.logic.entry import classify_percentile, classify_z_score
 from src.app.views.colors import Colors
 from src.app.views.constants import assign_info_emojis, get_valid_portfolios
 from src.app.views.tables import key_to_selected_tickers, prepare_ticker_selection
 from src.core.domain_models import AssetType
+
+if TYPE_CHECKING:
+    from src.research.dataset import MarketDataset
 
 
 def highlight_valuation_ranks(val: float) -> str:
@@ -65,7 +75,7 @@ def limit_table_column_order(df_limits: pl.DataFrame) -> list[str]:
 
 
 def render_sidebar_selection(
-    dashboard_data: DashboardData,
+    dashboard_data: MarketDataset,
     portfolio_dict: dict[str, list[str]],
     default_portfolios: list[str] | None = None,
 ) -> tuple[date, int, list[str] | None]:
@@ -127,7 +137,7 @@ def render_sidebar_selection(
 
 
 def render_stock_selection(
-    dashboard_data: DashboardData,
+    dashboard_data: MarketDataset,
     selected_tickers: list[str] | None,
     multi_select: bool = True,
     latest_prices: pl.DataFrame | None = None,

@@ -16,7 +16,6 @@ import pytest
 
 from src.analysis.fx import FXEngine
 from src.analysis.valuation_baseline import BASELINE_SCHEMA, empty_baseline
-from src.app.logic.data_loader import DashboardData
 from src.app.logic.dcf import (
     PRICE_COLS,
     CurrentStockData,
@@ -31,6 +30,7 @@ from src.app.logic.dcf import (
     stack_value_distribution,
 )
 from src.app.views.dcf import _format_model_median_pe, _strict_eur, _terminal_pe_default
+from src.research.dataset import MarketDataset
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -111,7 +111,7 @@ def make_baseline(**overrides: Any) -> pl.DataFrame:
     return pl.DataFrame([row], schema=BASELINE_SCHEMA)
 
 
-def make_extract_dashboard(baselines: pl.DataFrame) -> DashboardData:
+def make_extract_dashboard(baselines: pl.DataFrame) -> MarketDataset:
     prices = pl.DataFrame(
         [
             {
@@ -151,7 +151,7 @@ def make_extract_dashboard(baselines: pl.DataFrame) -> DashboardData:
         ]
     )
     metadata = pl.DataFrame([{"ticker": "TEST", "sector": "Technology"}])
-    return DashboardData(
+    return MarketDataset(
         prices=prices,
         fundamentals=fundamentals,
         metadata=metadata,

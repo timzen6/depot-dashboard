@@ -1,8 +1,8 @@
-"""Shared synthetic data and loader fakes for Streamlit AppTest integration tests.
+"""Synthetic data for the dashboard and Startpage tests.
 
 The harness keeps provider I/O and user YAML out of tests while preserving real page logic.
 Fixed calendars and healthy/negative holdings guard rolling metrics, missing fundamentals,
-and strict EUR/native behavior. `app_harness` builds data; `mock_app_data` installs fakes.
+and strict EUR/native behavior. AppTest swaps the prepared dashboard at its read boundary.
 """
 
 from dataclasses import dataclass
@@ -14,31 +14,23 @@ import polars as pl
 import pytest
 
 import src.app.logic.data_loader as data_loader_module
-import src.config.landing_page as landing_page_module
-import src.core.etf_loader as etf_loader_module
 from src.analysis.fx import FXEngine
+from src.analysis.portfolio import PortfolioEngine
 from src.analysis.valuation_baseline import BASELINE_SCHEMA
-from src.app.logic.data_loader import DashboardData
+from src.app.logic.data_loader import PreparedDashboard
 from src.config.landing_page import LandingPageConfig
 from src.config.models import Portfolio, PortfoliosConfig, PortfolioType, Position
 from src.config.settings import AppSettings, Config, UniverseConfig
 from src.core.domain_models import FINANCIAL_REPORT_SCHEMA
+from src.research.dataset import MarketDataset
 
 
 @dataclass
 class AppHarness:
-    data: DashboardData
+    data: MarketDataset
     config: Config
     portfolio: Portfolio
     landing_config: LandingPageConfig
-
-    @property
-    def portfolios(self) -> dict[str, Portfolio]:
-        return {self.portfolio.name: self.portfolio}
-
-    @property
-    def portfolio_tickers(self) -> dict[str, list[str]]:
-        return {self.portfolio.ui_name: sorted(self.portfolio.tickers)}
 
 
 def _price_row(ticker: str, day: date, index: int) -> dict[str, object]:
@@ -299,8 +291,8 @@ def _metadata() -> pl.DataFrame:
     )
 
 
-@pytest.fixture
-def app_harness(tmp_path: Path) -> AppHarness:
+@pytest.fixture(name="app_harness")
+def app_harness_fixture(tmp_path: Path) -> AppHarness:
     portfolio = Portfolio(
         name="qc_internal",
         display_name="Quality Core",
@@ -319,14 +311,14 @@ def app_harness(tmp_path: Path) -> AppHarness:
         settings=AppSettings(
             base_dir=tmp_path / "data",
             archive_dir=tmp_path / "archive",
-            etf_config_dir=tmp_path / "empty-etfs",
+            etf_config_dir=tmp_path,
             default_portfolio="Quality Core",
             default_portfolio_filter=["Quality Core"],
         ),
         portfolios=PortfoliosConfig(portfolios={"qc_internal": portfolio}),
     )
     return AppHarness(
-        data=DashboardData(
+        data=MarketDataset(
             prices=_prices(),
             fundamentals=_fundamentals(),
             metadata=_metadata(),
@@ -338,52 +330,22 @@ def app_harness(tmp_path: Path) -> AppHarness:
     )
 
 
-@pytest.fixture
-def mock_app_data(
+@pytest.fixture(name="mock_app_data")
+def mock_app_data_fixture(
     monkeypatch: pytest.MonkeyPatch,
     app_harness: AppHarness,
 ) -> AppHarness:
-    harness = app_harness
-
-    class FakeGlobalDataLoader:
-        def __init__(self, config_path: Path = Path("config/config.yaml")) -> None:
-            self.config = harness.config
-
-        def load_data(self) -> DashboardData:
-            return harness.data
-
-        def load_portfolios(self) -> dict[str, Portfolio]:
-            return harness.portfolios
-
-    class FakeETFLoader:
-        def __init__(self, config_dir: Path) -> None:
-            self.config_dir = config_dir
-
-        def get(self, ticker: str) -> None:
-            return None
-
-        def get_all_sectors(self) -> pl.DataFrame:
-            return pl.DataFrame(
-                schema={"ticker": pl.String, "category": pl.String, "weight": pl.Float64}
-            )
-
-        def get_all_countries(self) -> pl.DataFrame:
-            return self.get_all_sectors()
-
-    def fake_load_all_stock_data() -> tuple[DashboardData, dict[str, list[str]], FXEngine]:
-        return (
-            harness.data,
-            harness.portfolio_tickers,
-            FXEngine(harness.data.prices, target_currency="EUR"),
+    def prepared() -> PreparedDashboard:
+        portfolio = app_harness.portfolio
+        prices = app_harness.data.prices
+        return PreparedDashboard(
+            config=app_harness.config,
+            landing_config=app_harness.landing_config,
+            data=app_harness.data,
+            portfolios={portfolio.name: portfolio},
+            open_tickers={portfolio.name: PortfolioEngine().get_open_tickers(portfolio, prices)},
+            fx_engine=FXEngine(prices),
         )
 
-    monkeypatch.setattr(data_loader_module, "GlobalDataLoader", FakeGlobalDataLoader)
-    monkeypatch.setattr(data_loader_module, "load_all_stock_data", fake_load_all_stock_data)
-    monkeypatch.setattr(data_loader_module, "get_app_config", lambda: harness.config)
-    monkeypatch.setattr(
-        landing_page_module,
-        "load_landing_page_config",
-        lambda: harness.landing_config,
-    )
-    monkeypatch.setattr(etf_loader_module, "ETFLoader", FakeETFLoader)
-    return harness
+    monkeypatch.setattr(data_loader_module, "load_dashboard_data", prepared)
+    return app_harness

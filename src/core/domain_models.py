@@ -316,6 +316,9 @@ class ETFHolding(BaseModel):
     weight: float = Field(..., ge=0.0, le=1.0, description="Weight as a percentage (0-100)")
 
 
+ETF_ALLOCATION_SCHEMA = {"ticker": pl.String, "category": pl.String, "weight": pl.Float64}
+
+
 class ETFComposition(BaseModel):
     """Represents the holdings of an ETF."""
 
@@ -404,46 +407,17 @@ class ETFComposition(BaseModel):
 
     @property
     def sectors_df(self) -> pl.DataFrame:
-        """Return sector allocations as a Polars DataFrame."""
-        if not self.sector_weights:
-            return pl.DataFrame(
-                schema={
-                    "ticker": pl.Utf8,
-                    "category": pl.Utf8,
-                    "weight": pl.Float64,
-                }
-            )
-        return pl.DataFrame(
-            [
-                {
-                    "ticker": self.ticker,
-                    "category": item.category,
-                    "weight": item.weight,
-                }
-                for item in self.sector_weights
-            ]
-        )
+        return self._allocations_df(self.sector_weights)
 
     @property
     def countries_df(self) -> pl.DataFrame:
-        """Return country allocations as a Polars DataFrame."""
-        if not self.country_weights:
-            return pl.DataFrame(
-                schema={
-                    "ticker": pl.Utf8,
-                    "category": pl.Utf8,
-                    "weight": pl.Float64,
-                }
-            )
+        return self._allocations_df(self.country_weights)
+
+    def _allocations_df(self, weights: list[AllocationItem]) -> pl.DataFrame:
         return pl.DataFrame(
-            [
-                {
-                    "ticker": self.ticker,
-                    "category": item.category,
-                    "weight": item.weight,
-                }
-                for item in self.country_weights
-            ]
+            [(self.ticker, item.category, item.weight) for item in weights],
+            schema=ETF_ALLOCATION_SCHEMA,
+            orient="row",
         )
 
     @property

@@ -4,16 +4,20 @@
 math independent of missing descriptive medians.
 """
 
+from __future__ import annotations
+
 import math
 from dataclasses import dataclass
 from datetime import date
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import polars as pl
 
 from src.analysis.valuation_baseline import reliable_model_references
-from src.app.logic.data_loader import DashboardData
 from src.core.domain_models import Sector
+
+if TYPE_CHECKING:
+    from src.research.dataset import MarketDataset
 
 
 @dataclass
@@ -169,7 +173,7 @@ def _observed_fcf_yield(
     return _safe_ratio(fcf_per_share, price)
 
 
-def extract_data(ticker: str, data: DashboardData) -> CurrentStockData:
+def extract_data(ticker: str, data: MarketDataset) -> CurrentStockData:
     sector = data.metadata.filter(pl.col("ticker") == ticker).select("sector").item()
     sector_pe = sector_pe_mapping.get(sector, 15)
     prices_last = (

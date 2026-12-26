@@ -5,9 +5,12 @@ EUR conversion for prices. Missing or invalid prices, baselines, and ineligible 
 remain available with neutral status rather than disappearing or inheriting a signal.
 """
 
+from __future__ import annotations
+
+import math
 from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import polars as pl
 from loguru import logger
@@ -16,13 +19,15 @@ from src.analysis.fx import FXEngine
 from src.analysis.portfolio import PortfolioEngine
 from src.analysis.valuation_baseline import Metric
 from src.app.logic.common import COUNTRY_REGION_MAP
-from src.app.logic.data_loader import DashboardData
 from src.app.logic.etf import calculate_etf_weighted_exposure
 from src.app.logic.portfolio import get_portfolio_kpis, get_portfolio_performance
 from src.config.models import Portfolio
 from src.core.company_names import normalize_company_names
 from src.core.domain_models import AssetType, ReportType
 from src.core.etf_loader import ETFLoader
+
+if TYPE_CHECKING:
+    from src.research.dataset import MarketDataset
 
 
 @dataclass(frozen=True)
@@ -251,7 +256,7 @@ def _display_table(rows: pl.DataFrame) -> pl.DataFrame:
 
 
 def prepare_startpage_watchlist(
-    data: DashboardData,
+    data: MarketDataset,
     fx_engine: FXEngine,
     selected_tickers: list[str],
 ) -> StartpageWatchlistData:
@@ -314,7 +319,7 @@ def prepare_startpage_watchlist(
 
 
 def prepare_recent_reports(
-    data: DashboardData,
+    data: MarketDataset,
     selected_tickers: list[str],
     today: date | None = None,
 ) -> RecentReportsData:
@@ -370,7 +375,7 @@ def prepare_recent_reports(
 
 
 def calculate_multiple_portfolio_metrics(
-    data: DashboardData,
+    data: MarketDataset,
     portfolios: list[Portfolio],
     fx_engine: FXEngine,
     portfolio_engine: PortfolioEngine,
@@ -390,60 +395,34 @@ def calculate_multiple_portfolio_metrics(
                 .last()
                 .join(data.metadata, on="ticker", how="left")
             )
-            stock_percentage = (
-                df_latest.filter(pl.col("asset_type") == AssetType.STOCK)
-                .select(pl.col("position_value_EUR"))
-                .sum()
-                .item()
-                / df_latest.select(pl.col("position_value_EUR")).sum().item()
-                * 100
-            )
-            if df_latest.filter(pl.col("asset_type") == AssetType.ETF).height > 0:
-                etf_countries = (
-                    calculate_etf_weighted_exposure(df_latest, etf_loader.get_all_countries())
-                    .drop("weight", "position_value_EUR", "country")
-                    .rename(
-                        {
-                            "weighted_value_EUR": "position_value_EUR",
-                            "category": "country",
-                        }
-                    )
-                    .select(["ticker", "country", "position_value_EUR", "asset_type"])
-                )
-            else:
-                etf_countries = pl.DataFrame(
-                    {
-                        "ticker": [],
-                        "country": [],
-                        "position_value_EUR": [],
-                        "asset_type": [],
-                    }
-                )
             stock_countries = df_latest.filter(pl.col("asset_type") == AssetType.STOCK).select(
-                ["ticker", "country", "position_value_EUR", "asset_type"]
+                "country", "position_value_EUR"
             )
-            df_country = (
-                pl.concat(
-                    [
-                        stock_countries,
-                        etf_countries,
-                    ]
+            portfolio_value = float(df_latest["position_value_EUR"].sum())
+            stock_percentage = (
+                float(stock_countries["position_value_EUR"].sum()) / portfolio_value * 100
+                if math.isfinite(portfolio_value) and portfolio_value > 0
+                else None
+            )
+            etf_countries = calculate_etf_weighted_exposure(
+                df_latest, etf_loader.get_all_countries()
+            ).select(
+                pl.col("category").alias("country"),
+                pl.col("weighted_value_EUR").alias("position_value_EUR"),
+            )
+            value = pl.col("position_value_EUR")
+            total_exposure = value.sum()
+            exposure = dict(
+                pl.concat([stock_countries, etf_countries])
+                .group_by(pl.col("country").replace(COUNTRY_REGION_MAP).alias("region"))
+                .agg(value.sum())
+                .select(
+                    "region",
+                    pl.when(total_exposure.is_finite() & (total_exposure > 0))
+                    .then(value / total_exposure * 100)
+                    .alias("relative"),
                 )
-                .with_columns(pl.col("country").replace(COUNTRY_REGION_MAP).alias("region"))
-                .group_by("region")
-                .agg(pl.col("position_value_EUR").sum())
-                .sort("position_value_EUR", descending=True)
-                .with_columns(
-                    (pl.col("position_value_EUR") / pl.col("position_value_EUR").sum() * 100).alias(
-                        "relative"
-                    )
-                )
-            )
-            usa_percentage = (
-                df_country.filter(pl.col("region") == "USA").select(pl.col("relative")).item()
-            )
-            europe_percentage = (
-                df_country.filter(pl.col("region") == "Europe").select(pl.col("relative")).item()
+                .iter_rows()
             )
             portfolio_data.append(
                 {
@@ -452,8 +431,8 @@ def calculate_multiple_portfolio_metrics(
                     "current_yoy_dividend": kpis.current_yoy_dividend_value,
                     "latest": kpis.latest_date,
                     "yoy_return": kpis.yoy_return_pct,
-                    "usa_percentage": usa_percentage,
-                    "europe_percentage": europe_percentage,
+                    "usa_percentage": exposure.get("USA", 0.0),
+                    "europe_percentage": exposure.get("Europe", 0.0),
                     "stock_percentage": stock_percentage,
                 }
             )

@@ -3,8 +3,11 @@
 Timing badges use the same classes as the Entry overview.
 """
 
+from __future__ import annotations
+
 import math
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 import pandas as pd
 import plotly.express as px
@@ -12,7 +15,6 @@ import polars as pl
 import streamlit as st
 
 from src.app.logic.common import get_strategy_factor_profiles
-from src.app.logic.data_loader import DashboardData
 from src.app.logic.entry import (
     TACTICAL_CLASSES,
     VALUATION_CLASSES,
@@ -28,6 +30,9 @@ from src.app.views.colors import (
 from src.app.views.constants import get_valid_portfolios
 from src.app.views.tables import key_to_selected_tickers, prepare_ticker_selection
 from src.core.strategy_engine import StrategyEngine
+
+if TYPE_CHECKING:
+    from src.research.dataset import MarketDataset
 
 
 def render_factor_overview_chart(
@@ -431,7 +436,7 @@ def render_selected_details(rows: pl.DataFrame) -> None:
 
 def render_in_depth_performance_charts(
     plot_selection: list[str],
-    dashboard_data: DashboardData,
+    dashboard_data: MarketDataset,
     plot_height: int = 400,
 ) -> None:
     """Render in-depth performance charts for selected stocks."""
