@@ -17,8 +17,10 @@ import src.app.logic.dcf as logic
 from src.analysis.fx import FXEngine
 from src.app.logic.data_loader import DashboardData
 from src.app.logic.dcf import CurrentStockData, DCFInputs, DCFResult
+from src.app.logic.stock_detail import get_model_reference
 from src.app.views.colors import COLOR_SCALE_CONTRAST, Colors
 from src.app.views.constants import CURRENCY_SYMBOLS, assign_info_emojis
+from src.app.views.stock_detail import render_fcf_yield_chart, render_pe_ratio_chart
 
 GRANULARITY_LABELS = {
     "per_year": "Per year (11 bars)",
@@ -118,9 +120,11 @@ def display_relevant_data(
         fx_engine,
     )
 
+    annual_fundamentals = data.fundamentals.filter(
+        (pl.col("ticker") == ticker) & (pl.col("period_type") == "annual")
+    )
     fund = (
-        data.fundamentals.filter((pl.col("ticker") == ticker) & (pl.col("period_type") == "annual"))
-        .select(["date", "net_profit_margin", "revenue_growth"])
+        annual_fundamentals.select(["date", "net_profit_margin", "revenue_growth"])
         .rename(
             {
                 "net_profit_margin": "Net Profit Margin",
@@ -169,36 +173,105 @@ def display_relevant_data(
             )
             st.metric("Current PE", f"{current_data.current_pe:.1f}")
         st.metric("Sector PE", f"{current_data.sector_pe:.1f}")
-        st.metric(
-            "Current Price",
-            f"{current_data.current_price:.2f} {price_currency_symbol}",
-        )
-        st.caption(_eur_caption(current_price_eur, current_price_fx_reason))
-        st.metric(
-            fcf_yield_label,
-            _format_percent(current_data.observed_fcf_yield),
-        )
-        if (
-            fcf_source == "TTM"
-            and current_data.annual_fcf_yield is not None
-            and math.isfinite(current_data.annual_fcf_yield)
-        ):
-            st.caption(f"Annual FCF Yield: {_format_percent(current_data.annual_fcf_yield)}")
+        price_col, fcf_yield_col = st.columns(2)
+        with price_col:
+            st.metric(
+                "Current Price",
+                f"{current_data.current_price:.2f} {price_currency_symbol}",
+            )
+            st.caption(_eur_caption(current_price_eur, current_price_fx_reason))
+        with fcf_yield_col:
+            st.metric(
+                fcf_yield_label,
+                _format_percent(current_data.observed_fcf_yield),
+            )
+            if (
+                fcf_source == "TTM"
+                and current_data.annual_fcf_yield is not None
+                and math.isfinite(current_data.annual_fcf_yield)
+            ):
+                st.caption(f"Annual FCF Yield: {_format_percent(current_data.annual_fcf_yield)}")
     with col1:
-        fig = px.bar(
-            fund,
-            x="date",
-            y="value",
-            color="metric",
-            barmode="group",
-            color_discrete_sequence=COLOR_SCALE_CONTRAST,
+        margin_tab, cash_tab, valuation_tab = st.tabs(
+            ["Margin & Growth", "Cash Conversion", "P/E & FCF Yield"]
         )
-        fig.update_layout(
-            legend_title_text="",
-            xaxis_title="Date",
-            yaxis_title="Value (%)",
-        )
-        st.plotly_chart(fig)
+        with margin_tab:
+            fig = px.bar(
+                fund,
+                x="date",
+                y="value",
+                color="metric",
+                barmode="group",
+                color_discrete_sequence=COLOR_SCALE_CONTRAST,
+            )
+            fig.update_layout(
+                height=300,
+                legend_title_text="",
+                xaxis_title="Date",
+                yaxis_title="Value (%)",
+                margin={"t": 20, "b": 20, "l": 40, "r": 20},
+            )
+            st.plotly_chart(fig, use_container_width=True)
+        with cash_tab:
+            if "cash_conversion_ratio" not in annual_fundamentals.columns:
+                st.info("Cash conversion data not available.")
+            else:
+                cash_conversion = (
+                    annual_fundamentals.select(["date", "cash_conversion_ratio"])
+                    .filter(
+                        pl.col("cash_conversion_ratio").is_not_null()
+                        & pl.col("cash_conversion_ratio").is_finite()
+                    )
+                    .with_columns(
+                        (pl.col("cash_conversion_ratio") * 100).alias("Cash Conversion (%)")
+                    )
+                    .sort("date")
+                )
+                if cash_conversion.is_empty():
+                    st.info("Cash conversion data not available.")
+                else:
+                    fig = px.bar(
+                        cash_conversion,
+                        x="date",
+                        y="Cash Conversion (%)",
+                        color_discrete_sequence=[Colors.blue],
+                    )
+                    fig.add_hline(
+                        y=100,
+                        line_dash="dash",
+                        line_color=Colors.amber,
+                        annotation_text="100%",
+                    )
+                    fig.update_layout(
+                        height=300,
+                        showlegend=False,
+                        xaxis_title="Date",
+                        yaxis_title="Cash Conversion (%)",
+                        margin={"t": 20, "b": 20, "l": 40, "r": 20},
+                    )
+                    st.plotly_chart(fig, use_container_width=True)
+        with valuation_tab:
+            prices = data.prices.filter(pl.col("ticker") == ticker)
+            pe_reference = get_model_reference(data.valuation_baselines, ticker, "pe_ratio")
+            fcf_reference = get_model_reference(data.valuation_baselines, ticker, "fcf_yield")
+            valuation_chart_height = 300
+            pe_col, fcf_col = st.columns(2)
+            with pe_col:
+                render_pe_ratio_chart(
+                    prices,
+                    ticker,
+                    model_reference=pe_reference,
+                    height=valuation_chart_height,
+                )
+            with fcf_col:
+                render_fcf_yield_chart(
+                    prices,
+                    ticker,
+                    fx_engine,
+                    use_log=False,
+                    model_reference=fcf_reference,
+                    height=valuation_chart_height,
+                )
 
     with st.expander("Metric definitions & provenance"):
         st.markdown(
@@ -284,6 +357,48 @@ def display_dcf_result(result: DCFResult, data: CurrentStockData, fx_engine: FXE
         badge_color, badge_label = tv_share_status(result.tv_share)
         st.metric("Terminal Value Share", f"{result.tv_share:.1%}")
         st.markdown(f":{badge_color}[**{badge_label}**]")
+
+
+def _copy_single_scenario(ticker: str, target_prefixes: tuple[str, ...]) -> None:
+    """Copy current widget values once, leaving subsequent scenario edits independent."""
+    source_prefix = f"single_{ticker}_"
+    single_values = [
+        (key[len(source_prefix) :], value)
+        for key, value in st.session_state.items()
+        if isinstance(key, str) and key.startswith(source_prefix)
+    ]
+    for target_prefix in target_prefixes:
+        for suffix, value in single_values:
+            st.session_state[f"{target_prefix}{suffix}"] = value
+
+
+def display_scenario_copy_controls(ticker: str) -> None:
+    help_text = "Copy current Single Scenario inputs once; later edits stay independent."
+    copy_both_col, copy_a_col, copy_b_col = st.columns(3)
+    with copy_both_col:
+        if st.button(
+            "Copy Single → A & B",
+            key=f"copy_single_a_b_{ticker}",
+            help=help_text,
+        ):
+            _copy_single_scenario(
+                ticker,
+                (f"scenario_a_{ticker}_", f"scenario_b_{ticker}_"),
+            )
+    with copy_a_col:
+        if st.button(
+            "Copy Single → A",
+            key=f"copy_single_a_{ticker}",
+            help=help_text,
+        ):
+            _copy_single_scenario(ticker, (f"scenario_a_{ticker}_",))
+    with copy_b_col:
+        if st.button(
+            "Copy Single → B",
+            key=f"copy_single_b_{ticker}",
+            help=help_text,
+        ):
+            _copy_single_scenario(ticker, (f"scenario_b_{ticker}_",))
 
 
 def display_scenario_comparison(

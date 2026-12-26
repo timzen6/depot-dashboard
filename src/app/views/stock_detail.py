@@ -243,6 +243,8 @@ def render_pe_ratio_chart(
     ticker: str,
     start_date: date | None = None,
     model_reference: dict[str, Any] | None = None,
+    *,
+    height: int = 400,
 ) -> None:
     """Render P/E history with current, reliability-gated model reference lines."""
     if df_price.is_empty():
@@ -268,7 +270,7 @@ def render_pe_ratio_chart(
     if model_reference is not None:
         for key, color, dash in (
             ("p20", COLOR_SCALE_GREEN_RED[0], "dot"),
-            ("p50", COLOR_SCALE_GREEN_RED[2], "dash"),
+            ("model_p50", COLOR_SCALE_GREEN_RED[2], "dash"),
             ("p80", COLOR_SCALE_GREEN_RED[4], "dot"),
         ):
             fig.add_hline(
@@ -276,7 +278,7 @@ def render_pe_ratio_chart(
                 line_dash=dash,
                 line_color=color,
             )
-    fig.update_layout(template="plotly_white", height=400, legend_title_text="")
+    fig.update_layout(template="plotly_white", height=height, legend_title_text="")
     st.plotly_chart(fig, use_container_width=True)
     if model_reference is not None:
         st.caption(
@@ -292,6 +294,8 @@ def render_fcf_yield_chart(
     start_date: date | None = None,
     use_log: bool = True,
     model_reference: dict[str, Any] | None = None,
+    *,
+    height: int = 500,
 ) -> None:
     if (
         df_price.is_empty()
@@ -413,7 +417,7 @@ def render_fcf_yield_chart(
         hovermode="x unified",
         legend=dict(orientation="h", y=1.1),
         margin=dict(t=80, l=10, r=10, b=10),
-        height=500,
+        height=height,
     )
 
     # Axes Updates
@@ -431,6 +435,7 @@ def render_fcf_yield_chart(
         secondary_y=True,
     )
 
+    st.plotly_chart(fig, use_container_width=True)
     latest_fx_reason = df_price.tail(1).select("close_EUR_reason").item()
     if latest_fx_reason:
         st.caption(f"Latest EUR price unavailable: {latest_fx_reason}")
@@ -450,7 +455,6 @@ def render_fcf_yield_chart(
             "Current model FCF yield reference unavailable: reliable monthly history is "
             "insufficient or tied."
         )
-    st.plotly_chart(fig, use_container_width=True)
 
 
 def render_price_chart(

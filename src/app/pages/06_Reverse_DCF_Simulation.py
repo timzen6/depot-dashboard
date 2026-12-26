@@ -49,6 +49,7 @@ if selected_tickers:
         dcf_view.display_value_distribution(data, inputs, result.tv_share)
         dcf_view.display_json_export(data, inputs, result)
     with tab2:
+        dcf_view.display_scenario_copy_controls(ticker)
         scenario_a_col, scenario_b_col = st.columns(2)
         with scenario_a_col:
             inputs_a = dcf_view.display_input_form(

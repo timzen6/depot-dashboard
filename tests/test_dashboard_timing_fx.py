@@ -1144,17 +1144,23 @@ def test_pe_chart_has_unlabeled_references_and_explainer_below(
     assert render_order == ["chart", "caption"]
 
 
-def test_fcf_chart_uses_shared_model_p50_for_reference_line(
+def test_fcf_chart_uses_shared_model_p50_and_places_caption_below(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     figures = []
     captions: list[str] = []
-    monkeypatch.setattr(
-        stock_detail_view.st,
-        "plotly_chart",
-        lambda fig, **kwargs: figures.append(fig),
-    )
-    monkeypatch.setattr(stock_detail_view.st, "caption", captions.append)
+    render_order: list[str] = []
+
+    def capture_chart(fig: Any, **kwargs: Any) -> None:
+        figures.append(fig)
+        render_order.append("chart")
+
+    def capture_caption(text: str) -> None:
+        captions.append(text)
+        render_order.append("caption")
+
+    monkeypatch.setattr(stock_detail_view.st, "plotly_chart", capture_chart)
+    monkeypatch.setattr(stock_detail_view.st, "caption", capture_caption)
     prices = pl.DataFrame(
         {
             "ticker": ["TEST", "TEST"],
@@ -1189,6 +1195,7 @@ def test_fcf_chart_uses_shared_model_p50_for_reference_line(
         for annotation in figure.layout.annotations
     )
     assert any("P20 3.0%" in caption and "P80 5.0%" in caption for caption in captions)
+    assert render_order == ["chart", "caption"]
 
 
 def test_simple_price_chart_does_not_require_or_plot_mechanical_fair_value(
