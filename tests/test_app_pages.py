@@ -761,6 +761,36 @@ def test_reverse_dcf_metric_definitions_are_collapsed(
     )
 
 
+def test_reverse_dcf_context_chart_tabs_render(mock_app_data: AppHarness) -> None:
+    use_single_holding(mock_app_data)
+
+    at = run_page("pages/06_Reverse_DCF_Simulation.py", selected_stock="TEST")
+
+    tabs = {tab.label: tab for tab in at.tabs}
+    assert {"Margin & Growth", "Cash Conversion", "P/E & FCF Yield"}.issubset(tabs)
+    assert len(tabs["Margin & Growth"].get("plotly_chart")) == 1
+    assert len(tabs["Cash Conversion"].get("plotly_chart")) == 1
+    assert len(tabs["P/E & FCF Yield"].get("plotly_chart")) == 2
+
+
+def test_reverse_dcf_empty_cash_conversion_series_renders_info(
+    mock_app_data: AppHarness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    current_data = dcf_logic.extract_data("TEST", mock_app_data.data)
+    mock_app_data.data.fundamentals = mock_app_data.data.fundamentals.with_columns(
+        pl.lit(None, dtype=pl.Float64).alias("cash_conversion_ratio")
+    )
+    monkeypatch.setattr(dcf_logic, "extract_data", lambda _ticker, _data: current_data)
+    use_single_holding(mock_app_data)
+
+    at = run_page("pages/06_Reverse_DCF_Simulation.py", selected_stock="TEST")
+
+    cash_tab = next(tab for tab in at.tabs if tab.label == "Cash Conversion")
+    assert not cash_tab.get("plotly_chart")
+    assert [info.value for info in cash_tab.info] == ["Cash conversion data not available."]
+
+
 def test_reverse_dcf_invalid_shares_and_eps_render_unavailable(
     mock_app_data: AppHarness,
 ) -> None:
@@ -813,6 +843,63 @@ def test_reverse_dcf_scenario_a_b_parity_and_widget_isolation(
     assert at.slider(key=growth_widget_b).value == scenario_b_growth
     assert metric_value(at, "Scenario B Value per Share") == scenario_b_native
     assert metric_value(at, "Scenario A Value per Share") != scenario_a_native
+
+
+def test_reverse_dcf_single_scenario_copy_is_explicit_and_ticker_scoped(
+    mock_app_data: AppHarness,
+) -> None:
+    use_single_holding(mock_app_data)
+    at = run_page("pages/06_Reverse_DCF_Simulation.py", selected_stock="TEST")
+    growth_widget_single = "single_TEST_growth_5y"
+    growth_widget_a = "scenario_a_TEST_growth_5y"
+    growth_widget_b = "scenario_b_TEST_growth_5y"
+    other_ticker_state = {
+        "single_Z_NEGATIVE_growth_5y": 7.0,
+        "scenario_a_Z_NEGATIVE_growth_5y": 8.0,
+        "scenario_b_Z_NEGATIVE_growth_5y": 9.0,
+    }
+    for key, value in other_ticker_state.items():
+        at.session_state[key] = value
+
+    def click_copy(label: str) -> None:
+        next(button for button in at.button if button.label == label).click().run()
+        assert_clean(at)
+
+    at.slider(key=growth_widget_single).set_value(16.0).run()
+    at.slider(key="single_TEST_discount_rate").set_value(12.5).run()
+    assert_clean(at)
+    click_copy("Copy Single → A & B")
+
+    source_prefix = "single_TEST_"
+    single_values = {
+        key[len(source_prefix) :]: value
+        for key, value in at.session_state.items()
+        if isinstance(key, str) and key.startswith(source_prefix)
+    }
+    assert single_values
+    for target_prefix in ("scenario_a_TEST_", "scenario_b_TEST_"):
+        for suffix, value in single_values.items():
+            assert at.session_state[f"{target_prefix}{suffix}"] == value
+
+    at.slider(key=growth_widget_single).set_value(21.0).run()
+    assert_clean(at)
+    assert at.slider(key=growth_widget_a).value == 16.0
+    assert at.slider(key=growth_widget_b).value == 16.0
+
+    click_copy("Copy Single → A")
+    assert at.slider(key=growth_widget_a).value == 21.0
+    assert at.slider(key=growth_widget_b).value == 16.0
+
+    at.slider(key=growth_widget_single).set_value(24.0).run()
+    assert_clean(at)
+    assert at.slider(key=growth_widget_a).value == 21.0
+    assert at.slider(key=growth_widget_b).value == 16.0
+
+    click_copy("Copy Single → B")
+    assert at.slider(key=growth_widget_a).value == 21.0
+    assert at.slider(key=growth_widget_b).value == 24.0
+    for key, value in other_ticker_state.items():
+        assert at.session_state[key] == value
 
 
 def test_reverse_dcf_scenario_comparison_json_export(
