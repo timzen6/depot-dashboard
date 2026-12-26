@@ -128,7 +128,7 @@ def test_nonfinite_converted_close_is_null_with_a_diagnostic() -> None:
     assert "invalid EUR close after conversion" in row["price_diagnostic"]
 
 
-def test_calm_watchlist_transmits_seven_columns_and_colors_only_extremes(
+def test_watchlist_transmits_columns_and_colors_above_fair_valuations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     tickers = ["GOOD", "FAIR", "ELEVATED", "OUTSIDE", "NEUTRAL"]
@@ -144,7 +144,7 @@ def test_calm_watchlist_transmits_seven_columns_and_colors_only_extremes(
             "pe_ratio": [10.0, 20.0, 30.0, 40.0, 50.0],
             "pe_status": ["good", "fair", "elevated", "outside", "neutral"],
             "fcf_yield": [5.0] * 5,
-            "fcf_status": ["neutral"] * 5,
+            "fcf_status": ["good", "fair", "elevated", "outside", "neutral"],
             "pe_has_warnings": [False] * 5,
             "fcf_has_warnings": [False] * 5,
         }
@@ -173,7 +173,11 @@ def test_calm_watchlist_transmits_seven_columns_and_colors_only_extremes(
     ]
     assert styler.data.columns.tolist() == expected_columns
     assert list(kwargs["column_order"]) == expected_columns
-    assert styler.to_html().count("background-color") == 2
+    html = styler.to_html()
+    assert html.count("background-color") == 2
+    assert html.count("#f59e0b") == 1
+    assert html.count("#fca5a5") == 1
+    assert "#6ee7b7" not in html
 
 
 def test_watchlist_projection_preserves_details_outside_compact_view(
