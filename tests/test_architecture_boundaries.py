@@ -121,6 +121,30 @@ def test_read_service_imports_do_not_load_app_or_streamlit() -> None:
     )
 
 
+def test_mcp_server_imports_do_not_load_ui_etl_or_portfolios() -> None:
+    code = (
+        "import sys\n"
+        "import src.mcp_server\n"
+        "import src.mcp_server.server\n"
+        "forbidden = (\n"
+        "    'streamlit', 'yfinance', 'src.app', 'src.etl',\n"
+        "    'src.core.admin_engine', 'src.core.portfolio_reader',\n"
+        ")\n"
+        "assert not any(\n"
+        "    name == root or name.startswith(f'{root}.')\n"
+        "    for name in sys.modules for root in forbidden\n"
+        ")\n"
+    )
+
+    subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
 def test_read_loading_has_no_ui_or_write_dependencies(tmp_path: Path) -> None:
     code = """
 import sys

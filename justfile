@@ -51,6 +51,10 @@ snapshot:
 app:
     uv run streamlit run src/app/00_Startpage.py
 
+# Serve read-only local research tools over MCP stdio
+mcp:
+    uv run python -m src.mcp_server
+
 # Inspect configured Parquet schemas without modifying local data
 inspect-schema:
     uv run python -m src.inspection schema
