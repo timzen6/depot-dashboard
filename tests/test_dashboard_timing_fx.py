@@ -9,13 +9,13 @@ from src.analysis.fx import FXEngine
 from src.analysis.valuation_baseline import empty_baseline
 from src.app.logic import data_loader
 from src.app.logic import entry as entry_logic
-from src.app.logic.llm_context import ContextBuilder
 from src.app.logic.screener import prepare_screener_snapshot
 from src.app.logic.stock_detail import aggregate_yearly_price_metrics
 from src.app.views import entry as entry_view
 from src.app.views import screener as screener_view
 from src.app.views import stock_detail as stock_detail_view
 from src.app.views.colors import SCREENER_VALUATION_COLORS
+from src.research.context import build_stock_context
 from src.research.dataset import MarketDataset
 
 
@@ -275,7 +275,7 @@ def test_llm_timing_export_keeps_only_shared_fx_reason() -> None:
         metadata=pl.DataFrame(),
     )
 
-    export = ContextBuilder(data, FXEngine(rates)).get_timing(["TEST"])
+    export = build_stock_context(data, FXEngine(rates), ["TEST"], ["timing"])["timing"]
 
     assert "close_EUR_reason" in export["columns"]
     assert "sma_50_EUR_reason" not in export["columns"]

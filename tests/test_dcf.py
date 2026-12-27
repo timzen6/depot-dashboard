@@ -16,28 +16,29 @@ import pytest
 
 from src.analysis.fx import FXEngine
 from src.analysis.valuation_baseline import BASELINE_SCHEMA, empty_baseline
-from src.app.logic.dcf import (
-    PRICE_COLS,
-    CurrentStockData,
+from src.app.logic.dcf import stack_value_distribution
+from src.app.views.dcf import _format_model_median_pe, _terminal_pe_default
+from src.research.dataset import MarketDataset
+from src.research.dcf import (
+    DcfBaseline,
     DCFInputs,
+    NamedDcfScenario,
     _project_cashflows,
     cc_soft_cap_warning,
     check_terminal_pe,
     compute_value_distribution,
     currencies_comparable,
-    extract_data,
+    get_dcf_baseline,
+    run_dcf_scenarios,
     run_dcf_simulation,
-    stack_value_distribution,
 )
-from src.app.views.dcf import _format_model_median_pe, _strict_eur, _terminal_pe_default
-from src.research.dataset import MarketDataset
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
 
-def make_stock_data(**overrides: Any) -> CurrentStockData:
+def make_stock_data(**overrides: Any) -> DcfBaseline:
     defaults: dict[str, Any] = {
         "ticker": "TEST",
         "currency": "USD",
@@ -55,14 +56,19 @@ def make_stock_data(**overrides: Any) -> CurrentStockData:
         "current_price_date": date(2026, 12, 22),
         "price_currency": "USD",
         "current_pe": 50.0,
-        "median_pe": 20.0,
+        "model_p50": 20.0,
         "sector_pe": 22.0,
         "observed_fcf_yield": 0.018,
         "observed_fcf_source": "TTM",
         "observed_fcf_report_date": date(2026, 12, 15),
         "annual_fcf_yield": 0.018,
+        "base_year_date": date(2026, 12, 15),
+        "annual_history": [],
+        "mean_profit_margin": 0.10,
+        "current_price_eur": None,
+        "current_price_eur_fx_reason": None,
     }
-    return CurrentStockData(**{**defaults, **overrides})
+    return DcfBaseline(**{**defaults, **overrides})
 
 
 def make_inputs(**overrides: Any) -> DCFInputs:
@@ -109,6 +115,12 @@ def make_baseline(**overrides: Any) -> pl.DataFrame:
     )
     row.update(overrides)
     return pl.DataFrame([row], schema=BASELINE_SCHEMA)
+
+
+def empty_fx() -> FXEngine:
+    return FXEngine(
+        pl.DataFrame(schema={"ticker": pl.String, "date": pl.Date, "close": pl.Float64})
+    )
 
 
 def make_extract_dashboard(baselines: pl.DataFrame) -> MarketDataset:
@@ -159,7 +171,7 @@ def make_extract_dashboard(baselines: pl.DataFrame) -> MarketDataset:
     )
 
 
-def legacy_total_value(data: CurrentStockData, inputs: DCFInputs) -> float:
+def legacy_total_value(data: DcfBaseline, inputs: DCFInputs) -> float:
     """Pre-guardrail formula (FCF = Net Income, CC = 100%) computed in plain Python."""
     revenue = data.revenue
     total = 0.0
@@ -338,7 +350,7 @@ def test_check_terminal_pe_invalid_median_preserves_calculations(
 
 def test_run_dcf_simulation_allows_missing_model_median() -> None:
     reference = run_dcf_simulation(make_stock_data(), make_inputs())
-    result = run_dcf_simulation(make_stock_data(median_pe=None), make_inputs())
+    result = run_dcf_simulation(make_stock_data(model_p50=None), make_inputs())
 
     assert result.total_value == pytest.approx(reference.total_value)
     assert result.terminal_pe_check.implied_g == pytest.approx(
@@ -356,15 +368,14 @@ def test_extract_data_uses_only_reliable_model_p50(
 ) -> None:
     data = make_extract_dashboard(make_baseline(model_reliable=model_reliable))
 
-    result = extract_data("TEST", data)
+    result = get_dcf_baseline(data, empty_fx(), "TEST")
 
-    assert result.median_pe == expected
-    assert "median_pe" not in PRICE_COLS
+    assert result.model_p50 == expected
 
 
 def test_extract_data_without_model_baseline_has_no_median() -> None:
-    result = extract_data("TEST", make_extract_dashboard(empty_baseline()))
-    assert result.median_pe is None
+    result = get_dcf_baseline(make_extract_dashboard(empty_baseline()), empty_fx(), "TEST")
+    assert result.model_p50 is None
 
 
 @pytest.mark.parametrize("median_pe", [None, float("nan"), float("inf"), float("-inf"), 0.0, -10.0])
@@ -374,13 +385,13 @@ def test_model_median_view_displays_invalid_values_as_na(median_pe: float | None
 
 @pytest.mark.parametrize("sector_pe", [None, float("nan"), float("inf"), float("-inf"), 0.0, -10.0])
 def test_terminal_pe_default_falls_back_from_invalid_sector(sector_pe: float | None) -> None:
-    data = make_stock_data(sector_pe=sector_pe, median_pe=20.0)
+    data = make_stock_data(sector_pe=sector_pe, model_p50=20.0)
     assert _terminal_pe_default(data) == 20.0
 
 
 def test_terminal_pe_default_priority_fallback_and_clamping() -> None:
-    assert _terminal_pe_default(make_stock_data(sector_pe=22.0, median_pe=20.0)) == 22.0
-    assert _terminal_pe_default(make_stock_data(sector_pe=None, median_pe=None)) == 15.0
+    assert _terminal_pe_default(make_stock_data(sector_pe=22.0, model_p50=20.0)) == 22.0
+    assert _terminal_pe_default(make_stock_data(sector_pe=None, model_p50=None)) == 15.0
     assert _terminal_pe_default(make_stock_data(sector_pe=100.0)) == 50.0
     assert _terminal_pe_default(make_stock_data(sector_pe=1.0)) == 5.0
 
@@ -606,7 +617,7 @@ def test_negative_cash_conversion_flows_through_projection() -> None:
 
 
 def test_extract_data_computes_observed_and_annual_fcf_yields_with_provenance() -> None:
-    result = extract_data("TEST", make_extract_dashboard(make_baseline()))
+    result = get_dcf_baseline(make_extract_dashboard(make_baseline()), empty_fx(), "TEST")
 
     assert result.observed_fcf_yield == pytest.approx(120.0 / 100.0 / 50.0)
     assert result.annual_fcf_yield == pytest.approx(90.0 / 100.0 / 50.0)
@@ -620,7 +631,7 @@ def test_extract_data_observed_fcf_yield_rejects_currency_mismatch() -> None:
     dashboard = make_extract_dashboard(make_baseline())
     dashboard.prices = dashboard.prices.with_columns(pl.lit("EUR").alias("fcf_currency"))
 
-    result = extract_data("TEST", dashboard)
+    result = get_dcf_baseline(dashboard, empty_fx(), "TEST")
 
     assert result.observed_fcf_yield is None
     assert result.annual_fcf_yield == pytest.approx(90.0 / 100.0 / 50.0)
@@ -630,7 +641,7 @@ def test_extract_data_annual_fcf_yield_rejects_currency_mismatch() -> None:
     dashboard = make_extract_dashboard(make_baseline())
     dashboard.fundamentals = dashboard.fundamentals.with_columns(pl.lit("EUR").alias("currency"))
 
-    result = extract_data("TEST", dashboard)
+    result = get_dcf_baseline(dashboard, empty_fx(), "TEST")
 
     assert result.annual_fcf_yield is None
     assert result.observed_fcf_yield == pytest.approx(120.0 / 100.0 / 50.0)
@@ -644,7 +655,7 @@ def test_gbp_pence_mismatch_preserves_native_math_but_disables_yields() -> None:
         pl.lit("GBP").alias("fcf_currency"),
     )
     dashboard.fundamentals = dashboard.fundamentals.with_columns(pl.lit("GBP").alias("currency"))
-    data = extract_data("TEST", dashboard)
+    data = get_dcf_baseline(dashboard, empty_fx(), "TEST")
 
     result = run_dcf_simulation(data, make_inputs())
     reference = run_dcf_simulation(
@@ -669,7 +680,7 @@ def test_blank_currencies_disable_observed_annual_and_forward_yields() -> None:
         pl.lit("\t").alias("fcf_currency"),
     )
     dashboard.fundamentals = dashboard.fundamentals.with_columns(pl.lit("").alias("currency"))
-    data = extract_data("TEST", dashboard)
+    data = get_dcf_baseline(dashboard, empty_fx(), "TEST")
 
     result = run_dcf_simulation(data, make_inputs())
 
@@ -686,7 +697,7 @@ def test_extract_data_observed_fcf_yield_guards_invalid_inputs(
     dashboard = make_extract_dashboard(make_baseline())
     dashboard.prices = dashboard.prices.with_columns(pl.lit(value).alias(column))
 
-    result = extract_data("TEST", dashboard)
+    result = get_dcf_baseline(dashboard, empty_fx(), "TEST")
 
     if column == "fcf" and value is not None and math.isfinite(value):
         assert result.observed_fcf_yield == pytest.approx(value / 100.0 / 50.0)
@@ -705,7 +716,7 @@ def test_extract_data_annual_fcf_yield_guards_invalid_inputs(
     else:
         dashboard.fundamentals = dashboard.fundamentals.with_columns(pl.lit(value).alias(column))
 
-    result = extract_data("TEST", dashboard)
+    result = get_dcf_baseline(dashboard, empty_fx(), "TEST")
 
     if column == "free_cash_flow" and value is not None and math.isfinite(value):
         assert result.annual_fcf_yield == pytest.approx(value / 100.0 / 50.0)
@@ -809,7 +820,8 @@ def test_implied_pe_guards_invalid_eps(eps: float) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_strict_eur_targets_convert_current_price_and_dcf_value() -> None:
+@pytest.mark.parametrize("currency", ["USD", "KRW"])
+def test_named_dcf_scenarios_preserve_native_parity_with_strict_eur(currency: str) -> None:
     engine = FXEngine(
         pl.DataFrame(
             {
@@ -819,46 +831,46 @@ def test_strict_eur_targets_convert_current_price_and_dcf_value() -> None:
             }
         )
     )
-    data = make_stock_data()
-    result = run_dcf_simulation(data, make_inputs())
-    native_value = result.total_value_per_share
+    dataset = make_extract_dashboard(make_baseline())
+    dataset.fundamentals = dataset.fundamentals.with_columns(currency=pl.lit(currency))
+    dataset.prices = dataset.prices.with_columns(currency=pl.lit(currency))
+    data = get_dcf_baseline(dataset, engine, "TEST")
+    scenarios = [
+        NamedDcfScenario("Base", make_inputs()),
+        NamedDcfScenario("Stress", make_inputs(terminal_pe=12.0, cc_mode="linear")),
+    ]
+    results = run_dcf_scenarios(data, engine, scenarios)
+    assert [result.name for result in results] == ["Base", "Stress"]
+    assert data.current_price == 50.0
+    assert data.current_price_eur == (40.0 if currency == "USD" else None)
+    for scenario, result in zip(scenarios, results, strict=True):
+        assert result.result == run_dcf_simulation(data, scenario.inputs)
+        native_value = result.result.total_value_per_share
+        assert native_value is not None
+        assert result.value_eur_fx_reason == data.current_price_eur_fx_reason
+        if currency == "KRW":
+            assert result.value_per_share_eur is None
+            assert "unsupported currency KRW" in (result.value_eur_fx_reason or "")
+        else:
+            assert result.value_per_share_eur == pytest.approx(native_value / 1.25)
+            assert result.value_eur_fx_reason is None
 
-    price_eur, price_reason = _strict_eur(
-        data.current_price, data.price_currency, data.current_price_date, engine
+
+def test_dcf_baseline_uses_five_annual_reports_and_finite_means() -> None:
+    dataset = make_extract_dashboard(make_baseline())
+    dataset.fundamentals = pl.concat(
+        [
+            dataset.fundamentals.with_columns(
+                date=pl.lit(date(year, 12, 15)),
+                revenue_growth=pl.lit(float("nan") if year == 2025 else (year - 2020) / 100),
+            )
+            for year in range(2020, 2027)
+        ]
     )
-    value_eur, value_reason = _strict_eur(
-        result.total_value_per_share, data.currency, data.current_price_date, engine
-    )
-
-    assert price_eur == pytest.approx(40.0)
-    assert value_eur == pytest.approx(native_value / 1.25)
-    assert price_reason is None
-    assert value_reason is None
-    assert result.total_value_per_share == native_value
-
-
-def test_strict_eur_targets_reject_krw_without_changing_native_math() -> None:
-    engine = FXEngine(
-        pl.DataFrame(schema={"ticker": pl.String, "date": pl.Date, "close": pl.Float64})
-    )
-    krw_data = make_stock_data(currency="KRW", price_currency="KRW")
-    usd_result = run_dcf_simulation(make_stock_data(), make_inputs())
-    krw_result = run_dcf_simulation(krw_data, make_inputs())
-    native_value = krw_result.total_value_per_share
-
-    price_eur, price_reason = _strict_eur(
-        krw_data.current_price, krw_data.price_currency, krw_data.current_price_date, engine
-    )
-    value_eur, value_reason = _strict_eur(
-        krw_result.total_value_per_share,
-        krw_data.currency,
-        krw_data.current_price_date,
-        engine,
-    )
-
-    assert price_eur is None
-    assert value_eur is None
-    assert price_reason is not None and "unsupported currency KRW" in price_reason
-    assert value_reason is not None and "unsupported currency KRW" in value_reason
-    assert krw_result.total_value_per_share == pytest.approx(usd_result.total_value_per_share)
-    assert krw_result.total_value_per_share == native_value
+    baseline = get_dcf_baseline(dataset, empty_fx(), "TEST")
+    assert baseline.base_year_date == date(2026, 12, 15)
+    assert [year.date.year for year in baseline.annual_history] == list(range(2022, 2027))
+    assert baseline.annual_history[-2].revenue_growth is None
+    assert baseline.mean_revenue_growth == pytest.approx(0.0375)
+    assert baseline.mean_profit_margin == pytest.approx(0.10)
+    assert baseline.mean_cash_conversion_ratio == pytest.approx(0.90)

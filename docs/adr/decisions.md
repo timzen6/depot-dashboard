@@ -34,3 +34,8 @@
 - **Decision:** Compute technical timing indicators (`SMA200` percentile rank, `50d Z-score`, drawdown, historical limit-order fill discounts) and native DCF projections on local split-adjusted prices/statements, and convert displayed monetary EUR outputs via `FXEngine(..., strict=True)`.
 - **Why:** Currency fluctuations must not distort local market supply/demand levels, technical pullbacks, or operating cash-flow assumptions, while portfolio execution in EUR requires trustworthy converted quotes without silent native-currency fallbacks.
 - **Constraint:** Strict vector and scalar conversions use backward-as-of lookup capped at `7` calendar days (no future-rate lookup) and return `(null, reason)` on missing, stale, non-positive, or unsupported currencies while preserving row counts and native values. Legacy portfolio callers retain non-strict behavior unless explicitly migrated.
+
+## 008. Headless Research Services
+- **Decision:** `src/research/` owns the local market read and simulation services: ticker universe and configured watchlists, modular stock context, and two-step reverse DCF. Dependencies flow as `core/config/analysis <- research <- app | mcp_server`.
+- **Why:** The dashboard and headless callers can share valuation provenance, local timing, and ADR 005 scenario math without pulling in a UI or write pipeline.
+- **Constraint:** Research imports neither `streamlit` nor `src.app`, including for typing. Universe and watchlist outputs expose ticker metadata only. Scenario math stays native; EUR quotes and targets are strict FX outputs with failure reasons per ADR 007.

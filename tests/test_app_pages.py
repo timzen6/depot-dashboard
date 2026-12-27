@@ -17,11 +17,12 @@ from streamlit.proto.WidgetStates_pb2 import WidgetStates
 from streamlit.testing.v1 import AppTest
 from streamlit.testing.v1.element_tree import Dataframe
 
-import src.app.logic.dcf as dcf_logic
-from src.app.logic.dcf import CurrentStockData, DCFInputs, DCFResult
+from src.analysis.fx import FXEngine
 from src.app.views.tables import valuation_status_style
 from src.config.landing_page import LandingPageConfig
 from src.config.models import Position
+from src.research import dcf as dcf_logic
+from src.research.dcf import DcfBaseline, DCFInputs, DCFResult
 from tests.app_harness import AppHarness, app_harness_fixture, mock_app_data_fixture  # noqa: F401
 
 ROOT = Path(__file__).parents[1]
@@ -625,7 +626,7 @@ def test_reverse_dcf_scenario_controls(
     calls: list[DCFInputs] = []
     real_run = dcf_logic.run_dcf_simulation
 
-    def recording_run(data: CurrentStockData, inputs: DCFInputs) -> DCFResult:
+    def recording_run(data: DcfBaseline, inputs: DCFInputs) -> DCFResult:
         calls.append(inputs)
         return real_run(data, inputs)
 
@@ -738,7 +739,9 @@ def test_reverse_dcf_fcf_yield_metric_and_caption_are_deduplicated(
         .otherwise(pl.col("fcf_source"))
         .alias("fcf_source")
     )
-    annual_yield = dcf_logic.extract_data("TEST", mock_app_data.data).annual_fcf_yield
+    annual_yield = dcf_logic.get_dcf_baseline(
+        mock_app_data.data, FXEngine(mock_app_data.data.prices), "TEST"
+    ).annual_fcf_yield
     assert annual_yield is not None
     use_single_holding(mock_app_data)
 
@@ -760,7 +763,9 @@ def test_reverse_dcf_metric_definitions_are_collapsed(
     mock_app_data: AppHarness,
 ) -> None:
     use_single_holding(mock_app_data)
-    current_data = dcf_logic.extract_data("TEST", mock_app_data.data)
+    current_data = dcf_logic.get_dcf_baseline(
+        mock_app_data.data, FXEngine(mock_app_data.data.prices), "TEST"
+    )
 
     at = run_page("pages/06_Reverse_DCF_Simulation.py", selected_stock="TEST")
 
@@ -801,13 +806,10 @@ def test_reverse_dcf_context_chart_tabs_render(mock_app_data: AppHarness) -> Non
 
 def test_reverse_dcf_empty_cash_conversion_series_renders_info(
     mock_app_data: AppHarness,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    current_data = dcf_logic.extract_data("TEST", mock_app_data.data)
     mock_app_data.data.fundamentals = mock_app_data.data.fundamentals.with_columns(
         pl.lit(None, dtype=pl.Float64).alias("cash_conversion_ratio")
     )
-    monkeypatch.setattr(dcf_logic, "extract_data", lambda _ticker, _data: current_data)
     use_single_holding(mock_app_data)
 
     at = run_page("pages/06_Reverse_DCF_Simulation.py", selected_stock="TEST")
