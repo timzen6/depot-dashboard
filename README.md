@@ -80,6 +80,7 @@ A focus on Separation of Concerns (SoC) and modularity:
 │   │   └── views/          # Reusable UI Components
 │   ├── core/               # Domain Models (The Source of Truth)
 │   ├── etl/                # Pipeline Logic (Extract -> Validate -> Load)
+│   ├── mcp_server/         # Read-only research tools over MCP stdio
 │   └── main.py             # CLI Entry Point
 ├── justfile                # Cross-platform task runner (uv run just --list)
 └── pyproject.toml          # Dependency Specification
@@ -117,6 +118,30 @@ Launch Dashboard:
 just app
 ```
 
+### Read-Only Research MCP Server
+
+Run `just mcp` (or `uv run python -m src.mcp_server`) to serve universe, stock-context,
+and two-step reverse-DCF tools over stdio. The server only reads local Parquet and
+landing-page YAML files—never portfolio holdings—and performs no network fetches or writes.
+Parquet `mtime` and YAML changes refresh its lazy cache on the next tool call.
+
+Add this server to `opencode.jsonc` (the workspace is the default `cwd`):
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "depot-research": {
+        "type": "local",
+        "command": ["uv", "run", "python", "-m", "src.mcp_server"],
+        "cwd": "."
+      }
+    }
+  }
+}
+```
+
 ### 🧰 Common Tasks
 
 Run `uv run just --list` to see all recipes with their descriptions:
@@ -129,6 +154,7 @@ just etl --full      # metadata + prices + fundamentals ETL
 just snapshot        # create compressed data snapshots
 just test            # run pytest
 just app             # launch the Streamlit dashboard
+just mcp             # serve read-only research tools over MCP stdio
 just get-context     # bundle project docs into a Markdown payload (devkit context)
 just project-export  # export GitHub Project items to llm_inputs/project_items.json (devkit project-export)
 just pr-diff         # pre-commit, then PR diff report against the base branch (devkit pr-diff)
