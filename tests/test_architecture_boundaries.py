@@ -61,7 +61,7 @@ class _RuntimeAppImports(ast.NodeVisitor):
         self.violations.append(f"{path}:{line}: runtime import of {module}")
 
 
-@pytest.mark.parametrize("layer", ["core", "analysis", "etl", "research"])
+@pytest.mark.parametrize("layer", ["core", "analysis", "etl"])
 def test_domain_layers_do_not_runtime_import_app(layer: str) -> None:
     violations: list[str] = []
     for path in sorted((SRC_ROOT / layer).rglob("*.py")):
@@ -74,10 +74,38 @@ def test_domain_layers_do_not_runtime_import_app(layer: str) -> None:
     )
 
 
-def test_stock_data_import_does_not_load_app_or_streamlit() -> None:
+def test_research_has_no_ui_imports() -> None:
+    forbidden = (
+        "src.app",
+        "streamlit",
+        "yfinance",
+        "src.etl",
+        "src.core.admin_engine",
+        "src.core.portfolio_reader",
+    )
+    violations: list[str] = []
+    for path in sorted((SRC_ROOT / "research").rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                module = _resolve_from_module(path, node)
+                modules = [module, *(f"{module}.{alias.name}" for alias in node.names)]
+            else:
+                continue
+            for module in modules:
+                if any(module == root or module.startswith(f"{root}.") for root in forbidden):
+                    violations.append(f"{path.relative_to(ROOT)}:{node.lineno}: {module}")
+    assert not violations, (
+        "Research must stay independent of UI, ETL and portfolios:\n" + "\n".join(violations)
+    )
+
+
+def test_read_service_imports_do_not_load_app_or_streamlit() -> None:
     code = (
         "import sys\n"
         "import src.core.stock_data\n"
+        "from src.research import context, dcf, universe\n"
         "assert 'streamlit' not in sys.modules\n"
         "assert not any(\n"
         "    name == 'src.app' or name.startswith('src.app.') for name in sys.modules\n"

@@ -8,22 +8,22 @@ from __future__ import annotations
 
 import math
 from dataclasses import asdict
-from datetime import date
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import plotly.express as px
 import polars as pl
 import streamlit as st
 
-import src.app.logic.dcf as logic
-from src.analysis.fx import FXEngine
-from src.app.logic.dcf import CurrentStockData, DCFInputs, DCFResult
+from src.app.logic.dcf import stack_value_distribution
 from src.app.logic.stock_detail import get_model_reference
 from src.app.views.colors import COLOR_SCALE_CONTRAST, Colors
 from src.app.views.constants import CURRENCY_SYMBOLS, assign_info_emojis
 from src.app.views.stock_detail import render_fcf_yield_chart, render_pe_ratio_chart
+from src.research import dcf
+from src.research.dcf import DcfBaseline, DCFInputs, DCFResult, DcfScenarioResult
 
 if TYPE_CHECKING:
+    from src.analysis.fx import FXEngine
     from src.research.dataset import MarketDataset
 
 GRANULARITY_LABELS = {
@@ -74,28 +74,12 @@ def _format_native(value: float | None, currency_symbol: str = "") -> str:
     return f"{value:.2f} {currency_symbol}".strip()
 
 
-def _strict_eur(
-    amount: float | None,
-    source_currency: str | None,
-    on_date: date | None,
-    fx_engine: FXEngine,
-) -> tuple[float | None, str | None]:
-    if amount is None or not math.isfinite(amount):
-        return None, "invalid native amount for EUR conversion"
-    return fx_engine.convert_amount(
-        amount=amount,
-        date=on_date,
-        source_currency=source_currency,
-        strict=True,
-    )
-
-
-def _terminal_pe_default(data: CurrentStockData) -> float:
+def _terminal_pe_default(data: DcfBaseline) -> float:
     """Prefer a valid sector anchor without letting bad history break the slider."""
     sector_pe = _finite_positive(data.sector_pe)
     if sector_pe is not None:
         return _clamp(sector_pe, 5, 50)
-    median_pe = _finite_positive(data.median_pe)
+    median_pe = _finite_positive(data.model_p50)
     if median_pe is not None:
         return _clamp(median_pe, 5, 50)
     return 15.0
@@ -111,44 +95,13 @@ def display_selection_headline(ticker: str, metadata: pl.DataFrame) -> None:
 def display_relevant_data(
     ticker: str,
     data: MarketDataset,
-    current_data: CurrentStockData,
+    current_data: DcfBaseline,
     fx_engine: FXEngine,
+    margin_history: pl.DataFrame,
+    cash_conversion: pl.DataFrame,
 ) -> None:
-    price_currency_symbol = CURRENCY_SYMBOLS.get(
-        current_data.price_currency, current_data.price_currency
-    )
-    current_price_eur, current_price_fx_reason = _strict_eur(
-        current_data.current_price,
-        current_data.price_currency,
-        current_data.current_price_date,
-        fx_engine,
-    )
-
-    annual_fundamentals = data.fundamentals.filter(
-        (pl.col("ticker") == ticker) & (pl.col("period_type") == "annual")
-    )
-    fund = (
-        annual_fundamentals.select(["date", "net_profit_margin", "revenue_growth"])
-        .rename(
-            {
-                "net_profit_margin": "Net Profit Margin",
-                "revenue_growth": "Revenue Growth",
-            }
-        )
-        .unpivot(
-            index="date",
-            variable_name="metric",
-            value_name="value",
-        )
-        .with_columns(pl.col("value") * 100)
-        .sort(["metric", "date"])
-    )
-    current_margin = (
-        fund.filter(pl.col("metric") == "Net Profit Margin").select("value").tail(1).item()
-    )
-    current_growth = (
-        fund.filter(pl.col("metric") == "Revenue Growth").select("value").tail(1).item()
-    )
+    price_currency = current_data.price_currency or ""
+    price_currency_symbol = CURRENCY_SYMBOLS.get(price_currency, price_currency)
     report_date = (
         current_data.observed_fcf_report_date.isoformat()
         if current_data.observed_fcf_report_date is not None
@@ -163,27 +116,32 @@ def display_relevant_data(
     with col2:
         sub_col_1, sub_col_2 = st.columns(2)
         with sub_col_1:
-            st.metric("Current Net Profit Margin", f"{current_margin:.1f}%")
+            st.metric("Current Net Profit Margin", _format_percent(current_data.profit_margin))
             st.metric(
                 "Curr Cash Conversion",
-                f"{current_data.cash_conversion_ratio * 100:.1f}%",
+                _format_percent(current_data.cash_conversion_ratio),
             )
-            st.metric("Model Median P/E", _format_model_median_pe(current_data.median_pe))
+            st.metric("Model Median P/E", _format_model_median_pe(current_data.model_p50))
         with sub_col_2:
-            st.metric("Current Revenue Growth", f"{current_growth:.1f}%")
+            st.metric("Current Revenue Growth", _format_percent(current_data.revenue_growth))
             st.metric(
                 "Mean Cash Conversion",
-                f"{current_data.mean_cash_conversion_ratio * 100:.1f}%",
+                _format_percent(current_data.mean_cash_conversion_ratio),
             )
-            st.metric("Current PE", f"{current_data.current_pe:.1f}")
+            current_pe = current_data.current_pe
+            st.metric("Current PE", f"{current_pe:.1f}" if current_pe is not None else "N/A")
         st.metric("Sector PE", f"{current_data.sector_pe:.1f}")
         price_col, fcf_yield_col = st.columns(2)
         with price_col:
             st.metric(
                 "Current Price",
-                f"{current_data.current_price:.2f} {price_currency_symbol}",
+                _format_native(current_data.current_price, price_currency_symbol),
             )
-            st.caption(_eur_caption(current_price_eur, current_price_fx_reason))
+            st.caption(
+                _eur_caption(
+                    current_data.current_price_eur, current_data.current_price_eur_fx_reason
+                )
+            )
         with fcf_yield_col:
             st.metric(
                 fcf_yield_label,
@@ -201,7 +159,7 @@ def display_relevant_data(
         )
         with margin_tab:
             fig = px.bar(
-                fund,
+                margin_history,
                 x="date",
                 y="value",
                 color="metric",
@@ -217,43 +175,29 @@ def display_relevant_data(
             )
             st.plotly_chart(fig, use_container_width=True)
         with cash_tab:
-            if "cash_conversion_ratio" not in annual_fundamentals.columns:
+            if cash_conversion.is_empty():
                 st.info("Cash conversion data not available.")
             else:
-                cash_conversion = (
-                    annual_fundamentals.select(["date", "cash_conversion_ratio"])
-                    .filter(
-                        pl.col("cash_conversion_ratio").is_not_null()
-                        & pl.col("cash_conversion_ratio").is_finite()
-                    )
-                    .with_columns(
-                        (pl.col("cash_conversion_ratio") * 100).alias("Cash Conversion (%)")
-                    )
-                    .sort("date")
+                fig = px.bar(
+                    cash_conversion,
+                    x="date",
+                    y="Cash Conversion (%)",
+                    color_discrete_sequence=[Colors.blue],
                 )
-                if cash_conversion.is_empty():
-                    st.info("Cash conversion data not available.")
-                else:
-                    fig = px.bar(
-                        cash_conversion,
-                        x="date",
-                        y="Cash Conversion (%)",
-                        color_discrete_sequence=[Colors.blue],
-                    )
-                    fig.add_hline(
-                        y=100,
-                        line_dash="dash",
-                        line_color=Colors.amber,
-                        annotation_text="100%",
-                    )
-                    fig.update_layout(
-                        height=300,
-                        showlegend=False,
-                        xaxis_title="Date",
-                        yaxis_title="Cash Conversion (%)",
-                        margin={"t": 20, "b": 20, "l": 40, "r": 20},
-                    )
-                    st.plotly_chart(fig, use_container_width=True)
+                fig.add_hline(
+                    y=100,
+                    line_dash="dash",
+                    line_color=Colors.amber,
+                    annotation_text="100%",
+                )
+                fig.update_layout(
+                    height=300,
+                    showlegend=False,
+                    xaxis_title="Date",
+                    yaxis_title="Cash Conversion (%)",
+                    margin={"t": 20, "b": 20, "l": 40, "r": 20},
+                )
+                st.plotly_chart(fig, use_container_width=True)
         with valuation_tab:
             prices = data.prices.filter(pl.col("ticker") == ticker)
             pe_reference = get_model_reference(data.valuation_baselines, ticker, "pe_ratio")
@@ -294,27 +238,25 @@ def display_relevant_data(
 
 def tv_share_status(tv_share: float) -> tuple[str, str]:
     """Calibrated traffic-light label for the terminal value share of total value."""
-    if tv_share > logic.TV_SHARE_YELLOW_MAX:
+    if tv_share > dcf.TV_SHARE_YELLOW_MAX:
         return "red", "High TV dominance — stress test recommended"
-    if tv_share >= logic.TV_SHARE_GREEN_MAX:
+    if tv_share >= dcf.TV_SHARE_GREEN_MAX:
         return "orange", "Elevated TV sensitivity"
     return "green", "Robust"
 
 
-def display_dcf_result(result: DCFResult, data: CurrentStockData, fx_engine: FXEngine) -> None:
-    currency_symbol = CURRENCY_SYMBOLS.get(data.currency, data.currency)
-    price_currency_symbol = CURRENCY_SYMBOLS.get(data.price_currency, data.price_currency)
-    value_eur, value_fx_reason = _strict_eur(
-        result.total_value_per_share,
-        data.currency,
-        data.current_price_date,
-        fx_engine,
-    )
+def display_dcf_result(scenario: DcfScenarioResult, data: DcfBaseline) -> None:
+    result = scenario.result
+    currency = data.currency or ""
+    currency_symbol = CURRENCY_SYMBOLS.get(currency, currency)
+    price_currency = data.price_currency or ""
+    price_currency_symbol = CURRENCY_SYMBOLS.get(price_currency, price_currency)
+    current_price = _finite_positive(data.current_price)
     st.subheader("DCF Simulation Result")
     value_premium = (
-        result.total_value_per_share / data.current_price - 1
-        if logic.currencies_comparable(data.currency, data.price_currency)
-        and _finite_positive(data.current_price) is not None
+        result.total_value_per_share / current_price - 1
+        if dcf.currencies_comparable(data.currency, data.price_currency)
+        and current_price is not None
         and result.total_value_per_share is not None
         and math.isfinite(result.total_value_per_share)
         else None
@@ -323,12 +265,13 @@ def display_dcf_result(result: DCFResult, data: CurrentStockData, fx_engine: FXE
         "Value per Share",
         _format_native(result.total_value_per_share, currency_symbol),
         delta=(
-            f"{value_premium:+.1%} vs. current {data.current_price:.2f} {price_currency_symbol}"
+            f"{value_premium:+.1%} vs. current "
+            f"{_format_native(current_price, price_currency_symbol)}"
             if value_premium is not None
             else None
         ),
     )
-    st.caption(_eur_caption(value_eur, value_fx_reason))
+    st.caption(_eur_caption(scenario.value_per_share_eur, scenario.value_eur_fx_reason))
     st.metric("Implied P/E", _format_multiple(result.implied_pe))
     yield_col1, yield_col2 = st.columns(2)
     with yield_col1:
@@ -352,7 +295,11 @@ def display_dcf_result(result: DCFResult, data: CurrentStockData, fx_engine: FXE
             _format_native(result.terminal_value_per_share, currency_symbol),
         )
     with metric_col3:
-        st.metric("Total Company Value", f"{result.total_value / 1e9:.2f}B {currency_symbol}")
+        total = result.total_value
+        st.metric(
+            "Total Company Value",
+            f"{total / 1e9:.2f}B {currency_symbol}" if total is not None else "N/A",
+        )
 
     # Percentage of the total value that sits in the terminal value
     if result.tv_share is None:
@@ -406,30 +353,21 @@ def display_scenario_copy_controls(ticker: str) -> None:
 
 
 def display_scenario_comparison(
-    result_a: DCFResult,
-    result_b: DCFResult,
-    data: CurrentStockData,
-    fx_engine: FXEngine,
+    scenarios: list[DcfScenarioResult],
+    data: DcfBaseline,
 ) -> None:
     st.subheader("Scenario A vs. B")
-    currency_symbol = CURRENCY_SYMBOLS.get(data.currency, data.currency)
-    columns = st.columns(2)
-    for column, label, result in zip(
-        columns, ("Scenario A", "Scenario B"), (result_a, result_b), strict=True
-    ):
-        value_eur, value_fx_reason = _strict_eur(
-            result.total_value_per_share,
-            data.currency,
-            data.current_price_date,
-            fx_engine,
-        )
+    currency = data.currency or ""
+    currency_symbol = CURRENCY_SYMBOLS.get(currency, currency)
+    for column, scenario in zip(st.columns(len(scenarios)), scenarios, strict=True):
+        label, result = scenario.name, scenario.result
         with column:
             st.markdown(f"### {label}")
             st.metric(
                 f"{label} Value per Share",
                 _format_native(result.total_value_per_share, currency_symbol),
             )
-            st.caption(_eur_caption(value_eur, value_fx_reason))
+            st.caption(_eur_caption(scenario.value_per_share_eur, scenario.value_eur_fx_reason))
             st.metric(f"{label} Implied P/E", _format_multiple(result.implied_pe))
             st.metric(
                 f"{label} Implied FCF Yield @ DCF Value (Y1)",
@@ -442,7 +380,7 @@ def display_scenario_comparison(
             st.metric(f"{label} Terminal Value Share", _format_percent(result.tv_share))
 
 
-def display_terminal_pe_check(result: DCFResult, data: CurrentStockData) -> None:
+def display_terminal_pe_check(result: DCFResult, data: DcfBaseline) -> None:
     """Reverse Gordon Growth plausibility guardrail for the terminal PE (traffic light)."""
     pe_check = result.terminal_pe_check
     st.divider()
@@ -466,7 +404,7 @@ def display_terminal_pe_check(result: DCFResult, data: CurrentStockData) -> None
     with check_cols[2]:
         st.metric(
             "Model Median P/E",
-            _format_model_median_pe(data.median_pe),
+            _format_model_median_pe(data.model_p50),
             help="Reliable five-year monthly model median P/E (P50) as reference — it reflects "
             "past growth, not perpetual growth. N/A when unavailable or invalid.",
         )
@@ -474,7 +412,7 @@ def display_terminal_pe_check(result: DCFResult, data: CurrentStockData) -> None
     if pe_check.implied_g is not None:
         status_box(
             f"Implied perpetual growth {pe_check.implied_g:.2%} "
-            f"(ceiling {logic.G_IMPLIED_YELLOW_MAX:.1%}) — {pe_check.summary}."
+            f"(ceiling {dcf.G_IMPLIED_YELLOW_MAX:.1%}) — {pe_check.summary}."
         )
     else:
         status_box(pe_check.summary)
@@ -483,7 +421,7 @@ def display_terminal_pe_check(result: DCFResult, data: CurrentStockData) -> None
 
 
 def display_value_distribution(
-    data: CurrentStockData, inputs: DCFInputs, tv_share: float | None
+    data: DcfBaseline, inputs: DCFInputs, tv_share: float | None
 ) -> None:
     """Value distribution chart: discounted FCF per share + discounted terminal value.
 
@@ -492,7 +430,7 @@ def display_value_distribution(
     per-year view where the yearly nuances get the full y-axis.
     """
     st.subheader("Annual Value Distribution")
-    distribution = logic.compute_value_distribution(data, inputs)
+    distribution = dcf.compute_value_distribution(data, inputs)
     if distribution.is_empty() or tv_share is None:
         st.info("Value distribution unavailable: check diluted shares and total value.")
         return
@@ -519,7 +457,7 @@ def display_value_distribution(
 
     value_label = f"Discounted value per share ({data.currency})"
     if granularity == "buckets":
-        chart_df = logic.stack_value_distribution(distribution)
+        chart_df = stack_value_distribution(distribution)
         year_colors = px.colors.sample_colorscale(
             px.colors.sequential.Blues, [i / 9 for i in range(10)]
         )
@@ -567,23 +505,31 @@ def display_value_distribution(
     st.plotly_chart(fig, use_container_width=True)
 
 
-def display_json_export(data: CurrentStockData, inputs: DCFInputs, result: DCFResult) -> None:
+def _scenario_result_json(scenario: DcfScenarioResult) -> dict[str, Any]:
+    return {
+        **asdict(scenario.result),
+        "value_per_share_eur": scenario.value_per_share_eur,
+        "value_eur_fx_reason": scenario.value_eur_fx_reason,
+    }
+
+
+def display_json_export(data: DcfBaseline, inputs: DCFInputs, result: DcfScenarioResult) -> None:
     with st.expander("LLM ready data (for debugging and export)"):
         st.json(
             {
                 "current_stock_data": asdict(data),
                 "dcf_inputs": asdict(inputs),
-                "dcf_result": asdict(result),
+                "dcf_result": _scenario_result_json(result),
             }
         )
 
 
 def display_scenario_json_export(
-    data: CurrentStockData,
+    data: DcfBaseline,
     inputs_a: DCFInputs,
-    result_a: DCFResult,
+    result_a: DcfScenarioResult,
     inputs_b: DCFInputs,
-    result_b: DCFResult,
+    result_b: DcfScenarioResult,
 ) -> None:
     with st.expander("LLM ready data for Scenario A vs. B (for debugging and export)"):
         st.json(
@@ -591,18 +537,18 @@ def display_scenario_json_export(
                 "current_stock_data": asdict(data),
                 "scenario_a": {
                     "dcf_inputs": asdict(inputs_a),
-                    "dcf_result": asdict(result_a),
+                    "dcf_result": _scenario_result_json(result_a),
                 },
                 "scenario_b": {
                     "dcf_inputs": asdict(inputs_b),
-                    "dcf_result": asdict(result_b),
+                    "dcf_result": _scenario_result_json(result_b),
                 },
             }
         )
 
 
 def display_input_form(
-    data: CurrentStockData,
+    data: DcfBaseline,
     *,
     key_prefix: str,
     heading: str = "DCF Simulation Inputs",
@@ -615,8 +561,11 @@ def display_input_form(
 
     # Flat default: the margin starts at the current level (no assumed expansion)
     default_margin_pct = _clamp(round(data.profit_margin * 100), 0.0, margin_max)
-    default_growth_pct = _clamp(round(data.mean_revenue_growth * 100), 0.0, growth_max)
-    default_cc_pct = _clamp(round(min(data.mean_cash_conversion_ratio, 1.0) * 100), 0.0, cc_max)
+    default_growth_pct = _clamp(round((data.mean_revenue_growth or 0.0) * 100), 0.0, growth_max)
+    mean_cc = (
+        data.mean_cash_conversion_ratio if data.mean_cash_conversion_ratio is not None else 1.0
+    )
+    default_cc_pct = _clamp(round(min(mean_cc, 1.0) * 100), 0.0, cc_max)
 
     # Margin mode mirrors the cash conversion mode below: one slider (constant)
     # vs. two sliders (5y & 10y) shown side by side.
@@ -699,12 +648,17 @@ def display_input_form(
     )
 
     # --- Cash Conversion guardrail (FCF = Net Income * CC) ---
+    cc_mode_key = f"{key_prefix}_cc_mode"
+    if data.cash_conversion_ratio is None and st.session_state.get(cc_mode_key) == "linear":
+        st.session_state[cc_mode_key] = "constant"
     cc_mode = cast(
         "Literal['constant', 'linear']",
         st.segmented_control(
             "Cash Conversion Mode",
-            key=f"{key_prefix}_cc_mode",
-            options=["constant", "linear"],
+            key=cc_mode_key,
+            options=["constant", "linear"]
+            if data.cash_conversion_ratio is not None
+            else ["constant"],
             default="constant",
             format_func=lambda mode: (
                 "Constant CC (all years)"
@@ -726,8 +680,8 @@ def display_input_form(
         )
     else:
         st.caption(
-            f"Current cash conversion: {data.cash_conversion_ratio:.1%} "
-            f"(mean: {data.mean_cash_conversion_ratio:.1%}) — "
+            f"Current cash conversion: {_format_percent(data.cash_conversion_ratio)} "
+            f"(mean: {_format_percent(data.mean_cash_conversion_ratio)}) — "
             "Years 1–5 interpolate from the current CC"
         )
         cc_col1, cc_col2 = st.columns(2)
@@ -776,7 +730,7 @@ def display_input_form(
         projected_cc_5y=projected_cc_5y / 100,
         projected_cc_10y=projected_cc_10y / 100,
     )
-    cc_warning = logic.cc_soft_cap_warning(inputs)
+    cc_warning = dcf.cc_soft_cap_warning(inputs)
     if cc_warning is not None:
         st.warning(cc_warning)
     return inputs

@@ -6,16 +6,23 @@ import polars as pl
 import pytest
 
 from src.analysis.fx import FXEngine
+from src.analysis.timing import (
+    TACTICAL_CLASSES,
+    VALUATION_CLASSES,
+    classify_percentile,
+    classify_z_score,
+    summarize_timing,
+)
 from src.analysis.valuation_baseline import empty_baseline
 from src.app.logic import data_loader
 from src.app.logic import entry as entry_logic
-from src.app.logic.llm_context import ContextBuilder
 from src.app.logic.screener import prepare_screener_snapshot
 from src.app.logic.stock_detail import aggregate_yearly_price_metrics
 from src.app.views import entry as entry_view
 from src.app.views import screener as screener_view
 from src.app.views import stock_detail as stock_detail_view
 from src.app.views.colors import SCREENER_VALUATION_COLORS
+from src.research.context import build_stock_context
 from src.research.dataset import MarketDataset
 
 
@@ -275,7 +282,7 @@ def test_llm_timing_export_keeps_only_shared_fx_reason() -> None:
         metadata=pl.DataFrame(),
     )
 
-    export = ContextBuilder(data, FXEngine(rates)).get_timing(["TEST"])
+    export = build_stock_context(data, FXEngine(rates), ["TEST"], ["timing"])["timing"]
 
     assert "close_EUR_reason" in export["columns"]
     assert "sma_50_EUR_reason" not in export["columns"]
@@ -284,12 +291,18 @@ def test_llm_timing_export_keeps_only_shared_fx_reason() -> None:
 
 def test_entry_empty_price_selection_returns_empty_status_and_limits() -> None:
     empty_prices = pl.DataFrame(
-        {"ticker": [], "date": []},
-        schema={"ticker": pl.String, "date": pl.Date},
+        schema={
+            "ticker": pl.String,
+            "date": pl.Date,
+            "close": pl.Float64,
+            "dist_200_pct": pl.Float64,
+            "z_score": pl.Float64,
+            "vola_annual_pct": pl.Float64,
+        },
     )
 
     status, corridors = entry_logic.prepare_ticker_status(
-        entry_logic.summarize_timing(empty_prices), ["MISSING"], pl.DataFrame()
+        summarize_timing(empty_prices), ["MISSING"], pl.DataFrame()
     )
     limits = entry_logic.calculate_limit_recommendation_data(empty_prices, status, ["MISSING"])
 
@@ -410,7 +423,7 @@ def test_entry_eur_native_toggle_preserves_timing_and_limit_percentages() -> Non
         local_metrics, ["close", "sma_200", "sma_50"], "currency", strict=True
     )
 
-    timing = entry_logic.summarize_timing(local_metrics)
+    timing = summarize_timing(local_metrics)
     status_eur, corridors_eur = entry_logic.prepare_ticker_status(
         timing, ["TEST"], entry_logic.prepare_latest_price_display(assets, engine, True)
     )
@@ -450,7 +463,7 @@ def test_entry_strict_eur_gap_is_na_and_native_timing_remains_available() -> Non
         local_metrics, ["close", "sma_200", "sma_50"], "currency", strict=True
     )
 
-    timing = entry_logic.summarize_timing(local_metrics)
+    timing = summarize_timing(local_metrics)
     status_eur, _ = entry_logic.prepare_ticker_status(
         timing, ["TEST"], entry_logic.prepare_latest_price_display(assets, engine, True)
     )
@@ -865,22 +878,22 @@ def test_timing_snapshot_guards_sparse_flat_and_nonfinite_series() -> None:
     )
     series = entry_logic.calculate_timing_history(prices)
     assert "future_min_low" not in series.columns
-    status = entry_logic.summarize_timing(series)
+    status = summarize_timing(series)
     for ticker in ("SHORT", "FLAT", "INVALID"):
         row = status.filter(pl.col("ticker") == ticker).row(0, named=True)
         assert row["z_score"] is None
         assert row["valuation_rank"] is None
-    assert entry_logic.classify_percentile(0.5) == "⚖️ Typical Range"
-    assert entry_logic.classify_z_score(0.0) == "⚖️ Typical Range"
-    assert entry_logic.classify_z_score(float("nan")) == "— Unavailable"
-    assert [(icon, label) for _, icon, label in entry_logic.VALUATION_CLASSES] == [
+    assert classify_percentile(0.5) == "⚖️ Typical Range"
+    assert classify_z_score(0.0) == "⚖️ Typical Range"
+    assert classify_z_score(float("nan")) == "— Unavailable"
+    assert [(icon, label) for _, icon, label in VALUATION_CLASSES] == [
         ("💎", "Deep Pullback"),
         ("💶", "Pullback"),
         ("⚖️", "Typical Range"),
         ("🎈", "Extended"),
         ("🔥", "Overextended"),
     ]
-    assert [(icon, label) for _, icon, label in entry_logic.TACTICAL_CLASSES] == [
+    assert [(icon, label) for _, icon, label in TACTICAL_CLASSES] == [
         ("🥶", "Oversold"),
         ("🧲", "Pullback"),
         ("⚖️", "Typical Range"),

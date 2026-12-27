@@ -17,11 +17,12 @@ from streamlit.proto.WidgetStates_pb2 import WidgetStates
 from streamlit.testing.v1 import AppTest
 from streamlit.testing.v1.element_tree import Dataframe
 
-import src.app.logic.dcf as dcf_logic
-from src.app.logic.dcf import CurrentStockData, DCFInputs, DCFResult
+from src.analysis.fx import FXEngine
 from src.app.views.tables import valuation_status_style
 from src.config.landing_page import LandingPageConfig
 from src.config.models import Position
+from src.research import dcf as dcf_logic
+from src.research.dcf import DcfBaseline, DCFInputs, DCFResult
 from tests.app_harness import AppHarness, app_harness_fixture, mock_app_data_fixture  # noqa: F401
 
 ROOT = Path(__file__).parents[1]
@@ -618,6 +619,44 @@ def test_llm_context_selection_controls(mock_app_data: AppHarness) -> None:
     assert info_select.value == []
 
 
+def test_llm_context_exports_numeric_metrics_and_nulls(mock_app_data: AppHarness) -> None:
+    use_single_holding(mock_app_data)
+    mock_app_data.data.fundamentals = mock_app_data.data.fundamentals.with_columns(
+        roce=pl.lit(None, dtype=pl.Float64)
+    )
+    mock_app_data.data.prices = mock_app_data.data.prices.with_columns(
+        low=pl.lit(float("nan"), dtype=pl.Float64)
+    )
+    at = run_page("pages/05_LLM_Context.py", selected_stock="TEST")
+    assert_clean(at)
+    payload = json.loads(at.json[0].value)
+    json.dumps(payload, allow_nan=False)
+
+    history = payload["price_history"]
+    assert isinstance(history["data"][-1][history["columns"].index("close")], float)
+    assert history["data"][-1][history["columns"].index("low")] is None
+    assert isinstance(history["data"][-1][history["columns"].index("volume")], int)
+    fundamentals = payload["fundamentals"]
+    row = dict(zip(fundamentals["columns"], fundamentals["data"][0], strict=True))
+    assert row["roce"] is None
+    assert row["diluted_eps"] == 1.2
+    assert row["currency"] == "USD"
+    timing = payload["timing_data"]
+    assert "currency" not in timing["columns"]
+    assert isinstance(timing["data"][0][timing["columns"].index("close")], float)
+    assert isinstance(timing["data"][0][timing["columns"].index("sma200_percentile")], float)
+    assert timing["data"][0][timing["columns"].index("valuation_class")] == "🎈 Extended"
+    valuation = payload["valuations"]
+    assert "currency" not in valuation["columns"]
+    assert isinstance(valuation["data"][0][valuation["columns"].index("close")], float)
+    assert payload["metadata"]["data"][0][payload["metadata"]["columns"].index("name")] == (
+        "Test Corporation"
+    )
+    assert payload["strategy_context"]["execution_rules"]["sleep_test"] == (
+        "Volatility is acceptable; sell ONLY on thesis breach (Governance fraud, Moat erosion)."
+    )
+
+
 def test_reverse_dcf_scenario_controls(
     mock_app_data: AppHarness,
     monkeypatch: pytest.MonkeyPatch,
@@ -625,7 +664,7 @@ def test_reverse_dcf_scenario_controls(
     calls: list[DCFInputs] = []
     real_run = dcf_logic.run_dcf_simulation
 
-    def recording_run(data: CurrentStockData, inputs: DCFInputs) -> DCFResult:
+    def recording_run(data: DcfBaseline, inputs: DCFInputs) -> DCFResult:
         calls.append(inputs)
         return real_run(data, inputs)
 
@@ -738,7 +777,9 @@ def test_reverse_dcf_fcf_yield_metric_and_caption_are_deduplicated(
         .otherwise(pl.col("fcf_source"))
         .alias("fcf_source")
     )
-    annual_yield = dcf_logic.extract_data("TEST", mock_app_data.data).annual_fcf_yield
+    annual_yield = dcf_logic.get_dcf_baseline(
+        mock_app_data.data, FXEngine(mock_app_data.data.prices), "TEST"
+    ).annual_fcf_yield
     assert annual_yield is not None
     use_single_holding(mock_app_data)
 
@@ -760,7 +801,9 @@ def test_reverse_dcf_metric_definitions_are_collapsed(
     mock_app_data: AppHarness,
 ) -> None:
     use_single_holding(mock_app_data)
-    current_data = dcf_logic.extract_data("TEST", mock_app_data.data)
+    current_data = dcf_logic.get_dcf_baseline(
+        mock_app_data.data, FXEngine(mock_app_data.data.prices), "TEST"
+    )
 
     at = run_page("pages/06_Reverse_DCF_Simulation.py", selected_stock="TEST")
 
@@ -801,20 +844,51 @@ def test_reverse_dcf_context_chart_tabs_render(mock_app_data: AppHarness) -> Non
 
 def test_reverse_dcf_empty_cash_conversion_series_renders_info(
     mock_app_data: AppHarness,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    current_data = dcf_logic.extract_data("TEST", mock_app_data.data)
+    use_single_holding(mock_app_data)
+    at = run_page("pages/06_Reverse_DCF_Simulation.py", selected_stock="TEST")
+    mode_key = "single_TEST_cc_mode"
+    next(control for control in at.segmented_control if control.key == mode_key).set_value(
+        "linear"
+    ).run()
+    assert at.session_state[mode_key] == "linear"
+
     mock_app_data.data.fundamentals = mock_app_data.data.fundamentals.with_columns(
         pl.lit(None, dtype=pl.Float64).alias("cash_conversion_ratio")
     )
-    monkeypatch.setattr(dcf_logic, "extract_data", lambda _ticker, _data: current_data)
-    use_single_holding(mock_app_data)
-
-    at = run_page("pages/06_Reverse_DCF_Simulation.py", selected_stock="TEST")
+    at.run()
+    assert_clean(at)
+    assert at.session_state[mode_key] == "constant"
+    assert at.slider(key="single_TEST_cc_constant").value == 100.0
 
     cash_tab = next(tab for tab in at.tabs if tab.label == "Cash Conversion")
     assert not cash_tab.get("plotly_chart")
     assert [info.value for info in cash_tab.info] == ["Cash conversion data not available."]
+
+
+def test_reverse_dcf_charts_include_reports_outside_baseline(mock_app_data: AppHarness) -> None:
+    use_single_holding(mock_app_data)
+    fundamentals = mock_app_data.data.fundamentals.head(1)
+    mock_app_data.data.fundamentals = pl.concat(
+        [
+            fundamentals.with_columns(
+                date=pl.lit(date(year, 12, 31)),
+                report_date=pl.lit(None if year == 2021 else date(year, 12, 31), dtype=pl.Date),
+                cash_conversion_ratio=pl.lit(0.9 if year == 2021 else None, dtype=pl.Float64),
+            )
+            for year in range(2021, 2027)
+        ]
+    )
+    at = run_page("pages/06_Reverse_DCF_Simulation.py", selected_stock="TEST")
+    assert_clean(at)
+
+    tabs = {tab.label: tab for tab in at.tabs}
+    for label in ("Margin & Growth", "Cash Conversion"):
+        (chart,) = tabs[label].get("plotly_chart")
+        assert "2021-12-31" in chart.proto.spec
+    payload = json.loads(at.json[0].value)
+    assert len(payload["current_stock_data"]["annual_history"]) == 5
+    assert payload["current_stock_data"]["mean_cash_conversion_ratio"] is None
 
 
 def test_reverse_dcf_invalid_shares_and_eps_render_unavailable(
@@ -834,6 +908,28 @@ def test_reverse_dcf_invalid_shares_and_eps_render_unavailable(
     assert metric_value(at, "Scenario B Value per Share") == "N/A"
     assert eur_captions(at)[1:] == ["EUR: N/A (invalid native amount for EUR conversion)"] * 3
     assert any("Value distribution unavailable" in info.value for info in at.info)
+
+
+def test_reverse_dcf_overflow_renders_and_exports_null_company_totals(
+    mock_app_data: AppHarness,
+) -> None:
+    use_single_holding(mock_app_data)
+    mock_app_data.data.fundamentals = mock_app_data.data.fundamentals.with_columns(
+        revenue=pl.lit(1e308)
+    )
+    at = run_page("pages/06_Reverse_DCF_Simulation.py", selected_stock="TEST")
+
+    assert_clean(at)
+    assert metric_value(at, "Total Company Value") == "N/A"
+    payloads = [json.loads(element.value) for element in at.json]
+    json.dumps(payloads, allow_nan=False)
+    single, comparison = payloads
+    for scenario in (single, comparison["scenario_a"], comparison["scenario_b"]):
+        result = scenario["dcf_result"]
+        assert result["total_value"] is None
+        assert result["terminal_value"] is None
+        assert result["value_per_share_eur"] is None
+        assert result["value_eur_fx_reason"] == "invalid native amount for EUR conversion"
 
 
 def test_reverse_dcf_scenario_a_b_parity_and_widget_isolation(
@@ -938,6 +1034,7 @@ def test_reverse_dcf_scenario_comparison_json_export(
     assert_clean(at)
 
     payloads = [json.loads(element.value) for element in at.json]
+    json.dumps(payloads, allow_nan=False)
     export = next(payload for payload in payloads if "scenario_a" in payload)
 
     assert set(export) == {"current_stock_data", "scenario_a", "scenario_b"}
@@ -950,7 +1047,12 @@ def test_reverse_dcf_scenario_comparison_json_export(
         export["scenario_a"]["dcf_result"]["total_value_per_share"]
         != export["scenario_b"]["dcf_result"]["total_value_per_share"]
     )
-    assert any("dcf_inputs" in payload for payload in payloads if "scenario_a" not in payload)
+    single = next(payload for payload in payloads if "dcf_inputs" in payload)
+    for scenario in (single, export["scenario_a"], export["scenario_b"]):
+        result = scenario["dcf_result"]
+        expected_eur = result["total_value_per_share"] / 1.25
+        assert result["value_per_share_eur"] == pytest.approx(expected_eur)
+        assert result["value_eur_fx_reason"] is None
 
 
 def test_reverse_dcf_form_defaults_are_scoped_to_selected_ticker(
@@ -1009,3 +1111,8 @@ def test_reverse_dcf_unsupported_fx_preserves_native_targets_and_explains_na(
     assert metric_value(at, "Scenario B Value per Share").endswith(" KRW")
     assert eur_captions(at) == ["EUR: N/A (unsupported currency KRW for EUR conversion)"] * 4
     assert all("(EUR)" not in metric.label for metric in at.metric)
+    single, comparison = (json.loads(element.value) for element in at.json)
+    for scenario in (single, comparison["scenario_a"], comparison["scenario_b"]):
+        result = scenario["dcf_result"]
+        assert result["value_per_share_eur"] is None
+        assert result["value_eur_fx_reason"] == "unsupported currency KRW for EUR conversion"

@@ -1,10 +1,11 @@
 import streamlit as st
 
-import src.app.logic.dcf as logic
 import src.app.views.dcf as dcf_view
 import src.app.views.entry as view
 from src.app.logic.data_loader import load_dashboard_data
+from src.app.logic.dcf import prepare_annual_charts
 from src.app.views.common import portfolio_filter_multiselect
+from src.research import dcf
 
 st.set_page_config(
     page_title="Reverse DCF Simulation",
@@ -37,20 +38,29 @@ if selected_tickers:
     ticker = selected_tickers[0]
     dcf_view.display_selection_headline(ticker, dashboard_data.metadata)
 
-    data = logic.extract_data(ticker, dashboard_data)
-    dcf_view.display_relevant_data(ticker, dashboard_data, data, fx_engine)
+    try:
+        data = dcf.get_dcf_baseline(dashboard_data, fx_engine, ticker)
+    except ValueError as error:
+        st.info(str(error))
+        st.stop()
+    margin_history, cash_conversion = prepare_annual_charts(dashboard_data.fundamentals, ticker)
+    dcf_view.display_relevant_data(
+        ticker, dashboard_data, data, fx_engine, margin_history, cash_conversion
+    )
 
     tab1, tab2 = st.tabs(["Single Scenario", "Scenario A vs. B"])
     with tab1:
         input_col, result_col = st.columns([3, 2])
         with input_col:
             inputs = dcf_view.display_input_form(data, key_prefix=f"single_{ticker}")
-        result = logic.run_dcf_simulation(data, inputs)
+        (single,) = dcf.run_dcf_scenarios(
+            data, fx_engine, [dcf.NamedDcfScenario("Single Scenario", inputs)]
+        )
         with result_col:
-            dcf_view.display_dcf_result(result, data, fx_engine)
-            dcf_view.display_terminal_pe_check(result, data)
-        dcf_view.display_value_distribution(data, inputs, result.tv_share)
-        dcf_view.display_json_export(data, inputs, result)
+            dcf_view.display_dcf_result(single, data)
+            dcf_view.display_terminal_pe_check(single.result, data)
+        dcf_view.display_value_distribution(data, inputs, single.result.tv_share)
+        dcf_view.display_json_export(data, inputs, single)
     with tab2:
         dcf_view.display_scenario_copy_controls(ticker)
         scenario_a_col, scenario_b_col = st.columns(2)
@@ -62,7 +72,13 @@ if selected_tickers:
             inputs_b = dcf_view.display_input_form(
                 data, key_prefix=f"scenario_b_{ticker}", heading="Scenario B Inputs"
             )
-        result_a = logic.run_dcf_simulation(data, inputs_a)
-        result_b = logic.run_dcf_simulation(data, inputs_b)
-        dcf_view.display_scenario_comparison(result_a, result_b, data, fx_engine)
+        result_a, result_b = dcf.run_dcf_scenarios(
+            data,
+            fx_engine,
+            [
+                dcf.NamedDcfScenario("Scenario A", inputs_a),
+                dcf.NamedDcfScenario("Scenario B", inputs_b),
+            ],
+        )
+        dcf_view.display_scenario_comparison([result_a, result_b], data)
         dcf_view.display_scenario_json_export(data, inputs_a, result_a, inputs_b, result_b)

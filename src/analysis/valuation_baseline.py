@@ -30,6 +30,7 @@ Metric = Literal["pe_ratio", "fcf_yield"]
 ValuationStatus = Literal["good", "fair", "elevated", "outside", "neutral"]
 
 METRICS: tuple[Metric, ...] = ("pe_ratio", "fcf_yield")
+BASELINE_QUANTILES = ("p20", "p35", "p50", "p65", "p80")
 MIN_MONTHLY_OBSERVATIONS = 12
 MIN_REPORT_COUNT = 2
 MIN_PRICE_OBSERVATIONS = 30
@@ -129,11 +130,7 @@ def reliable_model_references(baselines: pl.DataFrame, metric: Metric) -> pl.Dat
         .select(
             "ticker",
             "as_of_date",
-            "p20",
-            "p35",
-            "p50",
-            "p65",
-            "p80",
+            *BASELINE_QUANTILES,
             "observation_count",
             "first_observation_date",
             "last_observation_date",

@@ -14,14 +14,14 @@ import plotly.express as px
 import polars as pl
 import streamlit as st
 
-from src.app.logic.common import get_strategy_factor_profiles
-from src.app.logic.entry import (
+from src.analysis.timing import (
     TACTICAL_CLASSES,
     VALUATION_CLASSES,
     classify_percentile,
     classify_z_score,
 )
-from src.app.logic.screener import BASELINE_QUANTILES
+from src.analysis.valuation_baseline import BASELINE_QUANTILES
+from src.app.logic.common import get_strategy_factor_profiles
 from src.app.views.colors import (
     COLOR_SCALE_CONTRAST,
     SCREENER_VALUATION_COLORS,

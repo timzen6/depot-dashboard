@@ -236,6 +236,12 @@ FINANCIAL_REPORT_SCHEMA: dict[str, DataTypeClass] = {
 }
 
 
+def fundamental_report_date(fundamentals: pl.DataFrame) -> pl.Expr:
+    """Prefer the statement date, falling back row by row to the analysis date."""
+    columns = [column for column in ("report_date", "date") if column in fundamentals.columns]
+    return pl.coalesce(columns) if columns else pl.lit(None, dtype=pl.Date)
+
+
 class AssetMetadata(BaseModel):
     """Metadata about a financial asset."""
 
