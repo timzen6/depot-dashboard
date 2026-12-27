@@ -14,7 +14,7 @@ import streamlit as st
 from dateutil.relativedelta import relativedelta
 from plotly.subplots import make_subplots
 
-from src.app.logic.entry import classify_percentile, classify_z_score
+from src.analysis.timing import classify_percentile, classify_z_score
 from src.app.views.colors import Colors
 from src.app.views.constants import assign_info_emojis, get_valid_portfolios
 from src.app.views.tables import key_to_selected_tickers, prepare_ticker_selection

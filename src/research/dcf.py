@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Literal
 import polars as pl
 
 from src.analysis.valuation_baseline import reliable_model_references
-from src.core.domain_models import Sector
+from src.core.domain_models import Sector, fundamental_report_date
 
 if TYPE_CHECKING:
     from src.analysis.fx import FXEngine
@@ -34,12 +34,12 @@ class TerminalPECheck:
 class DCFResult:
     # Native-currency company values and guarded per-share metrics
     n_year: int
-    total_value: float
+    total_value: float | None
     total_value_per_share: float | None
-    terminal_value: float
+    terminal_value: float | None
     terminal_value_per_share: float | None
     # Enriched guardrail payload (Issue #84)
-    pv_fcf_total: float  # sum of discounted FCFs, years 1-10
+    pv_fcf_total: float | None  # sum of discounted FCFs, years 1-10
     pv_fcf_per_share: float | None  # pv_fcf_total / diluted_average_shares
     tv_share: float | None  # 0.0 at zero total value; None when undefined
     terminal_pe_check: TerminalPECheck
@@ -209,14 +209,13 @@ def get_dcf_baseline(dataset: MarketDataset, fx_engine: FXEngine, ticker: str) -
 
     if dataset.fundamentals.is_empty():
         raise ValueError(f"No annual fundamentals for {ticker}")
-    date_column = "report_date" if "report_date" in dataset.fundamentals.columns else "date"
     annual = (
         dataset.fundamentals.filter(
-            (pl.col("ticker") == ticker)
-            & (pl.col("period_type") == "annual")
-            & pl.col(date_column).is_not_null()
+            (pl.col("ticker") == ticker) & (pl.col("period_type") == "annual")
         )
-        .sort(date_column)
+        .with_columns(report_date=fundamental_report_date(dataset.fundamentals))
+        .drop_nulls("report_date")
+        .sort("report_date")
         .tail(5)
         .with_columns(
             pl.when(pl.col(metric).is_finite()).then(pl.col(metric)).alias(metric)
@@ -281,10 +280,10 @@ def get_dcf_baseline(dataset: MarketDataset, fx_engine: FXEngine, ticker: str) -
         observed_fcf_source=latest_price.get("fcf_source") or "N/A",
         observed_fcf_report_date=latest_price.get("fcf_metric_date"),
         annual_fcf_yield=annual_fcf_yield,
-        base_year_date=latest_fundamentals[date_column],
+        base_year_date=latest_fundamentals["report_date"],
         annual_history=[
             DcfAnnualMetrics(*row)
-            for row in annual.select(date_column, *HISTORY_METRICS).iter_rows()
+            for row in annual.select("report_date", *HISTORY_METRICS).iter_rows()
         ],
         mean_profit_margin=_finite(means["net_profit_margin"]),
         current_price_eur=current_price_eur,
@@ -382,10 +381,9 @@ def _project_cashflows(data: DcfBaseline, inputs: DCFInputs) -> pl.DataFrame:
 
 def _compute_terminal_value(df_dcf: pl.DataFrame, inputs: DCFInputs) -> float:
     # Terminal Value stays equity-based on Net Income: TV = NI_10 * terminal_pe
+    discount_factor = pl.lit(1 + inputs.discount_rate).pow(10)
     return float(
-        df_dcf.select(pl.col("net_income").last()).item()
-        * inputs.terminal_pe
-        / ((1 + inputs.discount_rate) ** 10)
+        df_dcf.select(pl.col("net_income").last() * inputs.terminal_pe / discount_factor).item()
     )
 
 
@@ -417,11 +415,11 @@ def run_dcf_simulation(data: DcfBaseline, inputs: DCFInputs) -> DCFResult:
 
     result = DCFResult(
         n_year=10,
-        total_value=total_value,
+        total_value=_finite(total_value),
         total_value_per_share=total_value_per_share,
-        terminal_value=terminal_value,
+        terminal_value=_finite(terminal_value),
         terminal_value_per_share=_safe_ratio(terminal_value, shares),
-        pv_fcf_total=pv_fcf_total,
+        pv_fcf_total=_finite(pv_fcf_total),
         pv_fcf_per_share=_safe_ratio(pv_fcf_total, shares),
         tv_share=tv_share,
         terminal_pe_check=pe_check,
@@ -484,20 +482,20 @@ def check_terminal_pe(
             "A fair terminal PE is not computable here: the discount rate "
             f"({discount_rate:.1%}) must be above the projected 10y growth ({growth_10y:.1%})."
         )
+    elif (implied_pe := _safe_ratio(cc_10 * (1 + growth_10y), discount_rate - growth_10y)) is None:
+        messages.append("A fair terminal PE is not computable: the calculation is non-finite.")
+    elif growth_10y <= G_IMPLIED_YELLOW_MAX:
+        messages.append(
+            f"At your projected 10y growth of {growth_10y:.1%}, a fair terminal PE would be "
+            f"{implied_pe:.1f}x — you entered {terminal_pe:.1f}x."
+        )
     else:
-        implied_pe = cc_10 * (1 + growth_10y) / (discount_rate - growth_10y)
-        if growth_10y <= G_IMPLIED_YELLOW_MAX:
-            messages.append(
-                f"At your projected 10y growth of {growth_10y:.1%}, a fair terminal PE would be "
-                f"{implied_pe:.1f}x — you entered {terminal_pe:.1f}x."
-            )
-        else:
-            messages.append(
-                f"Your projected Year-10 growth ({growth_10y:.1%}) exceeds the "
-                f"{G_IMPLIED_YELLOW_MAX:.1%} perpetual ceiling (plugging it into Gordon Growth "
-                f"yields an unrealistic {implied_pe:.1f}x). Perpetual growth must fade below "
-                f"{G_IMPLIED_YELLOW_MAX:.1%} after Year 10."
-            )
+        messages.append(
+            f"Your projected Year-10 growth ({growth_10y:.1%}) exceeds the "
+            f"{G_IMPLIED_YELLOW_MAX:.1%} perpetual ceiling (plugging it into Gordon Growth "
+            f"yields an unrealistic {implied_pe:.1f}x). Perpetual growth must fade below "
+            f"{G_IMPLIED_YELLOW_MAX:.1%} after Year 10."
+        )
 
     # Concrete anchor: the terminal PE that corresponds to the yellow ceiling at this
     # discount rate (reverse Gordon growth), so users see why e.g. 25x is flagged at r=10%.
@@ -604,7 +602,10 @@ def compute_value_distribution(data: DcfBaseline, inputs: DCFInputs) -> pl.DataF
         pl.format("Year {}", pl.col("year")).alias("label"),
         pl.lit(False).alias("is_terminal"),
     )
-    tv_bar = pl.DataFrame({"year": [10], "value_per_share": [tv_per_share]}).with_columns(
+    tv_bar = pl.DataFrame(
+        {"year": [10], "value_per_share": [tv_per_share]},
+        schema_overrides={"value_per_share": pl.Float64},
+    ).with_columns(
         pl.lit("Terminal Value").alias("label"),
         pl.lit(True).alias("is_terminal"),
     )

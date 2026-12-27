@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import asdict
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import plotly.express as px
 import polars as pl
@@ -295,7 +295,11 @@ def display_dcf_result(scenario: DcfScenarioResult, data: DcfBaseline) -> None:
             _format_native(result.terminal_value_per_share, currency_symbol),
         )
     with metric_col3:
-        st.metric("Total Company Value", f"{result.total_value / 1e9:.2f}B {currency_symbol}")
+        total = result.total_value
+        st.metric(
+            "Total Company Value",
+            f"{total / 1e9:.2f}B {currency_symbol}" if total is not None else "N/A",
+        )
 
     # Percentage of the total value that sits in the terminal value
     if result.tv_share is None:
@@ -501,13 +505,21 @@ def display_value_distribution(
     st.plotly_chart(fig, use_container_width=True)
 
 
-def display_json_export(data: DcfBaseline, inputs: DCFInputs, result: DCFResult) -> None:
+def _scenario_result_json(scenario: DcfScenarioResult) -> dict[str, Any]:
+    return {
+        **asdict(scenario.result),
+        "value_per_share_eur": scenario.value_per_share_eur,
+        "value_eur_fx_reason": scenario.value_eur_fx_reason,
+    }
+
+
+def display_json_export(data: DcfBaseline, inputs: DCFInputs, result: DcfScenarioResult) -> None:
     with st.expander("LLM ready data (for debugging and export)"):
         st.json(
             {
                 "current_stock_data": asdict(data),
                 "dcf_inputs": asdict(inputs),
-                "dcf_result": asdict(result),
+                "dcf_result": _scenario_result_json(result),
             }
         )
 
@@ -515,9 +527,9 @@ def display_json_export(data: DcfBaseline, inputs: DCFInputs, result: DCFResult)
 def display_scenario_json_export(
     data: DcfBaseline,
     inputs_a: DCFInputs,
-    result_a: DCFResult,
+    result_a: DcfScenarioResult,
     inputs_b: DCFInputs,
-    result_b: DCFResult,
+    result_b: DcfScenarioResult,
 ) -> None:
     with st.expander("LLM ready data for Scenario A vs. B (for debugging and export)"):
         st.json(
@@ -525,11 +537,11 @@ def display_scenario_json_export(
                 "current_stock_data": asdict(data),
                 "scenario_a": {
                     "dcf_inputs": asdict(inputs_a),
-                    "dcf_result": asdict(result_a),
+                    "dcf_result": _scenario_result_json(result_a),
                 },
                 "scenario_b": {
                     "dcf_inputs": asdict(inputs_b),
-                    "dcf_result": asdict(result_b),
+                    "dcf_result": _scenario_result_json(result_b),
                 },
             }
         )
@@ -636,11 +648,14 @@ def display_input_form(
     )
 
     # --- Cash Conversion guardrail (FCF = Net Income * CC) ---
+    cc_mode_key = f"{key_prefix}_cc_mode"
+    if data.cash_conversion_ratio is None and st.session_state.get(cc_mode_key) == "linear":
+        st.session_state[cc_mode_key] = "constant"
     cc_mode = cast(
         "Literal['constant', 'linear']",
         st.segmented_control(
             "Cash Conversion Mode",
-            key=f"{key_prefix}_cc_mode",
+            key=cc_mode_key,
             options=["constant", "linear"]
             if data.cash_conversion_ratio is not None
             else ["constant"],

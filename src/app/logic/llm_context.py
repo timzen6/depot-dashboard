@@ -44,8 +44,7 @@ STRATEGY_CONTEXT = {
     "execution_rules": {
         "gardener_rule": "Max 15% per single stock. Rebalance organically (fresh cash/dividends).",
         "sleep_test": (
-            "Volatility is acceptable; ",
-            "sell ONLY on thesis breach (Governance fraud, Moat erosion).",
+            "Volatility is acceptable; sell ONLY on thesis breach (Governance fraud, Moat erosion)."
         ),
         "cash_rule": "Invested > Timing. Max 5-10% dry powder.",
     },
@@ -66,17 +65,10 @@ def build_llm_export(
             for index, column in enumerate(columns)
             if column != "currency" or key == "fundamentals"
         ]
-        text_metrics = key != "valuation"
         export[label] = {
             **section,
             "columns": [columns[index] for index in indices],
-            "data": [
-                tuple(
-                    _dashboard_value(columns[index], row[index], text_metrics=text_metrics)
-                    for index in indices
-                )
-                for row in section["data"]
-            ],
+            "data": [tuple(row[index] for index in indices) for row in section["data"]],
         }
     if "Strategy Context" in options:
         export["strategy_context"] = STRATEGY_CONTEXT
@@ -95,13 +87,7 @@ def build_llm_export(
         recent = prices.group_by("ticker").tail(30)
         sampled = prices.filter(pl.int_range(0, pl.len()).over("ticker") % 20 == 0)
         history = pl.concat([recent, sampled]).unique().sort(["ticker", "date"])
-        export["price_history"] = split_json(
-            history.with_columns(
-                pl.col(column).round(3).cast(pl.String).fill_null("N/A").alias(column)
-                for column, dtype in history.schema.items()
-                if dtype.is_float()
-            ).with_columns(pl.col("date").cast(pl.String).fill_null("N/A"))
-        )
+        export["price_history"] = split_json(history)
     return {
         export_key: export[export_key]
         for option in options
@@ -114,11 +100,3 @@ _EXPORT_KEYS = {option: label for option, (_, label) in CATEGORY_OPTIONS.items()
     "Metadata": "metadata",
     "Price History": "price_history",
 }
-
-
-def _dashboard_value(column: str, value: Any, *, text_metrics: bool) -> Any:
-    if column in {"date", "report_date"}:
-        return value if value is not None else "N/A"
-    if text_metrics and column not in {"ticker", "currency", "close_EUR_reason"}:
-        return str(value) if value is not None else "N/A"
-    return value

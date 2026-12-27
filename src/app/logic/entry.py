@@ -1,4 +1,4 @@
-"""Local-price timing shared by Entry and the Screener.
+"""Prepare Entry's latest quotes and historical limit recommendations.
 
 Monetary display and historical limit calculations are separate from timing.
 """
@@ -61,39 +61,6 @@ def prepare_latest_price_display(
     )
 
 
-def summarize_timing(df_data: pl.DataFrame) -> pl.DataFrame:
-    """Anchor the three-year window to each ticker's latest session, regardless of filters."""
-    if df_data.is_empty() or df_data["date"].null_count() == df_data.height:
-        return pl.DataFrame()
-    df_window = df_data.filter(
-        pl.col("date") >= pl.col("date").max().over("ticker").dt.offset_by("-3y")
-    ).sort(["ticker", "date"])
-
-    distance = pl.col("dist_200_pct")
-    z_score = pl.col("z_score")
-    price = pl.col("close")
-    return (
-        df_window.group_by("ticker")
-        .agg(
-            pl.when(z_score.last().is_finite()).then(z_score.last()).alias("z_score"),
-            distance.last().alias("trend_dist"),
-            pl.col("vola_annual_pct").last(),
-            pl.when(price.last().is_finite() & (price.last() > 0))
-            .then(price.last())
-            .alias("native_price"),
-            distance.quantile(0.10).alias("p10_dist"),
-            distance.quantile(0.90).alias("p90_dist"),
-            pl.when((distance.count() >= 100) & (distance.min() < distance.max()))
-            .then((distance < distance.last()).mean())
-            .alias("valuation_rank"),
-            price.filter(price.is_finite() & (price > 0)).max().alias("all_time_high"),
-        )
-        .with_columns(
-            ((1 - pl.col("native_price") / pl.col("all_time_high")) * 100).alias("draw_down_pct")
-        )
-    )
-
-
 def prepare_ticker_status(
     timing: pl.DataFrame,
     selected_tickers: list[str],
@@ -123,38 +90,6 @@ def prepare_ticker_status(
         ticker_corridors.setdefault(t, (None, None))
 
     return df_final, ticker_corridors
-
-
-VALUATION_CLASSES = (
-    (0.10, "💎", "Deep Pullback"),
-    (0.30, "💶", "Pullback"),
-    (0.70, "⚖️", "Typical Range"),
-    (0.90, "🎈", "Extended"),
-    (math.inf, "🔥", "Overextended"),
-)
-TACTICAL_CLASSES = (
-    (-2.0, "🥶", "Oversold"),
-    (-1.0, "🧲", "Pullback"),
-    (1.0, "⚖️", "Typical Range"),
-    (2.0, "⚡", "Extended"),
-    (math.inf, "🌋", "Overbought"),
-)
-
-
-def classify_percentile(rank: float | None) -> str:
-    if rank is None or not math.isfinite(rank):
-        return "— Unavailable"
-    return next(f"{icon} {label}" for limit, icon, label in VALUATION_CLASSES if rank < limit)
-
-
-def classify_z_score(z_score: float | None) -> str:
-    if z_score is None or not math.isfinite(z_score):
-        return "— Unavailable"
-    return next(
-        f"{icon} {label}"
-        for limit, icon, label in TACTICAL_CLASSES
-        if z_score < limit or z_score == limit < 0
-    )
 
 
 def format_price(price: float | None, currency_sym: str) -> str:

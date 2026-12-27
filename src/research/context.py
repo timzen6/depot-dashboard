@@ -10,8 +10,14 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import polars as pl
 
-from src.analysis.timing import calculate_timing_history
-from src.analysis.valuation_baseline import reliable_model_references
+from src.analysis.timing import (
+    calculate_timing_history,
+    classify_percentile,
+    classify_z_score,
+    summarize_timing,
+)
+from src.analysis.valuation_baseline import BASELINE_QUANTILES, METRICS, reliable_model_references
+from src.core.domain_models import fundamental_report_date
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -27,6 +33,12 @@ METRIC_DESCRIPTIONS = {
         "dist_200_pct": (
             "Structural trend: % distance to 200-day SMA. >0 indicates uptrend context."
         ),
+        "sma200_percentile": (
+            "Fraction of valid daily SMA200 distances below the latest distance over the "
+            "past three years (0–1). Requires at least 100 observations and a varying range."
+        ),
+        "valuation_class": "Classification of the three-year SMA200 distance percentile.",
+        "tactical_class": "Classification of the 50-day price z-score.",
         "vola_annual_pct": (
             "Annualized volatility based on 200-day window of daily returns."
             "Typically: < 18% = Low, > 30% = High."
@@ -70,6 +82,18 @@ METRIC_DESCRIPTIONS = {
 
 
 ContextCategory = Literal["fundamentals", "valuation", "timing"]
+BASELINE_EXPORT_FIELDS = (
+    "status",
+    "good",
+    "fair",
+    "anchor_source",
+    "current_eligible",
+    "model_reliable",
+    "current_source",
+    "current_data_lag_days",
+    "diagnostic_flags",
+)
+CURATED_EXPORT_FIELDS = ("curated_rationale", "curated_expiry_date")
 
 
 def build_stock_context(
@@ -79,7 +103,11 @@ def build_stock_context(
     categories: Collection[ContextCategory],
     annual_years: int = 5,
 ) -> dict[str, dict[str, Any]]:
-    """Return requested split-format sections; annual_years caps reports per ticker."""
+    """Return split-format sections with annual_years reports at most per ticker.
+
+    Valuation baseline columns are prefixed by metric, with model quantiles kept
+    separate from the active Good/Fair anchors.
+    """
     if annual_years < 1:
         raise ValueError("annual_years must be positive")
     builder = _ContextBuilder(dataset, fx_engine)
@@ -128,19 +156,20 @@ class _ContextBuilder:
                     pl.Float64(),
                 ),
             )
-            .filter(pl.col("ticker").is_in(tickers))
+            .filter(pl.col("ticker").is_in(tickers) & pl.col("date").is_not_null())
             .sort(["ticker", "date"])
             .group_by("ticker", maintain_order=True)
             .last()
         )
+        baselines = self.dataset.valuation_baselines.filter(pl.col("ticker").is_in(tickers))
         model_medians = (
-            reliable_model_references(self.dataset.valuation_baselines, "pe_ratio")
+            reliable_model_references(baselines, "pe_ratio")
             .sort("as_of_date")
             .group_by("ticker")
             .last()
             .select("ticker", "model_p50")
         )
-        export_valuations = (
+        valuations = (
             latest_prices.join(model_medians, on="ticker", how="left", maintain_order="left")
             .pipe(self._convert_quotes, ["close"])
             .select(
@@ -162,8 +191,27 @@ class _ContextBuilder:
                     "model_p50": "median_pe_ttm",
                 }
             )
-            .pipe(split_json)
         )
+        for metric in METRICS:
+            baseline = (
+                baselines.filter(pl.col("metric") == metric)
+                .sort("as_of_date")
+                .group_by("ticker")
+                .last()
+                .select(
+                    "ticker",
+                    *[pl.col(field).alias(f"{metric}_{field}") for field in BASELINE_EXPORT_FIELDS],
+                    *[pl.col(q).alias(f"{metric}_model_{q}") for q in BASELINE_QUANTILES],
+                    *[
+                        pl.when(pl.col("curated_active"))
+                        .then(pl.col(field))
+                        .alias(f"{metric}_{field}")
+                        for field in CURATED_EXPORT_FIELDS
+                    ],
+                )
+            )
+            valuations = valuations.join(baseline, on="ticker", how="left", maintain_order="left")
+        export_valuations = split_json(valuations)
         export_valuations["metric_descriptions"] = self._get_filtered_descriptions(
             "valuations", export_valuations["columns"]
         )
@@ -171,9 +219,9 @@ class _ContextBuilder:
         return export_valuations
 
     def get_fundamentals(self, tickers: list[str], annual_years: int) -> dict[str, Any]:
-        annual = self.dataset.fundamentals
-        if "report_date" not in annual.columns and "date" in annual.columns:
-            annual = annual.rename({"date": "report_date"})
+        annual = self.dataset.fundamentals.with_columns(
+            report_date=fundamental_report_date(self.dataset.fundamentals)
+        )
         export_fundamentals = (
             _select_columns(
                 annual,
@@ -213,7 +261,7 @@ class _ContextBuilder:
         return export_fundamentals
 
     def get_timing(self, tickers: list[str]) -> dict[str, Any]:
-        export_timing = (
+        history = (
             _select_columns(
                 self.dataset.prices,
                 {
@@ -225,8 +273,22 @@ class _ContextBuilder:
             )
             .filter(pl.col("ticker").is_in(tickers))
             .pipe(calculate_timing_history)
-            .group_by("ticker", maintain_order=True)
+        )
+        ranks = summarize_timing(history).select(
+            "ticker", pl.col("valuation_rank").alias("sma200_percentile")
+        )
+        export_timing = (
+            history.group_by("ticker", maintain_order=True)
             .last()
+            .join(ranks, on="ticker", how="left", maintain_order="left")
+            .with_columns(
+                valuation_class=pl.col("sma200_percentile").map_elements(
+                    classify_percentile, return_dtype=pl.String, skip_nulls=False
+                ),
+                tactical_class=pl.col("z_score").map_elements(
+                    classify_z_score, return_dtype=pl.String, skip_nulls=False
+                ),
+            )
             .pipe(self._convert_quotes, ["close", "sma_200", "sma_50"])
             .select(
                 "ticker",
@@ -239,7 +301,10 @@ class _ContextBuilder:
                 "sma_200_EUR",
                 "z_score",
                 "dist_200_pct",
+                "sma200_percentile",
                 "vola_annual_pct",
+                "valuation_class",
+                "tactical_class",
             )
             .pipe(split_json)
         )
@@ -252,11 +317,15 @@ class _ContextBuilder:
         converted = self.fx_engine.convert_multiple_to_target(
             frame, columns, "currency", strict=True
         )
+        close = pl.col("close")
+        close_eur = pl.col("close_EUR")
+        invalid_native = close.is_null() | ~close.is_finite() | (close <= 0)
         return converted.with_columns(
-            pl.when(pl.col("close").is_null() | ~pl.col("close").is_finite())
+            pl.when(~invalid_native & close_eur.is_finite()).then(close_eur).alias("close_EUR"),
+            pl.when(invalid_native)
             .then(pl.lit("invalid native amount for EUR conversion"))
-            .when(pl.col("close_EUR").is_not_null() & ~pl.col("close_EUR").is_finite())
+            .when(close_eur.is_not_null() & ~close_eur.is_finite())
             .then(pl.lit("non-finite EUR conversion result"))
             .otherwise(pl.col("close_EUR_reason"))
-            .alias("close_EUR_reason")
+            .alias("close_EUR_reason"),
         )

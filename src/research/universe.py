@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 TICKER_METADATA = (
     "ticker",
     "name",
-    "display_name",
+    "short_name",
     "asset_type",
     "currency",
     "exchange",
@@ -47,7 +47,7 @@ def list_universe(
         metadata = metadata.filter(
             pl.any_horizontal(
                 pl.col(column).str.to_lowercase().str.contains(query.strip().lower(), literal=True)
-                for column in ("ticker", "name", "display_name")
+                for column in ("ticker", "name", "short_name")
             )
         )
     return metadata.unique(subset="ticker", keep="first").sort("ticker")

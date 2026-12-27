@@ -75,6 +75,14 @@ def test_domain_layers_do_not_runtime_import_app(layer: str) -> None:
 
 
 def test_research_has_no_ui_imports() -> None:
+    forbidden = (
+        "src.app",
+        "streamlit",
+        "yfinance",
+        "src.etl",
+        "src.core.admin_engine",
+        "src.core.portfolio_reader",
+    )
     violations: list[str] = []
     for path in sorted((SRC_ROOT / "research").rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
@@ -86,9 +94,11 @@ def test_research_has_no_ui_imports() -> None:
             else:
                 continue
             for module in modules:
-                if _is_app_module(module) or module.split(".")[0] == "streamlit":
+                if any(module == root or module.startswith(f"{root}.") for root in forbidden):
                     violations.append(f"{path.relative_to(ROOT)}:{node.lineno}: {module}")
-    assert not violations, "Research must not import UI modules:\n" + "\n".join(violations)
+    assert not violations, (
+        "Research must stay independent of UI, ETL and portfolios:\n" + "\n".join(violations)
+    )
 
 
 def test_read_service_imports_do_not_load_app_or_streamlit() -> None:

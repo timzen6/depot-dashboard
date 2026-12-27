@@ -7,9 +7,7 @@ are supplied separately and never depend on EUR conversion.
 import polars as pl
 
 from src.analysis.fx import FXEngine
-from src.analysis.valuation_baseline import reliable_model_references
-
-BASELINE_QUANTILES = ("p20", "p35", "p50", "p65", "p80")
+from src.analysis.valuation_baseline import BASELINE_QUANTILES, reliable_model_references
 
 
 def prepare_screener_snapshot(

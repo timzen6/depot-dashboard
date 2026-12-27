@@ -23,14 +23,15 @@ def test_multi_ticker_context_filters_categories_and_caps_annual_history() -> No
                 "currency": currency,
             }
             for ticker, currency in [("ONE", "EUR"), ("TWO", "KRW"), ("OMIT", "EUR")]
-            for day in reversed(range(210))
+            for day in reversed(range(310))
         ]
     )
     annual = pl.DataFrame(
         [
             {
                 "ticker": ticker,
-                "report_date": date(year, 12, 31),
+                "report_date": None if year == 2025 else date(year, 12, 31),
+                "date": date(year, 12, 30) if year != 2025 else date(year, 12, 31),
                 "period_type": "annual",
                 "revenue_growth": float("inf") if year == 2024 else 0.125,
             }
@@ -60,8 +61,28 @@ def test_multi_ticker_context_filters_categories_and_caps_annual_history() -> No
     one, two = [dict(zip(timing["columns"], row, strict=True)) for row in timing["data"]]
     assert (one["ticker"], two["ticker"]) == ("ONE", "TWO")
     assert one["z_score"] == two["z_score"] > 0
-    assert one["close_EUR"] == 309.0 and one["close_EUR_reason"] is None
+    assert one["dist_200_pct"] == two["dist_200_pct"] > 0
+    assert one["vola_annual_pct"] == two["vola_annual_pct"] > 0
+    assert one["sma200_percentile"] == two["sma200_percentile"] == 0.0
+    assert one["valuation_class"] == two["valuation_class"] == "💎 Deep Pullback"
+    assert one["tactical_class"] == two["tactical_class"] == "⚡ Extended"
+    assert one["close_EUR"] == 409.0 and one["close_EUR_reason"] is None
+    assert one["sma_200_EUR"] == 309.5
+    assert one["sma_50_EUR"] == 384.5
     assert two["close_EUR"] is None and "unsupported currency KRW" in two["close_EUR_reason"]
+    assert two["sma_200_EUR"] is None and two["sma_50_EUR"] is None
+
+
+def test_timing_keeps_columns_when_there_are_no_dated_quotes() -> None:
+    prices = pl.DataFrame(
+        {"ticker": ["TEST"], "date": [None], "close": [100.0], "currency": ["EUR"]},
+        schema_overrides={"date": pl.Date},
+    )
+    data = MarketDataset(prices, pl.DataFrame(), pl.DataFrame())
+    timing = build_stock_context(data, FXEngine(prices), ["TEST"], ["timing"])["timing"]
+
+    assert timing["data"] == []
+    assert {"sma200_percentile", "valuation_class", "tactical_class"} <= set(timing["columns"])
 
 
 def test_universe_filters_metadata_and_preserves_watchlist_priority(tmp_path: Path) -> None:
@@ -71,7 +92,9 @@ def test_universe_filters_metadata_and_preserves_watchlist_priority(tmp_path: Pa
         pl.DataFrame(
             {
                 "ticker": ["AAA", "BBB", "CCC"],
-                "name": ["Alpha [Group]", "Beta", "Alpha Minerals"],
+                "name": ["Alpha Incorporation", "Beta", "Alpha Minerals"],
+                "short_name": ["Alpha [Group]", "Beta", "Alpha Minerals"],
+                "display_name": ["Portfolio Alias", None, None],
                 "sector": ["Technology", "Technology", "Materials"],
                 "country": ["Germany", "US", "Germany"],
                 "cost_basis": [1, 2, 3],
@@ -83,9 +106,11 @@ def test_universe_filters_metadata_and_preserves_watchlist_priority(tmp_path: Pa
     assert list_universe(data)["ticker"].to_list() == ["AAA", "BBB", "CCC"]
     filtered = list_universe(data, sector="technology", country="GERMANY", query="[group]")
     assert filtered["ticker"].to_list() == ["AAA"]
+    assert filtered["short_name"].to_list() == ["Alpha [Group]"]
+    assert list_universe(data, query="Portfolio Alias").is_empty()
     config = tmp_path / "landing_page.yaml"
     config.write_text("watchlist_tickers: [BBB, NEW, AAA]\n", encoding="utf-8")
     core = list_watchlists(data, load_landing_page_config(config))["core"]
     assert core["ticker"].to_list() == ["BBB", "NEW", "AAA"]
-    assert core["name"].to_list() == ["Beta", None, "Alpha [Group]"]
-    assert not {"cost_basis", "shares", "transactions"}.intersection(core.columns)
+    assert core["name"].to_list() == ["Beta", None, "Alpha Incorporation"]
+    assert not {"display_name", "cost_basis", "shares", "transactions"}.intersection(core.columns)

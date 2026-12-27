@@ -15,8 +15,7 @@ from loguru import logger
 
 from src.analysis.fx import FXEngine
 from src.analysis.portfolio import PortfolioEngine
-from src.analysis.timing import calculate_timing_history
-from src.app.logic.entry import summarize_timing
+from src.analysis.timing import calculate_timing_history, summarize_timing
 from src.app.logic.screener import prepare_screener_snapshot
 from src.config.landing_page import LandingPageConfig, load_landing_page_config
 from src.config.settings import load_config

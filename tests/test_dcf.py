@@ -584,7 +584,7 @@ def test_dcf_result_enriched_fields_and_backward_compatibility() -> None:
     assert result.terminal_pe_check.messages
 
     # whole payload (as used by the page's JSON export via asdict) is serializable
-    json.dumps(asdict(result))
+    json.dumps(asdict(result), allow_nan=False)
 
 
 def test_dcf_result_tv_share_safe_when_total_value_zero() -> None:
@@ -811,10 +811,36 @@ def test_implied_fcf_yield_guards_zero_and_negative_dcf_value() -> None:
 def test_implied_fcf_yield_guards_non_finite_dcf_value() -> None:
     result = run_dcf_simulation(make_stock_data(), make_inputs(terminal_pe=1e308))
 
-    assert math.isinf(result.total_value)
+    assert result.total_value is None
+    assert result.terminal_value is None
+    assert result.pv_fcf_total is not None
     assert result.total_value_per_share is None
     assert result.implied_fcf_yield_y1 is None
     assert result.tv_share is None
+    json.dumps(asdict(result), allow_nan=False)
+
+
+def test_dcf_scenario_with_overflowing_fcf_and_fair_terminal_pe_is_json_safe() -> None:
+    (scenario,) = run_dcf_scenarios(
+        make_stock_data(),
+        empty_fx(),
+        [NamedDcfScenario("Overflow", make_inputs(constant_cc=1e308))],
+    )
+
+    assert scenario.result.pv_fcf_total is None
+    assert scenario.result.total_value is None
+    assert scenario.result.terminal_value is not None
+    assert scenario.result.terminal_pe_check.implied_pe is None
+    assert scenario.value_per_share_eur is None
+    assert scenario.value_eur_fx_reason == "invalid native amount for EUR conversion"
+    json.dumps(asdict(scenario), allow_nan=False)
+
+
+def test_dcf_scenario_with_overflowing_terminal_discount_factor_is_json_safe() -> None:
+    result = run_dcf_simulation(make_stock_data(), make_inputs(discount_rate=1e40))
+
+    assert result.terminal_value == 0.0
+    json.dumps(asdict(result), allow_nan=False)
 
 
 @pytest.mark.parametrize("shares", [None, 0.0, -1.0, float("nan"), float("inf")])
@@ -896,6 +922,7 @@ def test_dcf_baseline_uses_five_annual_reports_and_finite_means() -> None:
         [
             dataset.fundamentals.with_columns(
                 date=pl.lit(date(year, 12, 15)),
+                report_date=pl.lit(None if year == 2026 else date(year, 12, 31), dtype=pl.Date),
                 revenue_growth=pl.lit(float("nan") if year == 2025 else (year - 2020) / 100),
             )
             for year in range(2020, 2027)
@@ -904,6 +931,7 @@ def test_dcf_baseline_uses_five_annual_reports_and_finite_means() -> None:
     baseline = get_dcf_baseline(dataset, empty_fx(), "TEST")
     assert baseline.base_year_date == date(2026, 12, 15)
     assert [year.date.year for year in baseline.annual_history] == list(range(2022, 2027))
+    assert baseline.annual_history[-2].date == date(2025, 12, 31)
     assert baseline.annual_history[-2].revenue_growth is None
     assert baseline.mean_revenue_growth == pytest.approx(0.0375)
     assert baseline.mean_profit_margin == pytest.approx(0.10)

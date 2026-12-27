@@ -5,20 +5,21 @@ The historical charts use all annual statements, independently of the scenario b
 
 import polars as pl
 
+from src.core.domain_models import fundamental_report_date
+
 
 def prepare_annual_charts(
     fundamentals: pl.DataFrame, ticker: str
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
-    date_column = "report_date" if "report_date" in fundamentals.columns else "date"
-    annual = fundamentals.filter(
-        (pl.col("ticker") == ticker)
-        & (pl.col("period_type") == "annual")
-        & pl.col(date_column).is_not_null()
-    ).select(
-        pl.col(date_column).alias("date"),
-        "net_profit_margin",
-        "revenue_growth",
-        "cash_conversion_ratio",
+    annual = (
+        fundamentals.filter((pl.col("ticker") == ticker) & (pl.col("period_type") == "annual"))
+        .select(
+            fundamental_report_date(fundamentals).alias("date"),
+            "net_profit_margin",
+            "revenue_growth",
+            "cash_conversion_ratio",
+        )
+        .drop_nulls("date")
     )
     margins = (
         annual.select(

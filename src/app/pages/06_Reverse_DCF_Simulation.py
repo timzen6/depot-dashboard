@@ -60,7 +60,7 @@ if selected_tickers:
             dcf_view.display_dcf_result(single, data)
             dcf_view.display_terminal_pe_check(single.result, data)
         dcf_view.display_value_distribution(data, inputs, single.result.tv_share)
-        dcf_view.display_json_export(data, inputs, single.result)
+        dcf_view.display_json_export(data, inputs, single)
     with tab2:
         dcf_view.display_scenario_copy_controls(ticker)
         scenario_a_col, scenario_b_col = st.columns(2)
@@ -81,6 +81,4 @@ if selected_tickers:
             ],
         )
         dcf_view.display_scenario_comparison([result_a, result_b], data)
-        dcf_view.display_scenario_json_export(
-            data, inputs_a, result_a.result, inputs_b, result_b.result
-        )
+        dcf_view.display_scenario_json_export(data, inputs_a, result_a, inputs_b, result_b)
