@@ -24,6 +24,7 @@ from src.research.context import build_stock_context, split_json
 from src.research.dcf import (
     DCFInputs,
     NamedDcfScenario,
+    currencies_comparable,
     run_dcf_scenarios,
 )
 from src.research.dcf import (
@@ -132,6 +133,22 @@ def _get_baseline(snapshot: ResearchSnapshot, ticker: str) -> DcfBaseline:
         ) from error
 
 
+def _value_premium_pct(baseline: DcfBaseline, total_value_per_share: float | None) -> float | None:
+    if not currencies_comparable(baseline.currency, baseline.price_currency):
+        return None
+    current_price = baseline.current_price
+    if (
+        current_price is None
+        or not math.isfinite(current_price)
+        or current_price <= 0
+        or total_value_per_share is None
+        or not math.isfinite(total_value_per_share)
+    ):
+        return None
+    premium = total_value_per_share / current_price - 1
+    return premium if math.isfinite(premium) else None
+
+
 @mcp.tool()
 @_structured_errors
 def list_universe(
@@ -230,6 +247,8 @@ def run_reverse_dcf(ticker: str, scenarios: list[NamedDcfScenarioInput]) -> dict
     contains native value/target fields under ``result``, a strict-EUR target at
     ``value_per_share_eur`` with any failure reason, both Year-1 FCF yields,
     ``tv_share``, and the Reverse Gordon Growth ``terminal_pe_check``.
+    ``value_premium_pct`` is a decimal ratio against the current price; it is null
+    when statement/price currencies differ or either value is invalid.
     """
     normalized = _normalize_tickers([ticker])[0]
     if not scenarios:
@@ -259,12 +278,24 @@ def run_reverse_dcf(ticker: str, scenarios: list[NamedDcfScenarioInput]) -> dict
             "Use finite decimal ratios (0.10 = 10%) and a discount_rate greater than -1.",
             {"ticker": normalized},
         ) from error
+    serialized_scenarios: list[dict[str, Any]] = []
+    for scenario in results:
+        payload = asdict(scenario)
+        payload["value_premium_pct"] = _value_premium_pct(
+            baseline, scenario.result.total_value_per_share
+        )
+        serialized_scenarios.append(payload)
     return _json_object(
         {
             "ticker": normalized,
             "native_currency": baseline.currency,
             "price_currency": baseline.price_currency,
-            "scenarios": [asdict(result) for result in results],
+            "base_year_date": baseline.base_year_date,
+            "current_price": baseline.current_price,
+            "current_price_date": baseline.current_price_date,
+            "current_price_eur": baseline.current_price_eur,
+            "current_price_eur_fx_reason": baseline.current_price_eur_fx_reason,
+            "scenarios": serialized_scenarios,
         }
     )
 

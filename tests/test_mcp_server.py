@@ -1,6 +1,8 @@
 """Exercise MCP handlers with synthetic local research snapshots."""
 
+import asyncio
 import json
+import math
 import os
 from datetime import date, timedelta
 from pathlib import Path
@@ -190,6 +192,12 @@ def test_two_step_named_bear_base_bull_reverse_dcf(client: None) -> None:
         ],
     )
 
+    assert result["base_year_date"] == baseline["base_year_date"]
+    assert result["current_price"] == baseline["current_price"]
+    assert result["current_price_date"] == baseline["current_price_date"]
+    assert result["current_price_eur"] == baseline["current_price_eur"]
+    assert result["current_price_eur_fx_reason"] is None
+
     scenarios = result["scenarios"]
     assert [scenario["name"] for scenario in scenarios] == ["Bear", "Base", "Bull"]
     native_values = []
@@ -197,6 +205,9 @@ def test_two_step_named_bear_base_bull_reverse_dcf(client: None) -> None:
         native = scenario["result"]["total_value_per_share"]
         native_values.append(native)
         assert scenario["value_per_share_eur"] == pytest.approx(native / 1.25)
+        premium = scenario["value_premium_pct"]
+        assert math.isfinite(premium)
+        assert premium == pytest.approx(native / result["current_price"] - 1)
         assert scenario["result"]["implied_fcf_yield_y1"] is not None
         assert scenario["result"]["forward_fcf_yield_y1"] is not None
         assert scenario["result"]["tv_share"] is not None
@@ -225,7 +236,11 @@ def test_gbp_pence_guard_disables_cross_currency_yields_only(client: None) -> No
     assert baseline["observed_fcf_yield"] is None
     assert baseline["annual_fcf_yield"] is None
 
-    scenario = server.run_reverse_dcf("UK", [_scenario("Base")])["scenarios"][0]
+    result = server.run_reverse_dcf("UK", [_scenario("Base")])
+    assert result["current_price"] == baseline["current_price"]
+    assert result["current_price_eur"] == baseline["current_price_eur"]
+    scenario = result["scenarios"][0]
+    assert scenario["value_premium_pct"] is None
     assert scenario["result"]["forward_fcf_yield_y1"] is None
     assert scenario["result"]["implied_fcf_yield_y1"] is not None
     assert scenario["result"]["total_value_per_share"] is not None
@@ -288,3 +303,85 @@ def test_lazy_reader_refreshes_on_parquet_mtime_and_landing_yaml(
     assert refreshed.dataset.prices["close"].item() == 3.0
     assert refreshed.landing_config.watchlist_tickers == ["TWO", "ONE"]
     assert len(calls) == 3
+
+
+def test_invalid_landing_config_maps_to_data_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(parents=True)
+    (config_dir / "config.yaml").write_text("settings: {base_dir: market}\n", encoding="utf-8")
+    (config_dir / "landing_page.yaml").write_text("invalid_key: true\n", encoding="utf-8")
+    monkeypatch.setattr(server, "reader", ResearchReader(tmp_path))
+
+    result = server.list_universe()
+
+    assert result["error"]["code"] == "data_error"
+    assert "landing_page.yaml" in result["error"]["message"]
+
+
+def test_reader_loads_real_parquet_relative_to_root_from_another_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "root"
+    config_dir = root / "config"
+    metadata_dir = root / "market" / "metadata"
+    prices_dir = root / "market" / "prices"
+    config_dir.mkdir(parents=True)
+    metadata_dir.mkdir(parents=True)
+    prices_dir.mkdir(parents=True)
+    (config_dir / "config.yaml").write_text(
+        "settings: {base_dir: market, archive_dir: archive, etf_config_dir: etfs}\n",
+        encoding="utf-8",
+    )
+    (config_dir / "landing_page.yaml").write_text("watchlist_tickers: [ONE]\n", encoding="utf-8")
+    pl.DataFrame({"ticker": ["ONE"], "name": ["Alpha"]}).write_parquet(
+        metadata_dir / "asset_metadata.parquet"
+    )
+    pl.DataFrame(
+        {"ticker": ["ONE"], "date": [LATEST], "close": [10.0], "currency": ["EUR"]}
+    ).write_parquet(prices_dir / "ONE.parquet")
+    other_cwd = tmp_path / "other"
+    other_cwd.mkdir()
+    monkeypatch.chdir(other_cwd)
+
+    snapshot = ResearchReader(root).snapshot()
+
+    assert snapshot.dataset.metadata["ticker"].to_list() == ["ONE"]
+    assert snapshot.dataset.prices["close"].to_list() == [10.0]
+    assert snapshot.landing_config.watchlist_tickers == ["ONE"]
+
+
+def test_fastmcp_protocol_schemas_and_result_serialization(client: None) -> None:
+    tools = asyncio.run(server.mcp.list_tools())
+    by_name = {tool.name: tool for tool in tools}
+    assert set(by_name) == {
+        "list_universe",
+        "get_stock_context",
+        "get_dcf_baseline",
+        "run_reverse_dcf",
+    }
+    category_schema = by_name["get_stock_context"].inputSchema["properties"]["categories"]
+    assert category_schema["items"]["enum"] == ["fundamentals", "valuation", "timing"]
+    scenario_schema = by_name["run_reverse_dcf"].inputSchema["$defs"]["NamedDcfScenarioInput"]
+    assert scenario_schema["properties"]["name"]["type"] == "string"
+    assert "decimal ratio" in scenario_schema["properties"]["discount_rate"]["description"]
+
+    context_content, context_payload = asyncio.run(
+        server.mcp.call_tool("get_stock_context", {"tickers": ["ONE"], "categories": ["valuation"]})
+    )
+    assert context_content
+    assert set(context_payload) == {"valuation"}
+    json.dumps(context_payload, allow_nan=False)
+
+    content, payload = asyncio.run(
+        server.mcp.call_tool(
+            "run_reverse_dcf",
+            {"ticker": "TWO", "scenarios": [_scenario("Base").model_dump()]},
+        )
+    )
+    assert content
+    assert payload["ticker"] == "TWO"
+    assert payload["scenarios"][0]["name"] == "Base"
+    assert math.isfinite(payload["scenarios"][0]["value_premium_pct"])
+    json.dumps(payload, allow_nan=False)

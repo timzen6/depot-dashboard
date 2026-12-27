@@ -50,7 +50,12 @@ class ResearchReader:
         if self._snapshot is not None and stamp == self._snapshot_stamp:
             return self._snapshot
 
-        landing_config = load_landing_page_config(self.landing_config_path)
+        try:
+            landing_config = load_landing_page_config(self.landing_config_path)
+        except Exception as error:
+            raise ResearchDataError(
+                f"Cannot load landing-page configuration from {self.landing_config_path}: {error}"
+            ) from error
         dataset = load_market_dataset(settings, landing_config)
         snapshot = ResearchSnapshot(dataset, landing_config, FXEngine(dataset.prices))
         self._snapshot = snapshot
@@ -64,7 +69,21 @@ class ResearchReader:
             raw: Any = yaml.safe_load(self.config_path.read_text(encoding="utf-8")) or {}
             if not isinstance(raw, dict):
                 raise ResearchDataError(f"Expected a mapping in {self.config_path}")
-            settings = AppSettings.model_validate(raw.get("settings", {}))
+            raw_settings = raw.get("settings", {})
+            if not isinstance(raw_settings, dict):
+                raise ResearchDataError(
+                    f"Expected 'settings' to be a mapping in {self.config_path}"
+                )
+            settings_data: dict[str, Any] = dict(raw_settings)
+            for name, field in AppSettings.model_fields.items():
+                if field.annotation is not Path:
+                    continue
+                value = settings_data.get(name, field.default)
+                if not isinstance(value, (str, Path)):
+                    continue
+                path = Path(value)
+                settings_data[name] = path if path.is_absolute() else self.root / path
+            settings = AppSettings.model_validate(settings_data)
         except ResearchDataError:
             raise
         except Exception as error:
@@ -72,11 +91,8 @@ class ResearchReader:
                 f"Cannot load research settings from {self.config_path}: {error}"
             ) from error
 
-        base_dir = settings.base_dir
-        if not base_dir.is_absolute():
-            base_dir = self.root / base_dir
-        self._settings = settings.model_copy(update={"base_dir": base_dir})
-        return self._settings
+        self._settings = settings
+        return settings
 
     def _fingerprint(self, settings: AppSettings) -> SnapshotStamp:
         parquet_stamps = tuple(
