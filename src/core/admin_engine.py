@@ -1,4 +1,10 @@
+"""Coordinate dashboard mutations and provider updates.
+
+Portfolio mutations reuse the read-only merge so system names remain reserved.
+"""
+
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import polars as pl
 import yaml
@@ -8,48 +14,13 @@ from src.config.models import Portfolio, PortfoliosConfig, PortfolioType, Positi
 from src.config.settings import Config, load_config
 from src.core.domain_models import AssetType
 from src.core.file_manager import ParquetStorage
+from src.core.portfolio_reader import PortfolioReader
 from src.etl.extract import DataExtractor
 from src.etl.pipeline import ETLPipeline
 from src.etl.snapshot import make_snapshot
 
 
-class UserPortfolioManager:
-    def __init__(self, portfolio_dir: Path, config: Config) -> None:
-        self.config = config
-        self.file_path = portfolio_dir / "user_portfolios.yaml"
-        portfolio_dir.mkdir(parents=True, exist_ok=True)
-
-    def get_system_portfolios(self) -> dict[str, Portfolio]:
-        # System portfolios are optional.
-        if self.config.portfolios is None or self.config.portfolios.portfolios is None:
-            return {}
-        return {k: v.model_copy(deep=True) for k, v in self.config.portfolios.portfolios.items()}
-
-    def get_all_portfolios(self) -> dict[str, Portfolio]:
-        final_portfolios = self.get_system_portfolios()
-
-        logger.info(f"Loading user portfolios from {self.file_path}")
-        if not self.file_path.exists():
-            logger.warning(f"No user portfolios found at {self.file_path}")
-            return final_portfolios
-        with self.file_path.open("r") as f:
-            raw_data = yaml.safe_load(f) or {"portfolios": {}}
-
-        for name, pdata in raw_data.get("portfolios", {}).items():
-            if name in final_portfolios:
-                logger.warning(
-                    f"User portfolio '{name}'. Name conflicts with system portfolio. Skipping."
-                )
-                continue
-            pdata["is_editable"] = True
-            try:
-                final_portfolios[name] = Portfolio(**pdata)
-            except Exception as e:
-                logger.error(f"Error loading user portfolio '{name}': {e}. Skipping.")
-
-        portfolio_config = PortfoliosConfig(portfolios=final_portfolios)
-        return portfolio_config.portfolios
-
+class UserPortfolioManager(PortfolioReader):
     def _dump_portfolios(self, portfolios: dict[str, Portfolio]) -> None:
         system_portfolios = self.get_system_portfolios()
         user_portfolios = {
@@ -57,9 +28,17 @@ class UserPortfolioManager:
         }
 
         config = PortfoliosConfig(portfolios=user_portfolios)
-        with self.file_path.open("w") as f:
-            model_dump = config.model_dump(mode="json")
-            yaml.safe_dump(model_dump, f)
+        self.file_path.parent.mkdir(parents=True, exist_ok=True)
+        file = NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=self.file_path.parent, suffix=".tmp", delete=False
+        )
+        temp_path = Path(file.name)
+        try:
+            with file:
+                yaml.safe_dump(config.model_dump(mode="json"), file)
+            temp_path.replace(self.file_path)
+        finally:
+            temp_path.unlink(missing_ok=True)
 
     def create_portfolio(
         self,

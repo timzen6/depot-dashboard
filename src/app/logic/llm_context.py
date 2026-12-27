@@ -4,14 +4,18 @@ Valuation exports use reliable model-only P/E P50 references and preserve numeri
 other categories retain legacy string-sentinel sanitization.
 """
 
-from typing import Any
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
 
 import polars as pl
 
 from src.analysis.fx import FXEngine
 from src.analysis.valuation_baseline import reliable_model_references
-from src.app.logic.data_loader import DashboardData
 from src.app.logic.entry import calculate_timing_history
+
+if TYPE_CHECKING:
+    from src.research.dataset import MarketDataset
 
 METRIC_DESCRIPTIONS = {
     "timing": {
@@ -74,7 +78,7 @@ METRIC_DESCRIPTIONS = {
 
 
 class ContextBuilder:
-    def __init__(self, dashboard_data: DashboardData, fx_engine: FXEngine) -> None:
+    def __init__(self, dashboard_data: MarketDataset, fx_engine: FXEngine) -> None:
         self.dashboard_data = dashboard_data
         self.fx_engine = fx_engine
 

@@ -14,8 +14,8 @@ import pytest
 
 from src.analysis.fx import FXEngine
 from src.analysis.valuation_baseline import BASELINE_SCHEMA, empty_baseline
-from src.app.logic.data_loader import DashboardData
 from src.app.logic.llm_context import ContextBuilder
+from src.research.dataset import MarketDataset
 
 FLOAT_COLUMNS = [
     "close",
@@ -81,7 +81,7 @@ def make_baseline(**overrides: Any) -> pl.DataFrame:
 
 def make_builder(prices: pl.DataFrame, baselines: pl.DataFrame) -> ContextBuilder:
     fx_prices = pl.DataFrame(schema={"ticker": pl.String, "date": pl.Date, "close": pl.Float64})
-    data = DashboardData(
+    data = MarketDataset(
         prices=prices,
         fundamentals=pl.DataFrame(),
         metadata=pl.DataFrame(),

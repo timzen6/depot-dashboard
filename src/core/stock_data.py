@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import polars as pl
 
 if TYPE_CHECKING:
-    from src.app.logic.data_loader import DashboardData
+    from src.research.dataset import MarketDataset
 
 
 @dataclass
@@ -21,7 +21,7 @@ class StockData:
     def from_dataset(
         cls,
         ticker: str,
-        data: DashboardData,
+        data: MarketDataset,
     ) -> StockData:
         """
         Factory method to create StockData for a specific ticker

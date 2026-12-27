@@ -3,7 +3,7 @@ from datetime import date
 import polars as pl
 import streamlit as st
 
-from src.app.logic.data_loader import load_all_stock_data
+from src.app.logic.data_loader import clear_dashboard_data, load_dashboard_data
 from src.app.views.tables import key_to_selected_tickers, prepare_ticker_selection
 from src.core.admin_engine import AdminEngine
 
@@ -21,7 +21,7 @@ st.set_page_config(
 
 def custom_rerun() -> None:
     """Custom rerun to also invalidate cached resources."""
-    load_all_stock_data.clear()
+    clear_dashboard_data()
     st.rerun()
 
 
@@ -32,11 +32,13 @@ def get_admin_engine() -> AdminEngine:
 
 engine = get_admin_engine()
 
-dashboard_data, portfolio_dict, fx_engine = load_all_stock_data()
+dashboard = load_dashboard_data()
+dashboard_data = dashboard.data
+fx_engine = dashboard.fx_engine
 
 st.title("🛠️ Admin Console")
 
-portfolios = engine.portfolio_manager.get_all_portfolios()
+portfolios = dashboard.portfolios
 
 portfolio_key_name_dict = {p.display_name or k: k for k, p in portfolios.items()}
 portfolio_display_names = sorted(list(portfolio_key_name_dict.keys()))
@@ -48,7 +50,7 @@ portfolio_display_names = sorted(list(portfolio_key_name_dict.keys()))
 col_sel, col_actions = st.columns([1, 2], vertical_alignment="bottom")
 
 with col_sel:
-    default_portfolio = engine.config.settings.default_portfolio
+    default_portfolio = dashboard.config.settings.default_portfolio
     default_index = (
         portfolio_display_names.index(default_portfolio)
         if default_portfolio in portfolio_display_names
@@ -103,6 +105,7 @@ with col_actions:
             with st.spinner(f"Updating {portfolio_selection}..."):
                 engine.update_portfolio_data(portfolio_selection)
             st.success("Updated!")
+            clear_dashboard_data()
     with b2:
         if st.button("➕ New Portfolio"):
             show_create_dialog()
@@ -288,7 +291,6 @@ with meta_col2:
                         st.success(
                             f"Ticker {new_ticker_input} available! Please select it in the table."
                         )
-                        st.cache_data.clear()
                         st.toast(
                             "Ticker onboarded. Please select it in the table.",
                             icon="✅",

@@ -4,10 +4,12 @@ Invalid or missing model median history displays as N/A without changing scenari
 terminal-P/E defaults still use a finite positive anchor.
 """
 
+from __future__ import annotations
+
 import math
 from dataclasses import asdict
 from datetime import date
-from typing import Literal, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 import plotly.express as px
 import polars as pl
@@ -15,12 +17,14 @@ import streamlit as st
 
 import src.app.logic.dcf as logic
 from src.analysis.fx import FXEngine
-from src.app.logic.data_loader import DashboardData
 from src.app.logic.dcf import CurrentStockData, DCFInputs, DCFResult
 from src.app.logic.stock_detail import get_model_reference
 from src.app.views.colors import COLOR_SCALE_CONTRAST, Colors
 from src.app.views.constants import CURRENCY_SYMBOLS, assign_info_emojis
 from src.app.views.stock_detail import render_fcf_yield_chart, render_pe_ratio_chart
+
+if TYPE_CHECKING:
+    from src.research.dataset import MarketDataset
 
 GRANULARITY_LABELS = {
     "per_year": "Per year (11 bars)",
@@ -106,7 +110,7 @@ def display_selection_headline(ticker: str, metadata: pl.DataFrame) -> None:
 
 def display_relevant_data(
     ticker: str,
-    data: DashboardData,
+    data: MarketDataset,
     current_data: CurrentStockData,
     fx_engine: FXEngine,
 ) -> None:

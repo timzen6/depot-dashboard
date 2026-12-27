@@ -13,17 +13,17 @@ import pytest
 
 from src.analysis.fx import FXEngine
 from src.analysis.valuation_baseline import empty_baseline
-from src.app.logic.data_loader import DashboardData
 from src.app.logic.startpage import (
     StartpageWatchlistData,
     prepare_recent_reports,
     prepare_startpage_watchlist,
 )
 from src.app.views import startpage as startpage_view
-from tests.conftest import AppHarness
+from src.research.dataset import MarketDataset
+from tests.app_harness import AppHarness, app_harness_fixture  # noqa: F401
 
 
-def _dashboard_for_prices(prices: pl.DataFrame, tickers: list[str]) -> DashboardData:
+def _dashboard_for_prices(prices: pl.DataFrame, tickers: list[str]) -> MarketDataset:
     metadata = pl.DataFrame(
         {
             "ticker": tickers,
@@ -35,7 +35,7 @@ def _dashboard_for_prices(prices: pl.DataFrame, tickers: list[str]) -> Dashboard
             "asset_type": ["stock"] * len(tickers),
         }
     )
-    return DashboardData(
+    return MarketDataset(
         prices=prices,
         fundamentals=pl.DataFrame(),
         metadata=metadata,
@@ -231,7 +231,7 @@ def test_watchlist_projection_preserves_details_outside_compact_view(
 
 def test_recent_reports_are_compact_bounded_and_use_clean_names() -> None:
     tickers = ["BNR.DE", "TEST", "OVERDUE", "FUTURE"]
-    data = DashboardData(
+    data = MarketDataset(
         prices=pl.DataFrame(),
         metadata=pl.DataFrame(
             {

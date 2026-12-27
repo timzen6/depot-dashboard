@@ -1,3 +1,9 @@
+"""Load optional ETF compositions for portfolio exposure and asset detail.
+
+Missing allocation data still carries the schema required by exposure joins.
+"""
+
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -5,7 +11,13 @@ import polars as pl
 import yaml
 from loguru import logger
 
-from src.core.domain_models import AllocationItem, ETFComposition, ETFHolding, Sector
+from src.core.domain_models import (
+    ETF_ALLOCATION_SCHEMA,
+    AllocationItem,
+    ETFComposition,
+    ETFHolding,
+    Sector,
+)
 from src.core.normalization import sector_normalization
 
 
@@ -29,8 +41,14 @@ class ETFLoader:
             logger.warning(f"ETF Config directory not found at {self.config_dir}")
             return
 
-        # Finde alle .yaml und .yml files rekursiv
-        files = list(self.config_dir.rglob("*.yaml")) + list(self.config_dir.rglob("*.yml"))
+        files = sorted(
+            (
+                path
+                for path in self.config_dir.rglob("*")
+                if path.suffix in {".yaml", ".yml"} and path.is_file()
+            ),
+            key=lambda path: (path.suffix, path),
+        )
 
         count = 0
         for file_path in files:
@@ -88,26 +106,21 @@ class ETFLoader:
             logger.error(f"Validation error for {ticker}: {e}")
 
     def get(self, ticker: str) -> ETFComposition | None:
-        if not self._loaded:
-            self.load()
+        self.load()
         return self._cache.get(ticker)
 
     # --- Bulk Data Access for Analytics ---
 
     def get_all_sectors(self) -> pl.DataFrame:
-        """Returns a consolidated DataFrame of ALL ETF sectors."""
-        if not self._loaded:
-            self.load()
-        dfs = [comp.sectors_df for comp in self._cache.values()]
-        if not dfs:
-            return pl.DataFrame()
-        return pl.concat(dfs)
+        return self._collect_allocations(lambda composition: composition.sectors_df)
 
     def get_all_countries(self) -> pl.DataFrame:
-        """Returns a consolidated DataFrame of ALL ETF countries."""
-        if not self._loaded:
-            self.load()
-        dfs = [comp.countries_df for comp in self._cache.values()]
-        if not dfs:
-            return pl.DataFrame()
-        return pl.concat(dfs)
+        return self._collect_allocations(lambda composition: composition.countries_df)
+
+    def _collect_allocations(
+        self, select: Callable[[ETFComposition], pl.DataFrame]
+    ) -> pl.DataFrame:
+        self.load()
+        if not self._cache:
+            return pl.DataFrame(schema=ETF_ALLOCATION_SCHEMA)
+        return pl.concat(select(composition) for composition in self._cache.values())

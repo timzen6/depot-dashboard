@@ -3,15 +3,21 @@
 Handles portfolio performance calculations and KPI aggregation.
 """
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import polars as pl
 
 from src.analysis.fx import FXEngine
 from src.app.logic.common import pct_return_expr
-from src.app.logic.data_loader import DashboardData
+
+if TYPE_CHECKING:
+    from src.research.dataset import MarketDataset
 
 
 def get_market_snapshot(
-    data: DashboardData,
+    data: MarketDataset,
     fx_engine: FXEngine,
     tickers: list[str],
 ) -> pl.DataFrame:

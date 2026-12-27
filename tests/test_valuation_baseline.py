@@ -1,13 +1,11 @@
 from datetime import date, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import polars as pl
 import pytest
 from pydantic import ValidationError
 
-import src.app.logic.data_loader as data_loader_module
 from src.analysis.valuation_baseline import (
     BASELINE_SCHEMA,
     CuratedAnchor,
@@ -15,8 +13,9 @@ from src.analysis.valuation_baseline import (
     empty_baseline,
     reliable_model_references,
 )
-from src.app.logic.data_loader import _analysis_overrides
+from src.app.logic.data_loader import clear_dashboard_data, load_dashboard_data
 from src.config.landing_page import LandingPageConfig, load_landing_page_config
+from src.research.dataset import _analysis_overrides
 
 FIVE_MONTHS = [
     date(2026, 1, 31),
@@ -1171,107 +1170,55 @@ def test_unknown_yaml_key_is_not_silently_ignored(tmp_path: Path) -> None:
         load_landing_page_config(path)
 
 
-def test_load_data_reloads_landing_config_for_each_baseline_build(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    raw = data_loader_module.DashboardData(
-        prices=pl.DataFrame(),
-        fundamentals=pl.DataFrame(),
-        metadata=pl.DataFrame(),
+def test_landing_yaml_edits_refresh_cached_dashboard_baselines(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        f"universe: {{stocks: [TEST], price_only: []}}\nsettings: {{base_dir: '{tmp_path}'}}\n",
+        encoding="utf-8",
     )
-    monkeypatch.setattr(data_loader_module, "_load_cached_raw_data", lambda *args: raw)
-    monkeypatch.setattr(
-        data_loader_module,
-        "_calculate_metrics",
-        lambda **kwargs: (kwargs["prices"], kwargs["fundamentals"]),
+    (tmp_path / "metadata").mkdir()
+    (tmp_path / "prices").mkdir()
+    pl.DataFrame({"ticker": ["TEST"]}).write_parquet(tmp_path / "metadata/asset_metadata.parquet")
+    prices = history(list(range(10, 22)), TWELVE_MONTHS, TWELVE_REPORTS, intramonth_rows=False)
+    prices.write_parquet(tmp_path / "prices/TEST.parquet")
+
+    landing_path = tmp_path / "landing_page.yaml"
+    watchlist = "watchlist_tickers: [TEST]\n"
+    landing_path.write_text(watchlist, encoding="utf-8")
+    first = load_dashboard_data(config_path).data
+    assert load_dashboard_data(config_path).data.load_id == first.load_id
+
+    quantiles = watchlist + "valuation_baseline: {pe_good_quantile: 0.10}\n"
+    landing_path.write_text(quantiles, encoding="utf-8")
+    recalculated = load_dashboard_data(config_path).data
+    pe_rows = pl.col("metric") == "pe_ratio"
+    before = first.valuation_baselines.filter(pe_rows).row(0, named=True)
+    model = recalculated.valuation_baselines.filter(pe_rows).row(0, named=True)
+    assert model["model_good"] < before["model_good"]
+    assert model["p50"] == before["p50"]
+
+    landing_path.write_text(
+        quantiles
+        + """
+valuation_overrides:
+  TEST:
+    pe_ratio:
+      good: 20
+      fair: 25
+      rationale: Fresh review
+      review_date: 2026-01-31
+      expiry_date: 2027-12-31
+""",
+        encoding="utf-8",
     )
-    configs = [
-        LandingPageConfig(watchlist_tickers=["TEST"]),
-        LandingPageConfig(
-            watchlist_tickers=["TEST"],
-            valuation_baseline={
-                "pe_good_quantile": 0.10,
-                "pe_fair_quantile": 0.70,
-                "pe_elevated_quantile": 0.80,
-                "fcf_good_quantile": 0.90,
-                "fcf_fair_quantile": 0.40,
-                "fcf_elevated_quantile": 0.30,
-            },
-            valuation_overrides={
-                "TEST": {
-                    "pe_ratio": {
-                        "good": 20.0,
-                        "fair": 25.0,
-                        "rationale": "Fresh review",
-                        "review_date": date(2026, 1, 31),
-                        "expiry_date": date(2027, 12, 31),
-                    }
-                }
-            },
-        ),
-    ]
-    config_calls = 0
+    refreshed = load_dashboard_data(config_path)
+    after = refreshed.data.valuation_baselines.filter(pe_rows).row(0, named=True)
+    assert refreshed.landing_config.watchlist_tickers == ["TEST"]
+    assert after["model_good"] == model["model_good"]
+    assert (after["good"], after["fair"], after["anchor_source"]) == (20.0, 25.0, "curated")
 
-    def fake_load_config() -> LandingPageConfig:
-        nonlocal config_calls
-        config = configs[config_calls]
-        config_calls += 1
-        return config
-
-    monkeypatch.setattr(data_loader_module, "load_landing_page_config", fake_load_config)
-
-    class RecordingBaselineEngine:
-        def __init__(self) -> None:
-            self.calls: list[dict[str, dict[str, CuratedAnchor]]] = []
-            self.quantile_calls: list[tuple[float, float, float, float, float, float]] = []
-
-        def calculate(
-            self,
-            prices: pl.DataFrame,
-            overrides: dict[str, dict[str, CuratedAnchor]],
-            *,
-            pe_good_quantile: float = 0.20,
-            pe_fair_quantile: float = 0.50,
-            pe_elevated_quantile: float = 0.65,
-            fcf_good_quantile: float = 0.80,
-            fcf_fair_quantile: float = 0.50,
-            fcf_elevated_quantile: float = 0.35,
-        ) -> pl.DataFrame:
-            self.calls.append(overrides)
-            self.quantile_calls.append(
-                (
-                    pe_good_quantile,
-                    pe_fair_quantile,
-                    pe_elevated_quantile,
-                    fcf_good_quantile,
-                    fcf_fair_quantile,
-                    fcf_elevated_quantile,
-                )
-            )
-            return empty_baseline()
-
-    recorder = RecordingBaselineEngine()
-    loader = object.__new__(data_loader_module.GlobalDataLoader)
-    loader.config = SimpleNamespace(
-        settings=SimpleNamespace(
-            metadata_dir=Path("metadata"),
-            prices_dir=Path("prices"),
-            fundamentals_dir=Path("fundamentals"),
-        )
-    )
-    loader.metrics_engine = object()
-    loader.valuation_baseline_engine = recorder
-
-    loader.load_data()
-    loader.load_data()
-
-    assert config_calls == 2
-    assert recorder.calls[0] == {}
-    assert recorder.calls[1]["TEST"]["pe_ratio"].good == 20.0
-    assert recorder.quantile_calls == [
-        (0.20, 0.50, 0.65, 0.80, 0.50, 0.35),
-        (0.10, 0.70, 0.80, 0.90, 0.40, 0.30),
-    ]
+    clear_dashboard_data()
+    assert load_dashboard_data(config_path).data.load_id != refreshed.data.load_id
 
 
 def test_example_config_loads_without_active_overrides() -> None:

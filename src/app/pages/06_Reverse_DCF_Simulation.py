@@ -3,7 +3,7 @@ import streamlit as st
 import src.app.logic.dcf as logic
 import src.app.views.dcf as dcf_view
 import src.app.views.entry as view
-from src.app.logic.data_loader import get_app_config, load_all_stock_data
+from src.app.logic.data_loader import load_dashboard_data
 from src.app.views.common import portfolio_filter_multiselect
 
 st.set_page_config(
@@ -13,9 +13,12 @@ st.set_page_config(
 )
 st.title("⚙️ Reverse DCF Simulation")
 
-dashboard_data, portfolio_dict, fx_engine = load_all_stock_data()
+dashboard = load_dashboard_data()
+dashboard_data = dashboard.data
+portfolio_dict = dashboard.portfolio_tickers
+fx_engine = dashboard.fx_engine
 filter_portfolios = portfolio_filter_multiselect(
-    portfolio_dict, get_app_config().settings.default_portfolio_filter
+    portfolio_dict, dashboard.config.settings.default_portfolio_filter
 )
 base_selected_tickers: list[str] | None = None
 if filter_portfolios:
