@@ -619,6 +619,31 @@ def test_llm_context_selection_controls(mock_app_data: AppHarness) -> None:
     assert info_select.value == []
 
 
+def test_llm_context_retains_dashboard_payload_types(mock_app_data: AppHarness) -> None:
+    use_single_holding(mock_app_data)
+    mock_app_data.data.fundamentals = mock_app_data.data.fundamentals.with_columns(
+        roce=pl.lit(None, dtype=pl.Float64)
+    )
+    at = run_page("pages/05_LLM_Context.py", selected_stock="TEST")
+    assert_clean(at)
+    payload = json.loads(at.json[0].value)
+
+    history = payload["price_history"]
+    assert isinstance(history["data"][-1][history["columns"].index("close")], str)
+    fundamentals = payload["fundamentals"]
+    row = dict(zip(fundamentals["columns"], fundamentals["data"][0], strict=True))
+    assert row["roce"] == "N/A"
+    assert row["diluted_eps"] == "1.2"
+    assert row["currency"] == "USD"
+    timing = payload["timing_data"]
+    assert "currency" not in timing["columns"]
+    assert isinstance(timing["data"][0][timing["columns"].index("close")], str)
+    valuation = payload["valuations"]
+    assert "currency" not in valuation["columns"]
+    assert isinstance(valuation["data"][0][valuation["columns"].index("close")], float)
+    assert isinstance(payload["strategy_context"]["execution_rules"]["sleep_test"], list)
+
+
 def test_reverse_dcf_scenario_controls(
     mock_app_data: AppHarness,
     monkeypatch: pytest.MonkeyPatch,
@@ -817,6 +842,31 @@ def test_reverse_dcf_empty_cash_conversion_series_renders_info(
     cash_tab = next(tab for tab in at.tabs if tab.label == "Cash Conversion")
     assert not cash_tab.get("plotly_chart")
     assert [info.value for info in cash_tab.info] == ["Cash conversion data not available."]
+
+
+def test_reverse_dcf_charts_include_reports_outside_baseline(mock_app_data: AppHarness) -> None:
+    use_single_holding(mock_app_data)
+    fundamentals = mock_app_data.data.fundamentals.head(1)
+    mock_app_data.data.fundamentals = pl.concat(
+        [
+            fundamentals.with_columns(
+                date=pl.lit(date(year, 12, 31)),
+                report_date=pl.lit(date(year, 12, 31)),
+                cash_conversion_ratio=pl.lit(0.9 if year == 2021 else None, dtype=pl.Float64),
+            )
+            for year in range(2021, 2027)
+        ]
+    )
+    at = run_page("pages/06_Reverse_DCF_Simulation.py", selected_stock="TEST")
+    assert_clean(at)
+
+    tabs = {tab.label: tab for tab in at.tabs}
+    for label in ("Margin & Growth", "Cash Conversion"):
+        (chart,) = tabs[label].get("plotly_chart")
+        assert "2021-12-31" in chart.proto.spec
+    payload = json.loads(at.json[0].value)
+    assert len(payload["current_stock_data"]["annual_history"]) == 5
+    assert payload["current_stock_data"]["mean_cash_conversion_ratio"] is None
 
 
 def test_reverse_dcf_invalid_shares_and_eps_render_unavailable(

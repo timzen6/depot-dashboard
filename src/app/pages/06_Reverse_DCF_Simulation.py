@@ -3,6 +3,7 @@ import streamlit as st
 import src.app.views.dcf as dcf_view
 import src.app.views.entry as view
 from src.app.logic.data_loader import load_dashboard_data
+from src.app.logic.dcf import prepare_annual_charts
 from src.app.views.common import portfolio_filter_multiselect
 from src.research import dcf
 
@@ -42,7 +43,10 @@ if selected_tickers:
     except ValueError as error:
         st.info(str(error))
         st.stop()
-    dcf_view.display_relevant_data(ticker, dashboard_data, data, fx_engine)
+    margin_history, cash_conversion = prepare_annual_charts(dashboard_data.fundamentals, ticker)
+    dcf_view.display_relevant_data(
+        ticker, dashboard_data, data, fx_engine, margin_history, cash_conversion
+    )
 
     tab1, tab2 = st.tabs(["Single Scenario", "Scenario A vs. B"])
     with tab1:

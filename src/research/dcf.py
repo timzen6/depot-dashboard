@@ -313,12 +313,33 @@ def _project_cashflows(data: DcfBaseline, inputs: DCFInputs) -> pl.DataFrame:
     - "linear": Years 1-5 interpolate current_cc -> projected_cc_5y,
       Years 6-10 interpolate projected_cc_5y -> projected_cc_10y (mirrors `margin`).
     """
+    assumptions = {
+        "projected_margin_5y": inputs.projected_margin_5y,
+        "projected_margin_10y": inputs.projected_margin_10y,
+        "projected_growth_5y": inputs.projected_growth_5y,
+        "projected_growth_10y": inputs.projected_growth_10y,
+        "discount_rate": inputs.discount_rate,
+        "terminal_pe": inputs.terminal_pe,
+    }
+    if inputs.cc_mode == "constant":
+        assumptions["constant_cc"] = inputs.constant_cc
+    elif inputs.cc_mode == "linear":
+        assumptions["projected_cc_5y"] = inputs.projected_cc_5y
+        assumptions["projected_cc_10y"] = inputs.projected_cc_10y
+    else:
+        raise ValueError("cc_mode must be 'constant' or 'linear'")
+    for name, value in assumptions.items():
+        if not math.isfinite(value):
+            raise ValueError(f"{name} must be finite")
+    if inputs.discount_rate <= -1:
+        raise ValueError("discount_rate must be greater than -100%")
+
     if inputs.cc_mode == "constant":
         cc = pl.lit(inputs.constant_cc)
     else:
         base_cc = data.cash_conversion_ratio
-        if base_cc is None:
-            raise ValueError("Linear cash conversion requires a base-year cash conversion ratio")
+        if base_cc is None or not math.isfinite(base_cc):
+            raise ValueError("Linear cash conversion requires a finite base-year ratio")
         cc = (
             pl.when(pl.col("year") <= 5)
             .then((inputs.projected_cc_5y - base_cc) / 5 * pl.col("year") + base_cc)
@@ -443,7 +464,19 @@ def check_terminal_pe(
             messages=[*messages, "Terminal PE must be positive — implied growth is undefined."],
         )
 
-    implied_g = (terminal_pe * discount_rate - cc_10) / (terminal_pe + cc_10)
+    implied_g = _safe_ratio(terminal_pe * discount_rate - cc_10, terminal_pe + cc_10)
+    if implied_g is None:
+        return TerminalPECheck(
+            status="error",
+            summary="Undefined implied perpetual growth",
+            implied_g=None,
+            implied_pe=None,
+            messages=[
+                *messages,
+                "Terminal PE plus terminal cash conversion must be positive and "
+                "the implied growth calculation must be finite.",
+            ],
+        )
 
     if discount_rate <= growth_10y:
         implied_pe = None

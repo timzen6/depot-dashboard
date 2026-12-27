@@ -611,6 +611,40 @@ def test_negative_cash_conversion_flows_through_projection() -> None:
     assert result.total_value == pytest.approx(result.pv_fcf_total + result.terminal_value)
 
 
+@pytest.mark.parametrize("terminal_cc", [-15.0, -16.0])
+def test_named_dcf_scenario_flags_undefined_terminal_growth(terminal_cc: float) -> None:
+    inputs = make_inputs(terminal_pe=15.0, constant_cc=terminal_cc)
+    (scenario,) = run_dcf_scenarios(
+        make_stock_data(), empty_fx(), [NamedDcfScenario("Stress", inputs)]
+    )
+    check = scenario.result.terminal_pe_check
+    assert scenario.result.pv_fcf_total < 0
+    assert check.status == "error"
+    assert check.implied_g is None
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"discount_rate": -1.0}, "discount_rate must be greater than -100%"),
+        ({"projected_growth_5y": float("nan")}, "projected_growth_5y must be finite"),
+        ({"terminal_pe": float("inf")}, "terminal_pe must be finite"),
+        ({"constant_cc": float("inf")}, "constant_cc must be finite"),
+        (
+            {"cc_mode": "linear", "projected_cc_10y": float("inf")},
+            "projected_cc_10y must be finite",
+        ),
+    ],
+)
+def test_named_dcf_scenario_rejects_invalid_assumptions(
+    overrides: dict[str, Any], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        run_dcf_scenarios(
+            make_stock_data(), empty_fx(), [NamedDcfScenario("Invalid", make_inputs(**overrides))]
+        )
+
+
 # ---------------------------------------------------------------------------
 # G. Observed and scenario FCF yields
 # ---------------------------------------------------------------------------
@@ -775,7 +809,7 @@ def test_implied_fcf_yield_guards_zero_and_negative_dcf_value() -> None:
 
 
 def test_implied_fcf_yield_guards_non_finite_dcf_value() -> None:
-    result = run_dcf_simulation(make_stock_data(), make_inputs(terminal_pe=float("inf")))
+    result = run_dcf_simulation(make_stock_data(), make_inputs(terminal_pe=1e308))
 
     assert math.isinf(result.total_value)
     assert result.total_value_per_share is None

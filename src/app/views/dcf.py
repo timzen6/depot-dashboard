@@ -97,29 +97,11 @@ def display_relevant_data(
     data: MarketDataset,
     current_data: DcfBaseline,
     fx_engine: FXEngine,
+    margin_history: pl.DataFrame,
+    cash_conversion: pl.DataFrame,
 ) -> None:
     price_currency = current_data.price_currency or ""
     price_currency_symbol = CURRENCY_SYMBOLS.get(price_currency, price_currency)
-    annual_fundamentals = pl.DataFrame(
-        [asdict(year) for year in current_data.annual_history],
-        schema_overrides={"cash_conversion_ratio": pl.Float64, "revenue_growth": pl.Float64},
-    )
-    fund = (
-        annual_fundamentals.select(["date", "net_profit_margin", "revenue_growth"])
-        .rename(
-            {
-                "net_profit_margin": "Net Profit Margin",
-                "revenue_growth": "Revenue Growth",
-            }
-        )
-        .unpivot(
-            index="date",
-            variable_name="metric",
-            value_name="value",
-        )
-        .with_columns(pl.col("value") * 100)
-        .sort(["metric", "date"])
-    )
     report_date = (
         current_data.observed_fcf_report_date.isoformat()
         if current_data.observed_fcf_report_date is not None
@@ -177,7 +159,7 @@ def display_relevant_data(
         )
         with margin_tab:
             fig = px.bar(
-                fund,
+                margin_history,
                 x="date",
                 y="value",
                 color="metric",
@@ -193,11 +175,6 @@ def display_relevant_data(
             )
             st.plotly_chart(fig, use_container_width=True)
         with cash_tab:
-            cash_conversion = (
-                annual_fundamentals.select("date", "cash_conversion_ratio")
-                .drop_nulls("cash_conversion_ratio")
-                .with_columns((pl.col("cash_conversion_ratio") * 100).alias("Cash Conversion (%)"))
-            )
             if cash_conversion.is_empty():
                 st.info("Cash conversion data not available.")
             else:
