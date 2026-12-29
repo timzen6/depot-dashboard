@@ -176,10 +176,7 @@ class DataArchiver:
         Returns:
             List of snapshot file paths, sorted by date (newest first)
         """
-        if data_type:
-            pattern = f"{data_type}_snapshot_*.parquet"
-        else:
-            pattern = "*_snapshot_*.parquet"
+        pattern = f"{data_type}_snapshot_*.parquet" if data_type else "*_snapshot_*.parquet"
 
         snapshots = sorted(self.archive_dir.glob(pattern), reverse=True)
         logger.debug(f"Found {len(snapshots)} snapshots matching '{pattern}'")

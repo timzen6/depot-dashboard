@@ -8,7 +8,6 @@ portfolio holdings, accesses the network, or writes to the filesystem.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
 from dataclasses import asdict
 from datetime import date, datetime
 from functools import wraps
@@ -18,7 +17,8 @@ import polars as pl
 from loguru import logger
 from mcp.server.fastmcp import FastMCP
 
-from src.mcp_server.models import NamedDcfScenarioInput
+# FastMCP resolves tool type annotations when building its schema.
+from src.mcp_server.models import NamedDcfScenarioInput  # noqa: TC001
 from src.mcp_server.reader import ResearchDataError, ResearchReader, ResearchSnapshot
 from src.research.context import build_stock_context, split_json
 from src.research.dcf import (
@@ -34,6 +34,8 @@ from src.research.universe import list_universe as research_list_universe
 from src.research.universe import list_watchlists
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from src.research.dcf import DcfBaseline
 
 P = ParamSpec("P")
@@ -67,7 +69,7 @@ def _json_safe(value: Any) -> Any:
 
 
 def _json_object(value: Any) -> dict[str, Any]:
-    return cast(dict[str, Any], _json_safe(value))
+    return cast("dict[str, Any]", _json_safe(value))
 
 
 def _error(code: str, message: str, details: dict[str, Any] | None = None) -> dict[str, Any]:

@@ -32,10 +32,7 @@ def cmd_load_metadata(args: argparse.Namespace) -> None:
     extractor = DataExtractor()
 
     full_load = getattr(args, "full", False)
-    if full_load:
-        total_tickers = config.all_tickers
-    else:
-        total_tickers = config.portfolio_tickers
+    total_tickers = config.all_tickers if full_load else config.portfolio_tickers
 
     # Run metadata updates for ALL tickers (universe + portfolios)
     try:
@@ -57,10 +54,7 @@ def cmd_update_metadata(args: argparse.Namespace) -> None:
     metadata_storage = ParquetStorage(config.settings.metadata_dir)
     extractor = DataExtractor()
 
-    if getattr(args, "full", False):
-        total_tickers = config.all_tickers
-    else:
-        total_tickers = config.portfolio_tickers
+    total_tickers = config.all_tickers if getattr(args, "full", False) else config.portfolio_tickers
 
     logger.info(f"Updating ticker metadata for {len(total_tickers)}  tickers")
     metadata_pipeline = ETLPipeline(metadata_storage, extractor)

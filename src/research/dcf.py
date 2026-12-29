@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from datetime import date
 from typing import TYPE_CHECKING, Literal
 
 import polars as pl
@@ -17,6 +16,8 @@ from src.analysis.valuation_baseline import reliable_model_references
 from src.core.domain_models import Sector, fundamental_report_date
 
 if TYPE_CHECKING:
+    from datetime import date
+
     from src.analysis.fx import FXEngine
     from src.research.dataset import MarketDataset
 

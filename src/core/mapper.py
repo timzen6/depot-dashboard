@@ -266,7 +266,7 @@ def map_fundamentals_to_domain(
     for report_date, row in pdf_transposed.iterrows():
         try:
             # Parse date (yfinance returns datetime-like index)
-            if isinstance(report_date, pd.Timestamp) or isinstance(report_date, datetime):
+            if isinstance(report_date, (pd.Timestamp, datetime)):
                 parsed_date = report_date.date()
             else:
                 parsed_date = pd.to_datetime(report_date).date()

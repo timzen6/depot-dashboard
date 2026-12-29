@@ -6,7 +6,6 @@ Timing badges use the same classes as the Entry overview.
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import pandas as pd
@@ -29,9 +28,11 @@ from src.app.views.colors import (
 )
 from src.app.views.constants import get_valid_portfolios
 from src.app.views.tables import key_to_selected_tickers, prepare_ticker_selection
-from src.core.strategy_engine import StrategyEngine
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from src.core.strategy_engine import StrategyEngine
     from src.research.dataset import MarketDataset
 
 

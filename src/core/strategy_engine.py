@@ -116,7 +116,7 @@ class StrategyEngine:
             (safe_column_expr(df_joined, fac).fill_null(0) * pl.col(value_column)).alias(
                 f"{fac}_value"
             )
-            for fac in self.factor_mapping.keys()
+            for fac in self.factor_mapping
         ]
 
         value_sums = (

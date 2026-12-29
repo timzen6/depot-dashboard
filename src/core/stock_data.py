@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date
 from typing import TYPE_CHECKING
 
 import polars as pl
 
 if TYPE_CHECKING:
+    from datetime import date
+
     from src.research.dataset import MarketDataset
 
 
@@ -27,10 +28,7 @@ class StockData:
         Factory method to create StockData for a specific ticker
         """
         ticker_metadata = data.metadata.filter(pl.col("ticker") == ticker)
-        if ticker_metadata.is_empty():
-            metadata_dict = {}
-        else:
-            metadata_dict = ticker_metadata.row(0, named=True)
+        metadata_dict = {} if ticker_metadata.is_empty() else ticker_metadata.row(0, named=True)
 
         return cls(
             ticker=ticker,

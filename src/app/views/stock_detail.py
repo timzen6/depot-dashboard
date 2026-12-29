@@ -1024,6 +1024,28 @@ def render_valuation_data(
             st.plotly_chart(fig, use_container_width=True)
 
 
+def _ratio_label(value: float | None, good_threshold: float) -> str | None:
+    if value is None:
+        return None
+    if value < good_threshold:
+        return "🟢🟢🟢"
+    if value >= 2.5:
+        return "🔴🔴🔴"
+    return None
+
+
+def _rule_of_40_label(rule_of_40: float) -> str:
+    if rule_of_40 >= 40:
+        return "🟢🟢🟢"
+    if rule_of_40 > 30:
+        return "🟢🟢"
+    if rule_of_40 > 25:
+        return "🟢"
+    if rule_of_40 > 15:
+        return "🟡"
+    return "🔴"
+
+
 def render_analyst_metrics(stock_data: StockData) -> None:
     df_price = stock_data.prices
     latest_price_metrics = df_price.tail(1)
@@ -1037,10 +1059,7 @@ def render_analyst_metrics(stock_data: StockData) -> None:
         )
         fwd_pe = latest_price_metrics.select("forward_pe").item()
         trailing_pe = latest_price_metrics.select("pe_ratio").item()
-        if fwd_pe and trailing_pe:
-            delta_pe = fwd_pe - trailing_pe
-        else:
-            delta_pe = None
+        delta_pe = fwd_pe - trailing_pe if fwd_pe and trailing_pe else None
         if fwd_pe:
             st.metric(
                 "Estimated Forward P/E Ratio",
@@ -1061,12 +1080,7 @@ def render_analyst_metrics(stock_data: StockData) -> None:
                 f"{implied_eps_growth * 100:.1f}%",
             )
         peg_ratio = latest_price_metrics.select("peg_ratio").item()
-        peg_label = None
-        if peg_ratio is not None:
-            if peg_ratio < 1.0:
-                peg_label = "🟢🟢🟢"
-            if peg_ratio >= 2.5:
-                peg_label = "🔴🔴🔴"
+        peg_label = _ratio_label(peg_ratio, good_threshold=1.0)
         if not peg_ratio or peg_ratio <= 0:
             st.metric(
                 "PEG Ratio",
@@ -1081,12 +1095,7 @@ def render_analyst_metrics(stock_data: StockData) -> None:
                 delta_arrow="off",
             )
         pegy = latest_price_metrics.select("pegy_ratio").item()
-        pegy_label = None
-        if pegy is not None:
-            if pegy < 1.2:
-                pegy_label = "🟢🟢🟢"
-            if pegy >= 2.5:
-                pegy_label = "🔴🔴🔴"
+        pegy_label = _ratio_label(pegy, good_threshold=1.2)
         if not pegy or pegy <= 0:
             st.metric(
                 "PEGY Ratio",
@@ -1116,17 +1125,7 @@ def render_analyst_metrics(stock_data: StockData) -> None:
                 f"{revenue_growth_pct:.2f}%",
             )
             rule_of_40 = ebitda_margin_pct + revenue_growth_pct
-            rule40_label = None
-            if rule_of_40 >= 40:
-                rule40_label = "🟢🟢🟢"
-            elif rule_of_40 > 30:
-                rule40_label = "🟢🟢"
-            elif rule_of_40 > 25:
-                rule40_label = "🟢"
-            elif rule_of_40 > 15:
-                rule40_label = "🟡"
-            else:
-                rule40_label = "🔴"
+            rule40_label = _rule_of_40_label(rule_of_40)
             st.metric(
                 "Rule of 40",
                 f"{rule_of_40:.2f}%",

@@ -85,9 +85,10 @@ class Portfolio(BaseModel):
     def model_post_init(self, __context: Any) -> None:
         """Validate portfolio-specific constraints after initialization."""
         # Absolute portfolios: ensure all positions have shares
-        if self.type == PortfolioType.ABSOLUTE:
-            if any(pos.shares is None for pos in self.positions):
-                raise ValueError("All positions must have shares in absolute portfolios")
+        if self.type == PortfolioType.ABSOLUTE and any(
+            pos.shares is None for pos in self.positions
+        ):
+            raise ValueError("All positions must have shares in absolute portfolios")
         # Warn early when a transaction group conflicts with the position group
         # of the same ticker (the position group wins in the engine)
         position_groups = {pos.ticker: pos.group for pos in self.positions if pos.group is not None}
