@@ -20,7 +20,7 @@ You are syncing this repo with its upstream template **`timzen6/py-project-templ
 
 Only run this step after the user explicitly approves specific items from the Step 1 report:
 
-1. Create and checkout a unique branch named `chore/sync-template-<date>-<shortsha>`, using the UTC date (YYYYMMDD) and the short SHA of `origin/main` (never commit to `main`).
+1. Run `just new-branch chore/sync-template-<date>-<shortsha>`, using the UTC date (YYYYMMDD) and the short SHA of `origin/main`. The recipe fetches `origin/main`, creates and checks out the branch, and pushes it upstream (never commit to `main`).
 2. Apply **only the approved updates**: copy/adapt template files, preserving project-specific content (never overwrite `Intentionally Project-Specific` files, never touch `docs/work/ideas/`, stage files explicitly with `git add <file>`).
 3. Verify: run `uv run just verify`. Fix only breakage caused by the sync.
 4. Remove any existing `docs/work/reviews/template-drift-*.md` report file left by an earlier run; do not commit a report file. Preserve the full Step 1 report for the PR body.

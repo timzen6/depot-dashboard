@@ -7,7 +7,7 @@ Conduct a strict **Complexity, Consolidation & Harness Audit** of this repositor
 
 Your objective is to surface **structural consolidation opportunities, test-suite bloat, architectural inversions, and missing mechanical guardrails** — not new features, style nitpicks, or minor local renames.
 
-> **Model note:** For deep full-repo audits, switching to a frontier reasoning model (`gpt-6.3-astra`, `Claude Opus`, or `Gemini 4 Argon`) yields the highest macro-consolidation signal.
+> **Model note:** For deep full-repo audits, consider switching to a frontier reasoning model better suited to macro-consolidation analysis.
 
 ### Project Context & Arguments
 - **Inherit repository policy from `AGENTS.md`:** Read `AGENTS.md` first (including `## Project-Specific Rules` for backwards-compatibility posture, layer boundaries, and single-source-of-truth rules). Where no backwards compatibility is required, prefer clean deletion over deprecation shims.
@@ -15,7 +15,7 @@ Your objective is to surface **structural consolidation opportunities, test-suit
 
 ### Hard Constraints
 - **Read-only on code, tests, and config:** Do NOT edit `src/`, `tests/`, `config/`, `pyproject.toml`, `opencode.jsonc`, `AGENTS.md`, or any file other than `docs/work/audits/<YYYY-MM-DD>-codebase-audit.md`. Do NOT create commits or output refactored code blocks.
-- **Zero side-effect commands:** Prefer native read-only tools (`read`, `glob`, `grep`) and read-only CLI inspection (`git log`, `wc`, AST via read-only inspection, or cache-disabled linter dry-runs such as `uv run --no-sync ruff check --no-cache --select C901 src`). **Never** run `pytest`, `uv sync`, `just verify`, or any build/test target that writes caches, lockfiles, or data into the repo.
+- **Zero side-effect commands:** Prefer native read-only tools (`read`, `glob`, `grep`) and read-only CLI inspection (`git log`, `wc`, AST via read-only inspection, or cache-disabled linter dry-runs such as `uv run --no-sync ruff check --no-cache --no-fix --select C901 src`). **Never** run `pytest`, `uv sync`, `just verify`, or any build/test target that writes caches, lockfiles, or data into the repo.
 - **Evidence required:** Cite exact file paths, symbol names, line ranges, and LOC counts backed by verified usage (call-site counts via search). Never flag code as dead or single-use without checking callers, dynamic imports, CLI entrypoints, configs, and test fixtures.
 - **Materiality floor (no tail-end padding):** Cap each phase at **7 prioritized findings** — fewer is better. Do **not** include cosmetic cleanups, variable renames, or micro-deduplications under ~25 LOC unless they directly unblock a complexity gate or fix a bug. If a phase has fewer material issues, stop early or state *"No material findings."*
 - **Net savings & no double-counting:** Report projected **net** LOC reductions after replacement code (unless explicitly marked as measured existing LOC) and flag overlapping findings so savings are never counted twice.
@@ -29,7 +29,7 @@ Your objective is to surface **structural consolidation opportunities, test-suit
 ### Phase 1: Agent Harness, Boundaries & CI Guardrails
 Evaluate feedback loops, mechanical enforcement, and repo hygiene:
 1. **Instruction Bloat & Drift:** Flag redundant, contradictory, or stale rules across agent instructions/commands, and prose rules better enforced by deterministic linter/CI checks.
-2. **Broken Contracts & Missing Hard Gates:** Identify verified runtime/contract gaps, layer inversions (e.g., core/domain importing UI/app), missing complexity caps, or non-deterministic/repo-mutating verification commands.
+2. **Broken Contracts & Missing Hard Gates:** Identify verified runtime/contract gaps, layer inversions prohibited by `AGENTS.md` or `docs/structure.md`, missing complexity caps, or non-deterministic/repo-mutating verification commands.
 3. **Dependency & Packaging Hygiene:** Cross-check manifests against actual imports. Flag heavy, unused, or single-use packages replaceable by stdlib or existing core dependencies. Flag one-off exploratory/spike scripts living inside `src/` that should be evicted rather than maintained.
 
 ### Phase 2: Macro Consolidation & Codebase Subtraction (Net-Negative LOC)

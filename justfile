@@ -7,9 +7,9 @@ base_branch := env("BASE_BRANCH", "origin/main")
 default:
     @just --list
 
-# Create and push a new branch from origin/main via devkit (base pinned so BASE_BRANCH cannot override it)
-new-branch name:
-    devkit new-branch {{name}} --base origin/main
+# Create and push from origin/main via devkit; export the name rather than interpolating it into shell source.
+new-branch $name:
+    {{ if os_family() == "windows" { "devkit new-branch \"$env:name\" --base origin/main" } else { "devkit new-branch \"$name\" --base origin/main" } }}
 
 # Run pre-commit checks on all files
 pc:

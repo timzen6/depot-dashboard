@@ -23,7 +23,7 @@
       ]
     },
     "build-deep": {
-      "description": "Frontier fallback builder when mistral-5-flash loops on complex types or invariants",
+      "description": "Frontier fallback builder; use /build-deep to select the agent and model together",
       "mode": "primary",
       "model": "requesty/gpt-6.2-sol@eu",
       "permissions": [
