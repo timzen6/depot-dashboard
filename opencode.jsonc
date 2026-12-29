@@ -5,10 +5,14 @@
   "agents": {
     // Lightweight built-in title generation (V2 replacement for small_model).
     "title": {
-      "model": "mistral/mistral-5-nano"
+      "model": "mistral/mistral-5-nano#low"
+    },
+    "explore": {
+      "model": "mistral/mistral-5-nano#low"
     },
     // Inherit scoped project edit permissions and repeat sensitive denies explicitly.
     "build": {
+      "model": "mistral/mistral-5-flash#high",
       "permissions": [
         { "action": "edit", "resource": ".env", "effect": "deny" },
         { "action": "edit", "resource": ".env.*", "effect": "deny" },
@@ -25,6 +29,11 @@
       ]
     },
     "plan": {
+      "model": "requesty/gpt-6.2-sol@eu"
+    },
+    "build-deep": {
+      "description": "Frontier fallback builder when mistral-5-flash loops on complex types or invariants",
+      "mode": "primary",
       "model": "requesty/gpt-6.2-sol@eu"
     }
   },
@@ -141,5 +150,14 @@
     { "action": "shell", "resource": "uv run just inspect-portfolio", "effect": "allow" }
     // --- End project-specific shell commands ---
 
-  ]
+  ],
+  "mcp": {
+    "servers": {
+      "depot-research": {
+        "type": "local",
+        "command": ["uv", "run", "python", "-m", "src.mcp_server"],
+        "cwd": "."
+      }
+    }
+  }
 }

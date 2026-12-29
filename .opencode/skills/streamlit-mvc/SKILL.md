@@ -1,6 +1,6 @@
 ---
 name: streamlit-mvc
-description: Apply the Streamlit MVC pattern when working in src/app/ — thin pages, pure logic/ without st.* calls, views/ rendering prepared data only; very simple pages may skip MVC as a single file.
+description: Plan or implement Streamlit UI in src/app/ using the MVC split and depot-dashboard strategy, including surface-specific table column budgets; very simple pages may skip MVC as a single file.
 ---
 
 # Streamlit MVC
@@ -15,3 +15,14 @@ The optional Streamlit UI skeleton lives in `src/app/`. Apply the MVC split when
 
 - Simple feature → single file per layer (e.g., `logic/overview.py` + `views/overview.py`).
 - Complex feature → subdirectory package with `__init__.py` (e.g., `logic/stock_detail/`).
+
+## Project strategy & table density
+
+Read `docs/knowledge/streamlit-strategy.md` before planning or changing non-trivial Streamlit behavior. It is the source of truth for caching, session state, visual conventions, financial-domain invariants, and verification.
+
+When planning or changing tables, specify the exact transmitted column budget up front:
+
+- Startpage watchlist ("quick pulse"): 7 columns.
+- Stock screener ("active comparison"): 9–10 columns.
+
+Subset DataFrames to visible columns before passing a Pandas `Styler` to `st.dataframe()`; `column_order` alone still transmits hidden columns. Place provenance, anchors, diagnostics, and details in `@st.fragment` progressive disclosure instead of widening overview tables.

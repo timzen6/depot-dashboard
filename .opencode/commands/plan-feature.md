@@ -12,11 +12,10 @@ Your job is to design a clear, concise implementation plan for: $ARGUMENTS
 
 ## Workflow
 
-1. **Clarify Scope & Verify Reality:** Review the request and inspect only the relevant files in the repo (read-only tools). Before drafting, run four quick checks:
+1. **Clarify Scope & Verify Reality:** Review the request and inspect only the relevant files in the repo (read-only tools). Before drafting, run three quick checks:
    - **Reuse & Subtraction Check:** Identify existing helpers, modules, or legacy shims to reuse, simplify, or delete before proposing new abstractions.
-   - **Cross-Doc Invariant Check:** Verify alignment with `AGENTS.md`, `docs/adr/decisions.md`, and `docs/knowledge/streamlit-strategy.md` (do not plan backwards-compatibility shims or boundary violations).
+   - **Cross-Doc Invariant Check:** Verify alignment with `AGENTS.md`, `docs/adr/decisions.md`, and relevant project docs/skills. For Streamlit work, load the `streamlit-mvc` skill and follow its linked project strategy (do not plan backwards-compatibility shims or boundary violations).
    - **Empirical Data Check:** Do not invent arbitrary numerical cutoffs (staleness days, sample floors, unit scales). When a threshold or currency/unit rule matters, check actual distributions or edge cases in local data/tests first or flag the assumption explicitly.
-   - **UI Density & Column Budget:** For Streamlit tables, specify the exact transmitted column budget up front (~7 columns for quick-pulse tables, 9–10 for active comparison tables; place provenance, anchors, and diagnostics in `@st.fragment` progressive disclosure).
    If critical requirements or trade-offs remain ambiguous, ask 2–3 targeted questions before writing the plan.
 
 2. **Create or Compact Plan File:** Save the plan to `docs/work/plans/<kebab-case-slug>.md` using this exact 4-section structure:
