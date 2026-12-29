@@ -1,7 +1,7 @@
 ---
 description: Detect drift from timzen6/py-project-template, then apply approved updates on a unique sync branch
 agent: build
-model: mistral/mistral-5-flash#low
+model: mistral/mistral-5-flash#high
 ---
 
 You are syncing this repo with its upstream template **`timzen6/py-project-template`**. This is a two-step command: scan first, apply only after explicit approval.
