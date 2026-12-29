@@ -147,7 +147,10 @@
       "depot-research": {
         "type": "local",
         "command": ["uv", "run", "python", "-m", "src.mcp_server"],
-        "cwd": "."
+        "cwd": ".",
+        // Opt-in only: auto-connecting runs bare `uv run`, which can sync the
+        // environment or lockfile even during read-only sessions.
+        "disabled": true
       }
     }
   }
