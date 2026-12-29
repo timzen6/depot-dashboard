@@ -18,7 +18,8 @@ You are in **Implementation Mode**. Execute the plan `$ARGUMENTS` as `<plan-file
    - **No mid-flight checkpoints by default:** do not pause between steps for intermediate reviews. Pause only on genuine blockers, ambiguous requirements, or failing checks. Review happens at the Pull Request level.
    - Commit logical milestones and push commits according to `AGENTS.md`.
 5. **Cleanup & Draft Pull Request:** Once all steps and verification pass:
-   - Delete the plan file with a dedicated docs commit (`docs(plans): remove completed plan <slug>`) for single-PR plans or when completing the **final** unchecked PR slice of a multi-PR plan; otherwise preserve the parent plan and its remaining unchecked slices. Never delete a multi-feature parent plan.
+   - **Single-PR plan:** Preserve the full plan in the PR body below. Delete an untracked plan locally without a cleanup commit; for a previously committed plan, include its deletion in the final implementation commit instead of a separate docs commit.
+   - **Multi-PR plan:** Preserve the parent and its remaining unchecked slices until the **final** slice. Delete an untracked parent locally; only a previously committed parent requires a dedicated docs commit (`docs(plans): remove completed plan <slug>`). Never delete a multi-feature parent plan.
    - Open a **draft** Pull Request linked to the GitHub Issue: use `Part of #<nr>` (or `Refs #<nr>`) for intermediate slices of a multi-PR plan, and `Closes #<nr>` only for single-PR plans or the **final** unchecked PR slice. Include the full plan or relevant extracted slice in the PR body inside a collapsible block:
      ```
      <details><summary>Implementation Plan</summary>
