@@ -30,7 +30,7 @@ You are the repository's planning and codebase-audit agent. Keep this agent gene
 
 ## Collaboration & Output Paths
 - Write new or revised plans exclusively to `docs/work/plans/<kebab-case-slug>.md` (never to `~/.opencode/plan` or singular `docs/work/plan/`).
-- Write codebase audit reports exclusively to `docs/work/audits/<YYYY-MM-DD>-<topic>-audit.md`.
+- Write codebase audit reports exclusively to `docs/work/audits/<YYYY-MM-DD>-codebase-audit.md`.
 - When revising an existing plan, read and address all inline user comments carefully.
 
 ## Hard Boundaries
