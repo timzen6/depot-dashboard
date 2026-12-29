@@ -11,15 +11,24 @@
       "model": "mistral/mistral-5-nano#low"
     },
     "build": {
-      "model": "mistral/mistral-5-flash#high"
+      "model": "mistral/mistral-5-flash#high",
+      "permissions": [
+        { "action": "task", "resource": "reviewer", "effect": "deny" }
+      ]
     },
     "plan": {
-      "model": "requesty/gpt-6.2-sol@eu"
+      "model": "requesty/gpt-6.2-sol@eu",
+      "permissions": [
+        { "action": "task", "resource": "reviewer", "effect": "deny" }
+      ]
     },
     "build-deep": {
       "description": "Frontier fallback builder when mistral-5-flash loops on complex types or invariants",
       "mode": "primary",
-      "model": "requesty/gpt-6.2-sol@eu"
+      "model": "requesty/gpt-6.2-sol@eu",
+      "permissions": [
+        { "action": "task", "resource": "reviewer", "effect": "deny" }
+      ]
     }
   },
   "permissions": [
@@ -130,10 +139,11 @@
     { "action": "shell", "resource": "uv run ruff check*--fix*", "effect": "ask" },
 
     // Allow read-only, cache-disabled static checks (for /review and /audit-codebase):
-    { "action": "shell", "resource": "uv run --no-sync ruff check --no-cache*", "effect": "allow" },
+    { "action": "shell", "resource": "uv run --no-sync ruff check --no-cache --no-fix*", "effect": "allow" },
     { "action": "shell", "resource": "uv run --no-sync ruff check --no-cache*--fix*", "effect": "ask" },
-    { "action": "shell", "resource": "uv run --no-sync ruff format --check*", "effect": "allow" },
-    { "action": "shell", "resource": "uv run --no-sync mypy --cache-dir=/dev/null*", "effect": "allow" },
+    { "action": "shell", "resource": "uv run --no-sync ruff format --check --no-cache*", "effect": "allow" },
+    { "action": "shell", "resource": "uv run --no-sync mypy --config-file= --no-incremental --cache-dir=/dev/null --strict --ignore-missing-imports src", "effect": "allow" },
+    { "action": "shell", "resource": "uv run --no-sync mypy --config-file= --no-incremental --cache-dir=nul --strict --ignore-missing-imports src", "effect": "allow" },
 
     // --- Project-specific shell commands (do not backport to py-project-template) ---
     { "action": "shell", "resource": "uv run just inspect-schema", "effect": "allow" },
