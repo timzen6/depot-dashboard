@@ -27,9 +27,11 @@ jobs:
         with:
           enable-cache: true
 
-      # No `--extra ui`: this project has streamlit/plotly in the main dependencies
       - name: Sync dependencies
-        run: uv sync --frozen
+        run: uv sync --locked
 
       - name: Run quality gate
+        env:
+          # Applies to both this invocation and the uv run commands in justfile.
+          UV_NO_SYNC: "1"
         run: uv run just verify

@@ -8,7 +8,7 @@ description: Apply depot-dashboard Streamlit MVC conventions when planning, impl
 The optional Streamlit UI skeleton lives in `src/app/`. Apply the MVC split when a page actually needs the separation. **Very simple pages can skip MVC** and be implemented in a single file (e.g., directly in the page script).
 
 - **Pages (`src/app/pages/` + entry script `src/app/00_Startpage.py`):** Thin controllers / entrypoints. NO calculation logic — they wire logic to views and stay minimal.
-- **Logic (`src/app/logic/`):** Pure-Python data fetching, caching, and processing. No `st.*` calls; returns clean Polars DataFrames or plain data.
+- **Logic (`src/app/logic/`):** Fetches and processes data, returning Polars DataFrames or plain data. No Streamlit rendering calls (`st.write`, `st.metric`, etc.). Use `@st.cache_data` or `@st.cache_resource` only at the loader boundary; keep calculations undecorated.
 - **Views (`src/app/views/`):** Pure UI rendering (Streamlit widgets, Plotly). Receives prepared data; NEVER reads files directly.
 
 ## Organization rule
