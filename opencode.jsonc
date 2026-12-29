@@ -138,12 +138,9 @@
     { "action": "shell", "resource": "uv run ruff check*", "effect": "allow" },
     { "action": "shell", "resource": "uv run ruff check*--fix*", "effect": "ask" },
 
-    // Allow read-only, cache-disabled static checks (for /review and /audit-codebase):
-    { "action": "shell", "resource": "uv run --no-sync ruff check --no-cache --no-fix*", "effect": "allow" },
-    { "action": "shell", "resource": "uv run --no-sync ruff check --no-cache*--fix*", "effect": "ask" },
-    { "action": "shell", "resource": "uv run --no-sync ruff format --check --no-cache*", "effect": "allow" },
-    { "action": "shell", "resource": "uv run --no-sync mypy --config-file= --no-incremental --cache-dir=/dev/null --strict --ignore-missing-imports src", "effect": "allow" },
-    { "action": "shell", "resource": "uv run --no-sync mypy --config-file= --no-incremental --cache-dir=nul --strict --ignore-missing-imports src", "effect": "allow" },
+    // The reviewer has its own allowlist; this check is for /audit-codebase.
+    { "action": "shell", "resource": "./.venv/bin/ruff check --no-cache --no-fix --select C901 src", "effect": "allow" },
+    { "action": "shell", "resource": "./.venv/Scripts/ruff.exe check --no-cache --no-fix --select C901 src", "effect": "allow" },
 
     // --- Project-specific shell commands (do not backport to py-project-template) ---
     { "action": "shell", "resource": "uv run just inspect-schema", "effect": "allow" },

@@ -73,18 +73,24 @@ permissions:
   - action: shell
     resource: "git ls-files"
     effect: allow
-  # Exact cache-disabled checks only; fixes, plugins, and extra flags stay denied.
+  # Use existing tools directly: even uv run --no-sync can create a cache or .venv.
   - action: shell
-    resource: "uv run --no-sync ruff check --no-cache --no-fix"
+    resource: "./.venv/bin/ruff check --no-cache --no-fix"
     effect: allow
   - action: shell
-    resource: "uv run --no-sync ruff format --check --no-cache"
+    resource: "./.venv/bin/ruff format --check --no-cache"
     effect: allow
   - action: shell
-    resource: "uv run --no-sync mypy --config-file= --no-incremental --cache-dir=/dev/null --strict --ignore-missing-imports src"
+    resource: "./.venv/bin/python -I -B -m mypy --config-file= --no-incremental --cache-dir=/dev/null --strict --ignore-missing-imports src"
     effect: allow
   - action: shell
-    resource: "uv run --no-sync mypy --config-file= --no-incremental --cache-dir=nul --strict --ignore-missing-imports src"
+    resource: "./.venv/Scripts/ruff.exe check --no-cache --no-fix"
+    effect: allow
+  - action: shell
+    resource: "./.venv/Scripts/ruff.exe format --check --no-cache"
+    effect: allow
+  - action: shell
+    resource: "./.venv/Scripts/python.exe -I -B -m mypy --config-file= --no-incremental --cache-dir=nul --strict --ignore-missing-imports src"
     effect: allow
 ---
 
@@ -99,12 +105,17 @@ Run every command for the current platform together in the very first tool batch
 - `git --no-optional-locks status --short`
 - `git --no-optional-locks --no-pager diff --no-ext-diff --no-textconv origin/main...HEAD`
 - `git --no-optional-locks --no-pager log --oneline origin/main..HEAD`
-- `uv run --no-sync ruff check --no-cache --no-fix`
-- `uv run --no-sync ruff format --check --no-cache`
-- macOS/Linux: `uv run --no-sync mypy --config-file= --no-incremental --cache-dir=/dev/null --strict --ignore-missing-imports src`
-- Windows: `uv run --no-sync mypy --config-file= --no-incremental --cache-dir=nul --strict --ignore-missing-imports src`
+- macOS/Linux:
+  - `./.venv/bin/ruff check --no-cache --no-fix`
+  - `./.venv/bin/ruff format --check --no-cache`
+  - `./.venv/bin/python -I -B -m mypy --config-file= --no-incremental --cache-dir=/dev/null --strict --ignore-missing-imports src`
+- Windows:
+  - `./.venv/Scripts/ruff.exe check --no-cache --no-fix`
+  - `./.venv/Scripts/ruff.exe format --check --no-cache`
+  - `./.venv/Scripts/python.exe -I -B -m mypy --config-file= --no-incremental --cache-dir=nul --strict --ignore-missing-imports src`
 
 If a Git command fails, report the failure and use only the remaining exact allowlisted Git commands to recover context; never substitute arbitrary shell commands.
+If `.venv` or a tool is missing, report the affected check as not run and continue the diff review. Do not create or sync an environment or fall back to `uv run`.
 
 ### Turn 2 — Optional Context Batch
 
@@ -120,7 +131,7 @@ If more context is necessary, read the changed files and search for callers or c
 
 - Ignore formatting, naming, and micro-nitpicks under ~15 LOC unless they cause a bug or boundary leak.
 - Report at most **7 material findings** grouped by severity (`blocker` / `warning` / `simplify`), each with `file:line` and a concrete fix or deletion target.
-- State which static checks ran and their results. Briefly note that tests were not re-executed here (covered by build/CI).
+- State each static check's result or why it could not run. Briefly note that tests were not re-executed here (covered by build/CI).
 - MyPy intentionally uses `--config-file=` without checkout plugins and `--ignore-missing-imports` to avoid downstream `import-untyped` false positives; this supplemental strict check does not replace CI's project-configured MyPy gate.
 - If the diff is clean and minimal, state: `Verdict: Approve — no material issues or unnecessary complexity.`
 - End with a one-line verdict (`Approve` / `Needs Changes`) and stop.
