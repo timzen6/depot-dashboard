@@ -40,10 +40,7 @@ data = dashboard.data
 
 try:
     tnx_data = data.prices.filter(pl.col("ticker") == "^TNX").sort("date").tail(1)
-    if tnx_data.is_empty():
-        treasury_yield = None
-    else:
-        treasury_yield = tnx_data.select(pl.col("close")).item()
+    treasury_yield = None if tnx_data.is_empty() else tnx_data.select(pl.col("close")).item()
 except Exception as e:
     logger.error(f"Error fetching treasury yield: {e}", exc_info=True)
     treasury_yield = None

@@ -29,16 +29,18 @@ class UserPortfolioManager(PortfolioReader):
 
         config = PortfoliosConfig(portfolios=user_portfolios)
         self.file_path.parent.mkdir(parents=True, exist_ok=True)
-        file = NamedTemporaryFile(
+        with NamedTemporaryFile(
             mode="w", encoding="utf-8", dir=self.file_path.parent, suffix=".tmp", delete=False
-        )
-        temp_path = Path(file.name)
-        try:
-            with file:
+        ) as file:
+            temp_path = Path(file.name)
+            try:
                 yaml.safe_dump(config.model_dump(mode="json"), file)
-            temp_path.replace(self.file_path)
-        finally:
-            temp_path.unlink(missing_ok=True)
+                # Close before replacing so the atomic write also works on Windows.
+                file.close()
+                temp_path.replace(self.file_path)
+            finally:
+                file.close()
+                temp_path.unlink(missing_ok=True)
 
     def create_portfolio(
         self,

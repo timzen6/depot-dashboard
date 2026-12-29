@@ -81,16 +81,19 @@ class ETLPipeline:
 
         for ticker in tqdm(tickers):
             try:
-                if not old_metadata_df.is_empty() and ticker in old_metadata_df["ticker"].to_list():
-                    if "last_updated" in old_metadata_df.columns:
-                        last_update = (
-                            old_metadata_df.filter(pl.col("ticker") == ticker)
-                            .select("last_updated")
-                            .item()
-                        )
-                        if last_update == date.today():
-                            logger.info(f"[{ticker}] Metadata is up-to-date, skipping")
-                            continue
+                if (
+                    not old_metadata_df.is_empty()
+                    and ticker in old_metadata_df["ticker"].to_list()
+                    and "last_updated" in old_metadata_df.columns
+                ):
+                    last_update = (
+                        old_metadata_df.filter(pl.col("ticker") == ticker)
+                        .select("last_updated")
+                        .item()
+                    )
+                    if last_update == date.today():
+                        logger.info(f"[{ticker}] Metadata is up-to-date, skipping")
+                        continue
                 # Fetch full ticker info from yfinance
                 info = self.extractor.get_full_ticker_info(ticker)
                 try:

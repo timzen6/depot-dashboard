@@ -696,7 +696,7 @@ def render_strategy_factor_table(
         [
             # Multiply factors by 10 for better readability
             (safe_column_expr(df_profile_raw, fac).fill_null(0) * 10).alias(fac)
-            for fac in strategy_engine.factor_mapping.keys()
+            for fac in strategy_engine.factor_mapping
         ]
     )
 

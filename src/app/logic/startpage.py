@@ -15,18 +15,18 @@ from typing import TYPE_CHECKING, Literal
 import polars as pl
 from loguru import logger
 
-from src.analysis.fx import FXEngine
-from src.analysis.portfolio import PortfolioEngine
-from src.analysis.valuation_baseline import Metric
 from src.app.logic.common import COUNTRY_REGION_MAP
 from src.app.logic.etf import calculate_etf_weighted_exposure
 from src.app.logic.portfolio import get_portfolio_kpis, get_portfolio_performance
-from src.config.models import Portfolio
 from src.core.company_names import normalize_company_names
 from src.core.domain_models import AssetType, ReportType
-from src.core.etf_loader import ETFLoader
 
 if TYPE_CHECKING:
+    from src.analysis.fx import FXEngine
+    from src.analysis.portfolio import PortfolioEngine
+    from src.analysis.valuation_baseline import Metric
+    from src.config.models import Portfolio
+    from src.core.etf_loader import ETFLoader
     from src.research.dataset import MarketDataset
 
 

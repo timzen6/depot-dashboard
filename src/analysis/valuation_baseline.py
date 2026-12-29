@@ -480,7 +480,7 @@ def _model_is_reliable(
     )
 
 
-def _diagnostic_flags(
+def _diagnostic_flags(  # noqa: C901 - diagnostic rules are intentionally centralized.
     *,
     latest: Mapping[str, Any],
     sample: pl.DataFrame,

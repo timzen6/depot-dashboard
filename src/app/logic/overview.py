@@ -9,10 +9,10 @@ from typing import TYPE_CHECKING
 
 import polars as pl
 
-from src.analysis.fx import FXEngine
 from src.app.logic.common import pct_return_expr
 
 if TYPE_CHECKING:
+    from src.analysis.fx import FXEngine
     from src.research.dataset import MarketDataset
 
 
