@@ -1,6 +1,6 @@
 ---
 name: streamlit-mvc
-description: Plan or implement Streamlit UI in src/app/ using the MVC split and depot-dashboard strategy, including surface-specific table column budgets; very simple pages may skip MVC as a single file.
+description: Apply depot-dashboard Streamlit MVC conventions when planning, implementing, reviewing, or shipping UI in src/app/ (including /ship), including column budgets, @st.fragment details, and the Pandas Styler view boundary; very simple pages may skip MVC.
 ---
 
 # Streamlit MVC
@@ -16,13 +16,15 @@ The optional Streamlit UI skeleton lives in `src/app/`. Apply the MVC split when
 - Simple feature → single file per layer (e.g., `logic/overview.py` + `views/overview.py`).
 - Complex feature → subdirectory package with `__init__.py` (e.g., `logic/stock_detail/`).
 
-## Project strategy & table density
+## Project strategy, table density & view boundaries
 
 Read `docs/knowledge/streamlit-strategy.md` before planning or changing non-trivial Streamlit behavior. It is the source of truth for caching, session state, visual conventions, financial-domain invariants, and verification.
 
-When planning or changing tables, specify the exact transmitted column budget up front:
+When planning or changing tables, apply the surface budget and name the exact visible subset up front:
 
-- Startpage watchlist ("quick pulse"): 7 columns.
-- Stock screener ("active comparison"): 9–10 columns.
+- Quick-pulse tables (for example, the Startpage watchlist): about 7 transmitted columns.
+- Comparison tables (for example, the Stock Screener): 9–10 transmitted columns.
 
-Subset DataFrames to visible columns before passing a Pandas `Styler` to `st.dataframe()`; `column_order` alone still transmits hidden columns. Place provenance, anchors, diagnostics, and details in `@st.fragment` progressive disclosure instead of widening overview tables.
+Place provenance, anchors, diagnostics, and details in `@st.fragment` progressive disclosure instead of widening overview tables.
+
+Use Pandas `Styler` exclusively in `src/app/views/`, never in pages or `src/app/logic/`. Subset display-ready DataFrames to visible columns before converting or styling them for `st.dataframe()`; `column_order` alone still transmits hidden columns.
