@@ -3,6 +3,9 @@ description: Architecture planner & codebase auditor with write access strictly 
 mode: primary
 model: requesty/gpt-6.2-sol@eu
 permissions:
+  - action: task
+    resource: "reviewer"
+    effect: deny
   - action: edit
     resource: "*"
     effect: deny
