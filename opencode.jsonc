@@ -1,7 +1,7 @@
 {
   "$schema": "https://opencode.ai/config.json",
   // Default model for the build agent.
-  "model": "mistral/mistral-5-flash",
+  "model": "mistral/mistral-5-flash#high",
   "agents": {
     // Lightweight built-in title generation (V2 replacement for small_model).
     "title": {
@@ -144,14 +144,15 @@
   ],
   "mcp": {
     "servers": {
+      // --- Project-specific MCP config (do not backport to py-project-template) ---
       "depot-research": {
         "type": "local",
-        "command": ["uv", "run", "python", "-m", "src.mcp_server"],
+        "command": ["uv", "run", "--no-sync", "python", "-m", "src.mcp_server"],
         "cwd": ".",
-        // Opt-in only: auto-connecting runs bare `uv run`, which can sync the
-        // environment or lockfile even during read-only sessions.
+        // Opt-in only: --no-sync avoids syncing the environment during read-only sessions.
         "disabled": true
       }
+      // --- End project-specific MCP config ---
     }
   }
 }
