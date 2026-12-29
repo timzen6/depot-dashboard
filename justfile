@@ -7,9 +7,9 @@ base_branch := env("BASE_BRANCH", "origin/main")
 default:
     @just --list
 
-# Create and push a new branch from the latest origin/main via devkit
+# Create and push a new branch from origin/main via devkit (base pinned so BASE_BRANCH cannot override it)
 new-branch name:
-    devkit new-branch {{name}}
+    devkit new-branch {{name}} --base origin/main
 
 # Run pre-commit checks on all files
 pc:

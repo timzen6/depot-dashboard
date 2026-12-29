@@ -15,9 +15,9 @@ that content here.
 - **Clean bash commands:** The bash tool runs in the repo root — never prepend `cd <path> &&`. Run allowlisted commands directly (e.g., `uv run just verify`) without chaining (`&&`, `;`) or piping through `tail`/`head`.
 - **Git hygiene:**
   - Use **Conventional Commits** (`feat:`, `fix:`, `chore:`, `docs:`, `refactor:`, `test:`).
-  - **Never commit directly to `main`** (including plan files in `docs/work/plans/`). Always branch from fresh `origin/main` (`git fetch origin main`, then `git checkout -b <type>/<nr>-<slug> origin/main`).
+  - **Never commit directly to `main`** (including plan files in `docs/work/plans/`). Always branch from fresh `origin/main` with `just new-branch <type>/<nr>-<slug>` (the recipe fetches, creates, and pushes the branch via `devkit`).
   - **Stay on the existing branch** for PR review feedback and follow-up fixes.
-  - Push new branches and commits upstream.
+  - Push commits upstream.
   - Stage files explicitly (`git add <file>`) — never `git add .` or `git add -A`.
 - **Verify before finishing:** Run `uv run just verify` after code changes and fix all failures before handing over or opening a PR.
 

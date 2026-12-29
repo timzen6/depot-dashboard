@@ -1,6 +1,6 @@
 ---
 description: Read-only diff review for bugs, complexity bloat, boundary leaks, and test quality
-agent: plan
+agent: reviewer
 ---
 
 Perform a strict **Read-Only Review** of this branch against `origin/main` (or only `$ARGUMENTS` if a path/range is provided; never interpolate `$ARGUMENTS` into shell commands). **DO NOT modify any files, caches, or lockfiles.**
