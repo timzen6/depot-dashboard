@@ -45,6 +45,58 @@ class MetricDisplayInfo:
     show_na: bool = False
 
 
+def _project_metric_history(
+    df_fund: pl.DataFrame,
+    metrics: dict[str, str],
+    *,
+    scale: float = 1.0,
+) -> pl.DataFrame:
+    """Project display metrics without imposing a null-filtering policy."""
+    return (
+        df_fund.select(["date", *metrics])
+        .rename(metrics)
+        .unpivot(index="date", variable_name="metric", value_name="value")
+        .with_columns((pl.col("value") * scale).alias("value"))
+    )
+
+
+def _style_fundamental_chart(
+    fig: go.Figure,
+    *,
+    legend_title: str | None = None,
+    show_legend: bool | None = None,
+) -> None:
+    layout: dict[str, Any] = {"template": "plotly_white", "height": 400}
+    if legend_title is not None:
+        layout["legend_title_text"] = legend_title
+    if show_legend is not None:
+        layout["showlegend"] = show_legend
+    fig.update_layout(**layout)
+
+
+def _grouped_metric_bar(
+    df_fund: pl.DataFrame,
+    *,
+    title: str,
+    labels: dict[str, str],
+    color_map: dict[str, str] | None = None,
+    color_sequence: list[str] | None = None,
+) -> go.Figure:
+    fig = px.bar(
+        df_fund,
+        x="date",
+        y="value",
+        color="metric",
+        title=title,
+        labels=labels,
+        barmode="group",
+        color_discrete_map=color_map,
+        color_discrete_sequence=color_sequence,
+    )
+    _style_fundamental_chart(fig, legend_title="")
+    return fig
+
+
 def render_factor_profile_chart(
     stock_metadata: dict[str, str],
     strategy_engine: StrategyEngine,
@@ -618,60 +670,38 @@ def render_quality_chart(df_fund: pl.DataFrame) -> None:
     with tab1:
         # ROCE Chart
         if "roce" in df_fund.columns:
-            fig_roce = px.bar(
+            df_roce = _project_metric_history(
                 df_fund,
-                x="date",
-                y=["ROCE %", "ROTCE %"],
-                labels={"date": "Date", "value": "Percentage (%)"},
+                {"ROCE %": "ROCE %", "ROTCE %": "ROTCE %"},
+            )
+            fig_roce = _grouped_metric_bar(
+                df_roce,
                 title=f"{ticker} Return on Capital Employed (ROCE / ROTCE)",
-                color_discrete_sequence=COLOR_SCALE_CONTRAST,
-                barmode="group",
+                labels={
+                    "date": "Date",
+                    "value": "Percentage (%)",
+                    "metric": "variable",
+                },
+                color_sequence=COLOR_SCALE_CONTRAST,
             )
-            # set y range
-            fig_roce.update_layout(
-                template="plotly_white",
-                height=400,
-                yaxis=dict(range=[0, 100]),
-                legend_title_text="",
-            )
-
+            fig_roce.update_layout(yaxis={"range": [0, 100]})
             st.plotly_chart(fig_roce, use_container_width=True)
         else:
             st.info("ROCE data not available")
     with tab2:
-        df_tmp = (
-            df_fund.select(["date", "gross_margin%", "ebit_margin%", "net_profit_margin%"])
-            .rename(
-                {
-                    "gross_margin%": "Gross Margin",
-                    "ebit_margin%": "EBIT Margin",
-                    "net_profit_margin%": "Net Profit Margin",
-                }
-            )
-            .unpivot(
-                index="date",
-                variable_name="margin_type",
-                value_name="margin_value",
-            )
-        )
-        fig_margins = px.bar(
-            df_tmp,
-            x="date",
-            y="margin_value",
-            color="margin_type",
-            barmode="group",
-            labels={
-                "margin_value": "Margin (%)",
-                "date": "Date",
-                "margin_type": "Margin Type",
+        df_margins = _project_metric_history(
+            df_fund,
+            {
+                "gross_margin%": "Gross Margin",
+                "ebit_margin%": "EBIT Margin",
+                "net_profit_margin%": "Net Profit Margin",
             },
-            title=f"{ticker} Gross and EBIT Margins",
-            color_discrete_sequence=COLOR_SCALE_CONTRAST,
         )
-        fig_margins.update_layout(
-            template="plotly_white",
-            height=400,
-            legend_title_text="",
+        fig_margins = _grouped_metric_bar(
+            df_margins,
+            title=f"{ticker} Gross and EBIT Margins",
+            labels={"value": "Margin (%)", "date": "Date", "metric": "Margin Type"},
+            color_sequence=COLOR_SCALE_CONTRAST,
         )
         st.plotly_chart(fig_margins, use_container_width=True)
 
@@ -692,11 +722,7 @@ def render_quality_chart(df_fund: pl.DataFrame) -> None:
                 title=f"{ticker} Free Cash Flow",
                 color_discrete_map={True: Colors.green, False: Colors.red},
             )
-            fig_fcf.update_layout(
-                template="plotly_white",
-                height=400,
-                showlegend=False,
-            )
+            _style_fundamental_chart(fig_fcf, show_legend=False)
             st.plotly_chart(fig_fcf, use_container_width=True)
         else:
             st.info("Free Cash Flow data not available")
@@ -721,10 +747,7 @@ def render_quality_chart(df_fund: pl.DataFrame) -> None:
             fig_ccr.add_hline(
                 y=100, line_dash="dash", line_color=Colors.amber, annotation_text="100%"
             )
-            fig_ccr.update_layout(
-                template="plotly_white",
-                height=400,
-            )
+            _style_fundamental_chart(fig_ccr)
             st.plotly_chart(fig_ccr, use_container_width=True)
             n_neg_ni = df_fund.filter(
                 pl.col("net_income").is_not_null() & (pl.col("net_income") <= 0)
@@ -832,25 +855,21 @@ def render_quality_chart(df_fund: pl.DataFrame) -> None:
                 }
             )
         )
-        fig_ma = px.bar(
+        df_ma = _project_metric_history(
             df_gw_tmp,
-            x="date",
-            y=[
-                "Goodwill & Intangibles",
-                "Goodwill",
-                "Intangibles",
-            ],
-            color_discrete_sequence=COLOR_SCALE_CONTRAST,
-            barmode="group",
+            {
+                "Goodwill & Intangibles": "Goodwill & Intangibles",
+                "Goodwill": "Goodwill",
+                "Intangibles": "Intangibles",
+            },
         )
-        fig_ma.update_layout(
+        fig_ma = _grouped_metric_bar(
+            df_ma,
             title=f"{ticker} M&A Indicators",
-            template="plotly_white",
-            height=400,
-            xaxis_title="Date",
-            yaxis_title=f"Amount ({symbol})",
-            legend_title_text="",
+            labels={"metric": "variable"},
+            color_sequence=COLOR_SCALE_CONTRAST,
         )
+        fig_ma.update_layout(xaxis_title="Date", yaxis_title=f"Amount ({symbol})")
         st.plotly_chart(fig_ma, use_container_width=True)
 
 
@@ -1079,37 +1098,22 @@ def render_analyst_metrics(stock_data: StockData) -> None:
                 "Implied EPS Growth",
                 f"{implied_eps_growth * 100:.1f}%",
             )
-        peg_ratio = latest_price_metrics.select("peg_ratio").item()
-        peg_label = _ratio_label(peg_ratio, good_threshold=1.0)
-        if not peg_ratio or peg_ratio <= 0:
-            st.metric(
-                "PEG Ratio",
-                "N/A",
-            )
-        else:
-            st.metric(
-                "PEG Ratio",
-                f"{peg_ratio:.2f}",
-                delta=peg_label,
-                delta_color="off",
-                delta_arrow="off",
-            )
-        pegy = latest_price_metrics.select("pegy_ratio").item()
-        pegy_label = _ratio_label(pegy, good_threshold=1.2)
-        if not pegy or pegy <= 0:
-            st.metric(
-                "PEGY Ratio",
-                "N/A",
-            )
-        else:
-            st.metric(
-                "PEGY Ratio",
-                f"{pegy:.2f}",
-                # show status < 1.2 as good (green) and above 2.5 as bad (red)
-                delta=pegy_label,
-                delta_color="off",
-                delta_arrow="off",
-            )
+        for label, column, good_threshold in (
+            ("PEG Ratio", "peg_ratio", 1.0),
+            ("PEGY Ratio", "pegy_ratio", 1.2),
+        ):
+            ratio = latest_price_metrics.select(column).item()
+            ratio_label = _ratio_label(ratio, good_threshold=good_threshold)
+            if not ratio or ratio <= 0:
+                st.metric(label, "N/A")
+            else:
+                st.metric(
+                    label,
+                    f"{ratio:.2f}",
+                    delta=ratio_label,
+                    delta_color="off",
+                    delta_arrow="off",
+                )
     with cols[2]:
         ebitda_margin = stock_data.metadata.get("ebitda_margin", None)
         revenue_growth = stock_data.metadata.get("revenue_growth", None)
@@ -1213,90 +1217,40 @@ def render_growth_data(stock_data: StockData) -> None:
     with col2:
         tab1, tab2 = st.tabs(["Growth Metrics", "Total Revenue & Net Income"])
         with tab1:
-            df_growth = (
-                df_fund.select(["date", "revenue_growth", "net_income_growth"])
-                .filter(
+            df_growth = _project_metric_history(
+                df_fund.filter(
                     pl.col("revenue_growth").is_not_null()
                     | pl.col("net_income_growth").is_not_null()
-                )
-                .unpivot(
-                    index="date",
-                    variable_name="metric",
-                    value_name="value",
-                )
-                .with_columns(
-                    pl.col("metric").replace(
-                        {
-                            "revenue_growth": "Revenue Growth",
-                            "net_income_growth": "Net Income Growth",
-                        }
-                    ),
-                    (pl.col("value") * 100).alias("value"),
-                )
+                ),
+                {
+                    "revenue_growth": "Revenue Growth",
+                    "net_income_growth": "Net Income Growth",
+                },
+                scale=100,
             )
-
-            # Growth Metrics
-            fig_growth = px.bar(
+            fig_growth = _grouped_metric_bar(
                 df_growth,
-                x="date",
-                y="value",
-                color="metric",
                 title=f"{ticker} Growth Metrics Over Time",
-                labels={"value": "Growth (%)", "date": "Date", "variable": "Metric"},
-                barmode="group",
-                color_discrete_map={
+                labels={"value": "Growth (%)", "date": "Date"},
+                color_map={
                     "Revenue Growth": COLOR_SCALE_CONTRAST[0],
                     "Net Income Growth": COLOR_SCALE_CONTRAST[1],
                 },
             )
-            fig_growth.update_layout(
-                template="plotly_white",
-                height=400,
-                legend_title_text="",
-            )
             st.plotly_chart(fig_growth, use_container_width=True)
         with tab2:
-            df_revenue_income = (
-                df_fund.select(["date", "revenue", "net_income"])
-                .filter(pl.col("revenue").is_not_null() | pl.col("net_income").is_not_null())
-                .unpivot(
-                    index="date",
-                    variable_name="metric",
-                    value_name="value",
-                )
-                .with_columns(
-                    pl.col("metric").replace(
-                        {
-                            "revenue": "Total Revenue",
-                            "net_income": "Net Income",
-                        }
-                    ),
-                    (1e-9 * pl.col("value")).alias("value"),
-                )
+            df_revenue_income = _project_metric_history(
+                df_fund.filter(
+                    pl.col("revenue").is_not_null() | pl.col("net_income").is_not_null()
+                ),
+                {"revenue": "Total Revenue", "net_income": "Net Income"},
+                scale=1e-9,
             )
-
-            # Total Revenue & Net Income
-            fig_revenue_income = px.bar(
+            fig_revenue_income = _grouped_metric_bar(
                 df_revenue_income,
-                x="date",
-                y="value",
-                color="metric",
                 title=f"{ticker} Total Revenue & Net Income Over Time",
-                labels={
-                    "value": f"Amount B({symbol})",
-                    "date": "Date",
-                    "variable": "Metric",
-                },
-                barmode="group",
-                color_discrete_map={
-                    "Total Revenue": Colors.blue,
-                    "Net Income": Colors.orange,
-                },
-            )
-            fig_revenue_income.update_layout(
-                template="plotly_white",
-                height=400,
-                legend_title_text="",
+                labels={"value": f"Amount B({symbol})", "date": "Date"},
+                color_map={"Total Revenue": Colors.blue, "Net Income": Colors.orange},
             )
             st.plotly_chart(fig_revenue_income, use_container_width=True)
 
@@ -1334,40 +1288,21 @@ def render_health_data(stock_data: StockData) -> None:
                 title=f"{ticker} Net Debt Over Time",
                 color_discrete_sequence=[Colors.blue],
             )
-            fig_net_debt.update_layout(
-                template="plotly_white",
-                height=400,
-            )
+            _style_fundamental_chart(fig_net_debt)
             st.plotly_chart(fig_net_debt, use_container_width=True)
         with tab2:
-            df_fund_tmp = (
-                df_fund.select("date", "net_debt_to_ebit", "net_debt_to_ebitda")
-                .rename(
-                    {
-                        "net_debt_to_ebit": "Net Debt to EBIT",
-                        "net_debt_to_ebitda": "Net Debt to EBITDA",
-                    }
-                )
-                .unpivot(
-                    index="date",
-                    variable_name="metric",
-                    value_name="value",
-                )
+            df_debt_ratios = _project_metric_history(
+                df_fund,
+                {
+                    "net_debt_to_ebit": "Net Debt to EBIT",
+                    "net_debt_to_ebitda": "Net Debt to EBITDA",
+                },
             )
-            fig_net_debt_ebit = px.bar(
-                df_fund_tmp,
-                x="date",
-                y="value",
-                color="metric",
-                barmode="group",
-                labels={"value": "Debt Ratio", "date": "Date", "metric": "Metric"},
+            fig_net_debt_ebit = _grouped_metric_bar(
+                df_debt_ratios,
                 title=f"{ticker} Net Debt to EBIT(DA) Over Time",
-                color_discrete_sequence=[Colors.blue, Colors.orange],
-            )
-            fig_net_debt_ebit.update_layout(
-                template="plotly_white",
-                legend_title_text="",
-                height=400,
+                labels={"value": "Debt Ratio", "date": "Date", "metric": "Metric"},
+                color_sequence=[Colors.blue, Colors.orange],
             )
             st.plotly_chart(fig_net_debt_ebit, use_container_width=True)
 
