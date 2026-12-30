@@ -31,7 +31,7 @@ Reuse the merged dashboard read boundary, unify portfolio preparation, and simpl
     2. Use one PEG/PEGY card loop with the existing `_ratio_label`; keep green `<1.0`/`<1.2`, red `>=2.5`, existing formatting, and `N/A` for missing or non-positive ratios. PR #161 already lowered analyst complexity; don't rewrite unrelated Rule-of-40 or FX logic just to lower the score.
   - Verify: `uv run just verify` and `uv run ruff check --select C901 --config 'lint.mccabe.max-complexity=12' src/app/views/stock_detail.py` (already green on the inspected checkout). Review Asset Detail, FX and capital-allocation regressions.
 
-- [ ] **PR 3: Share CLI/Admin ingestion and fix fresh-store price-only selection (WI-14)**
+- [x] **PR 3: Share CLI/Admin ingestion and fix fresh-store price-only selection (WI-14)**
   - Affected: `src/{main,core/admin_engine}.py`, `src/etl/orchestration.py`, `tests/test_etl_orchestration.py`.
   - Steps:
     1. First write an offline regression for default `qc etl` on an empty `tmp_path` store with a portfolio stock, universe-only stock, `EURUSD=X`, and `^TNX`. Default price selection already includes price-only tickers, but missing-only metadata selection omits them and the price filter drops them. Assert exact stage requests and observable price writes without live provider calls.
