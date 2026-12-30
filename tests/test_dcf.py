@@ -15,7 +15,7 @@ import polars as pl
 import pytest
 
 from src.analysis.fx import FXEngine
-from src.analysis.valuation_baseline import BASELINE_SCHEMA, empty_baseline
+from src.analysis.valuation_baseline import empty_baseline
 from src.app.logic.dcf import stack_value_distribution
 from src.app.views.dcf import _format_model_median_pe, _terminal_pe_default
 from src.research.dataset import MarketDataset
@@ -32,6 +32,7 @@ from src.research.dcf import (
     run_dcf_scenarios,
     run_dcf_simulation,
 )
+from tests.valuation_fixtures import make_baseline
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -81,40 +82,6 @@ def make_inputs(**overrides: Any) -> DCFInputs:
         "terminal_pe": 20.0,
     }
     return DCFInputs(**{**defaults, **overrides})
-
-
-def make_baseline(**overrides: Any) -> pl.DataFrame:
-    row: dict[str, Any] = {column: None for column in BASELINE_SCHEMA}
-    row.update(
-        {
-            "ticker": "TEST",
-            "metric": "pe_ratio",
-            "as_of_date": date(2026, 12, 22),
-            "p20": 18.0,
-            "p35": 20.0,
-            "p50": 23.0,
-            "p65": 26.0,
-            "p80": 29.0,
-            "observation_count": 60,
-            "first_observation_date": date(2021, 12, 31),
-            "last_observation_date": date(2026, 11, 30),
-            "report_count": 5,
-            "model_good": 18.0,
-            "model_fair": 23.0,
-            "model_reliable": True,
-            "curated_good": 7.0,
-            "curated_fair": 9.0,
-            "curated_rationale": "Synthetic curated anchor",
-            "curated_review_date": date(2026, 12, 1),
-            "curated_expiry_date": date(2027, 12, 1),
-            "curated_active": True,
-            "good": 7.0,
-            "fair": 9.0,
-            "anchor_source": "curated",
-        }
-    )
-    row.update(overrides)
-    return pl.DataFrame([row], schema=BASELINE_SCHEMA)
 
 
 def empty_fx() -> FXEngine:

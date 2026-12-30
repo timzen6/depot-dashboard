@@ -22,7 +22,6 @@ from src.app.views.tables import valuation_status_style
 from src.config.landing_page import LandingPageConfig
 from src.config.models import Position
 from src.research import dcf as dcf_logic
-from src.research.dcf import DcfBaseline, DCFInputs, DCFResult
 from tests.app_harness import AppHarness, app_harness_fixture, mock_app_data_fixture  # noqa: F401
 
 ROOT = Path(__file__).parents[1]
@@ -115,16 +114,11 @@ def watchlist_table(at: AppTest) -> pd.DataFrame:
 @pytest.mark.parametrize(
     ("page", "expected_title"),
     [
-        ("00_Startpage.py", "Quality Core Dashboard"),
-        ("pages/01_Overview.py", "Quality Core"),
-        ("pages/02_Asset_Detail.py", "TEST - Test Corp"),
-        ("pages/03_Stock_Screener.py", "Stock Screener"),
         ("pages/04_Entry_Analysis.py", "Entry Level Analysis"),
-        ("pages/05_LLM_Context.py", "LLM Context Export"),
         ("pages/06_Reverse_DCF_Simulation.py", "Reverse DCF Simulation"),
     ],
 )
-def test_core_pages_initial_render(
+def test_entry_and_dcf_initial_render_without_selection(
     mock_app_data: AppHarness,
     page: str,
     expected_title: str,
@@ -221,6 +215,7 @@ def test_watchlist_details_are_hidden_until_a_row_is_selected(
     mock_app_data: AppHarness,
 ) -> None:
     at = run_page("00_Startpage.py")
+    assert any("Quality Core Dashboard" in title.value for title in at.title)
     assert all("pe_model_good" not in dataframe.proto.column_order for dataframe in at.dataframe)
 
     at.session_state["startpage_watchlist"] = {"selection": {"rows": [0], "columns": []}}
@@ -364,6 +359,8 @@ def test_overview_time_range_control(mock_app_data: AppHarness, include_etf: boo
         mock_app_data.portfolio.positions.append(Position(ticker="FUND", shares=1.0, group="Core"))
 
     at = run_page("pages/01_Overview.py")
+    if not include_etf:
+        assert any("Quality Core" in title.value for title in at.title)
     time_range = at.pills(key="portfolio_chart_all_time_select")
 
     time_range.set_value("1Y").run()
@@ -449,6 +446,7 @@ def test_asset_detail_negative_missing_metrics_and_native_prices(
     mock_app_data: AppHarness,
 ) -> None:
     at = run_page("pages/02_Asset_Detail.py")
+    assert any("TEST - Test Corp" in title.value for title in at.title)
     headers = {subheader.value for subheader in at.subheader}
     metrics = {metric.label: metric.value for metric in at.metric}
     assert metrics["Model Median P/E"] == "20.0x"
@@ -477,6 +475,7 @@ def test_asset_detail_negative_missing_metrics_and_native_prices(
 
 def test_screener_sector_filter_and_clear(mock_app_data: AppHarness) -> None:
     at = run_page("pages/03_Stock_Screener.py")
+    assert any("Stock Screener" in title.value for title in at.title)
     sector_filter = next(
         multiselect
         for multiselect in at.multiselect
@@ -680,6 +679,7 @@ def test_entry_strict_eur_gap_keeps_native_metrics(mock_app_data: AppHarness) ->
 
 def test_llm_context_selection_controls(mock_app_data: AppHarness) -> None:
     at = run_page("pages/05_LLM_Context.py")
+    assert any("LLM Context Export" in title.value for title in at.title)
     select_all = next(
         toggle
         for toggle in at.toggle
@@ -738,18 +738,7 @@ def test_llm_context_exports_numeric_metrics_and_nulls(mock_app_data: AppHarness
     )
 
 
-def test_reverse_dcf_scenario_controls(
-    mock_app_data: AppHarness,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: list[DCFInputs] = []
-    real_run = dcf_logic.run_dcf_simulation
-
-    def recording_run(data: DcfBaseline, inputs: DCFInputs) -> DCFResult:
-        calls.append(inputs)
-        return real_run(data, inputs)
-
-    monkeypatch.setattr(dcf_logic, "run_dcf_simulation", recording_run)
+def test_reverse_dcf_scenario_controls(mock_app_data: AppHarness) -> None:
     use_single_holding(mock_app_data)
     at = run_page("pages/06_Reverse_DCF_Simulation.py", selected_stock="TEST")
     margin_mode = next(
@@ -769,28 +758,23 @@ def test_reverse_dcf_scenario_controls(
     assert_clean(at)
     assert "Projected Cash Conversion in 5 Years" in [slider.label for slider in at.slider]
 
-    next(
-        slider for slider in at.slider if slider.label == "Projected Profit Margin in 5 Years"
-    ).set_value(20.0).run()
-    next(
-        slider for slider in at.slider if slider.label == "Projected Profit Margin in 10 Years"
-    ).set_value(30.0).run()
-    next(
-        slider for slider in at.slider if slider.label == "Projected Cash Conversion in 5 Years"
-    ).set_value(70.0).run()
-    calls.clear()
-    next(
-        slider for slider in at.slider if slider.label == "Projected Cash Conversion in 10 Years"
-    ).set_value(110.0).run()
+    initial_value = metric_value(at, "Value per Share")
+    sliders = {slider.label: slider for slider in at.slider}
+    sliders["Projected Profit Margin in 5 Years"].set_value(20.0)
+    sliders["Projected Profit Margin in 10 Years"].set_value(30.0)
+    sliders["Projected Cash Conversion in 5 Years"].set_value(70.0)
+    sliders["Projected Cash Conversion in 10 Years"].set_value(110.0)
+    at.run()
 
     assert_clean(at)
-    assert calls
-    inputs = calls[0]
-    assert inputs.projected_margin_5y == pytest.approx(0.20)
-    assert inputs.projected_margin_10y == pytest.approx(0.30)
-    assert inputs.projected_cc_5y == pytest.approx(0.70)
-    assert inputs.projected_cc_10y == pytest.approx(1.10)
-    assert inputs.cc_mode == "linear"
+    assert metric_value(at, "Value per Share") != initial_value
+    payloads = [json.loads(element.value) for element in at.json]
+    inputs = next(payload["dcf_inputs"] for payload in payloads if "dcf_inputs" in payload)
+    assert inputs["projected_margin_5y"] == pytest.approx(0.20)
+    assert inputs["projected_margin_10y"] == pytest.approx(0.30)
+    assert inputs["projected_cc_5y"] == pytest.approx(0.70)
+    assert inputs["projected_cc_10y"] == pytest.approx(1.10)
+    assert inputs["cc_mode"] == "linear"
 
     granularity = next(
         control for control in at.segmented_control if widget_label(control) == "Granularity"
