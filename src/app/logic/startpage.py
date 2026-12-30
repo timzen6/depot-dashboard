@@ -15,9 +15,8 @@ from typing import TYPE_CHECKING, Literal
 import polars as pl
 from loguru import logger
 
-from src.app.logic.common import COUNTRY_REGION_MAP
-from src.app.logic.etf import calculate_etf_weighted_exposure
-from src.app.logic.portfolio import get_portfolio_kpis, get_portfolio_performance
+from src.app.logic.portfolio import prepare_portfolio
+from src.config.models import PortfolioType
 from src.core.company_names import normalize_company_names
 from src.core.domain_models import AssetType, ReportType
 
@@ -25,8 +24,8 @@ if TYPE_CHECKING:
     from src.analysis.fx import FXEngine
     from src.analysis.portfolio import PortfolioEngine
     from src.analysis.valuation_baseline import Metric
+    from src.app.logic.portfolio import PreparedPortfolio
     from src.config.models import Portfolio
-    from src.core.etf_loader import ETFLoader
     from src.research.dataset import MarketDataset
 
 
@@ -374,74 +373,104 @@ def prepare_recent_reports(
     )
 
 
+_PORTFOLIO_SUMMARY_SCHEMA = {
+    "portfolio_name": pl.String,
+    "current": pl.Float64,
+    "current_yoy_dividend": pl.Float64,
+    "latest": pl.String,
+    "yoy_return": pl.Float64,
+    "usa_percentage": pl.Float64,
+    "europe_percentage": pl.Float64,
+    "stock_percentage": pl.Float64,
+}
+
+
+def _unavailable_portfolio_metrics(portfolio: Portfolio) -> dict[str, object]:
+    return {
+        "portfolio_name": portfolio.display_name,
+        "current": None,
+        "current_yoy_dividend": None,
+        "latest": None,
+        "yoy_return": None,
+        "usa_percentage": None,
+        "europe_percentage": None,
+        "stock_percentage": None,
+    }
+
+
+def _percentage(value: float, total: float) -> float | None:
+    if not math.isfinite(value) or not math.isfinite(total) or total <= 0:
+        return None
+    return value / total * 100
+
+
+def _portfolio_metrics(
+    portfolio: Portfolio,
+    prepared: PreparedPortfolio,
+) -> dict[str, object]:
+    latest_value = pl.col("position_value_EUR")
+    portfolio_value = float(prepared.latest["position_value_EUR"].sum())
+    stock_value = float(
+        prepared.latest.filter(pl.col("asset_type") == AssetType.STOCK)["position_value_EUR"].sum()
+    )
+    total_exposure = float(prepared.country_exposures["position_value_EUR"].sum())
+    exposure = dict(
+        prepared.country_exposures.group_by("region").agg(latest_value.sum()).iter_rows()
+    )
+    usa_exposure = float(exposure.get("USA", 0.0))
+    europe_exposure = float(exposure.get("Europe", 0.0))
+    kpis = prepared.kpis
+    return {
+        "portfolio_name": portfolio.display_name,
+        "current": kpis.current_value,
+        "current_yoy_dividend": kpis.current_yoy_dividend_value,
+        "latest": kpis.latest_date,
+        "yoy_return": kpis.yoy_return_pct,
+        "usa_percentage": _percentage(usa_exposure, total_exposure),
+        "europe_percentage": _percentage(europe_exposure, total_exposure),
+        "stock_percentage": _percentage(stock_value, portfolio_value),
+    }
+
+
 def calculate_multiple_portfolio_metrics(
     data: MarketDataset,
     portfolios: list[Portfolio],
     fx_engine: FXEngine,
     portfolio_engine: PortfolioEngine,
-    etf_loader: ETFLoader,
+    etf_sector_weights: pl.DataFrame,
+    etf_country_weights: pl.DataFrame,
 ) -> pl.DataFrame:
-    portfolio_data = []
-
+    portfolio_data: list[dict[str, object]] = []
     for portfolio in portfolios:
-        try:
-            df_history = get_portfolio_performance(
-                portfolio, data.prices, fx_engine, portfolio_engine
+        missing_start_date = (
+            portfolio.type in (PortfolioType.ABSOLUTE, PortfolioType.TRANSACTIONAL)
+            and portfolio.start_date is None
+            and not portfolio.transactions
+        )
+        if missing_start_date:
+            logger.warning(
+                f"Portfolio '{portfolio.display_name}' has no start date or transactions; "
+                "metrics are unavailable"
             )
-            kpis = get_portfolio_kpis(df_history)
-            df_latest = (
-                df_history.sort(["ticker", "date"])
-                .group_by("ticker")
-                .last()
-                .join(data.metadata, on="ticker", how="left")
-            )
-            stock_countries = df_latest.filter(pl.col("asset_type") == AssetType.STOCK).select(
-                "country", "position_value_EUR"
-            )
-            portfolio_value = float(df_latest["position_value_EUR"].sum())
-            stock_percentage = (
-                float(stock_countries["position_value_EUR"].sum()) / portfolio_value * 100
-                if math.isfinite(portfolio_value) and portfolio_value > 0
-                else None
-            )
-            etf_countries = calculate_etf_weighted_exposure(
-                df_latest, etf_loader.get_all_countries()
-            ).select(
-                pl.col("category").alias("country"),
-                pl.col("weighted_value_EUR").alias("position_value_EUR"),
-            )
-            value = pl.col("position_value_EUR")
-            total_exposure = value.sum()
-            exposure = dict(
-                pl.concat([stock_countries, etf_countries])
-                .group_by(pl.col("country").replace(COUNTRY_REGION_MAP).alias("region"))
-                .agg(value.sum())
-                .select(
-                    "region",
-                    pl.when(total_exposure.is_finite() & (total_exposure > 0))
-                    .then(value / total_exposure * 100)
-                    .alias("relative"),
-                )
-                .iter_rows()
-            )
-            portfolio_data.append(
-                {
-                    "portfolio_name": portfolio.display_name,
-                    "current": kpis.current_value,
-                    "current_yoy_dividend": kpis.current_yoy_dividend_value,
-                    "latest": kpis.latest_date,
-                    "yoy_return": kpis.yoy_return_pct,
-                    "usa_percentage": exposure.get("USA", 0.0),
-                    "europe_percentage": exposure.get("Europe", 0.0),
-                    "stock_percentage": stock_percentage,
-                }
-            )
-        except Exception as e:
-            logger.error(
-                f"Error calculating metrics for portfolio '{portfolio.display_name}': {e}. "
-                "Skipping."
-            )
+            portfolio_data.append(_unavailable_portfolio_metrics(portfolio))
             continue
 
-    df_portfolio = pl.DataFrame(portfolio_data)
-    return df_portfolio
+        prepared = prepare_portfolio(
+            portfolio,
+            data.prices,
+            data.metadata,
+            fx_engine,
+            portfolio_engine,
+            etf_sector_weights,
+            etf_country_weights,
+        )
+        if prepared is None:
+            logger.warning(
+                f"No price history for portfolio '{portfolio.display_name}'; "
+                "metrics are unavailable"
+            )
+            portfolio_data.append(_unavailable_portfolio_metrics(portfolio))
+            continue
+        portfolio_data.append(_portfolio_metrics(portfolio, prepared))
+
+    return pl.DataFrame(portfolio_data, schema=_PORTFOLIO_SUMMARY_SCHEMA)

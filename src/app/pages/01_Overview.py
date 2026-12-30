@@ -10,12 +10,8 @@ from loguru import logger
 
 from src.analysis.portfolio import PortfolioEngine
 from src.app.logic.data_loader import load_dashboard_data
-from src.app.logic.etf import calculate_etf_weighted_exposure
 from src.app.logic.overview import get_market_snapshot
-from src.app.logic.portfolio import (
-    get_portfolio_kpis,
-    get_portfolio_performance,
-)
+from src.app.logic.portfolio import prepare_portfolio
 from src.app.views.common import (
     portfolio_selection,
     render_empty_state,
@@ -77,49 +73,25 @@ st.sidebar.info(
 st.title(f"📊 {selected_portfolio.ui_name}")
 
 try:
-    # Get portfolio performance
-    df_history = (
-        get_portfolio_performance(selected_portfolio, data.prices, fx_engine, portfolio_engine)
-        .join(data.metadata, on="ticker", how="left")
-        .with_columns(
-            pl.col("sector").fill_null("Other"),
-            pl.col("country").fill_null("Other"),
-        )
+    prepared = prepare_portfolio(
+        selected_portfolio,
+        data.prices,
+        data.metadata,
+        fx_engine,
+        portfolio_engine,
+        etf_loader.get_all_sectors(),
+        etf_loader.get_all_countries(),
     )
-
-    if df_history.is_empty():
+    if prepared is None:
         render_empty_state(
             f"No price data available for {selected_portfolio.ui_name} positions",
             icon="⚠️",
         )
         st.stop()
 
-    # Calculate KPIs
-    kpis = get_portfolio_kpis(df_history)
-
-    # Render KPIs
-    render_kpi_cards(kpis)
-
-    df_latest = df_history.sort(["ticker", "date"]).group_by("ticker").last()
-
-    etf_cols = [
-        "ticker",
-        "position_value_EUR",
-        "group",
-        "category",
-        "weight",
-        "weighted_value_EUR",
-    ]
-
-    etf_sectors = calculate_etf_weighted_exposure(
-        df_latest,
-        etf_loader.get_all_sectors(),
-    ).select(etf_cols)
-
-    etf_countries = calculate_etf_weighted_exposure(
-        df_latest,
-        etf_loader.get_all_countries(),
-    ).select(etf_cols)
+    df_history = prepared.history
+    df_latest = prepared.latest
+    render_kpi_cards(prepared.kpis)
 
     st.divider()
 
@@ -134,8 +106,8 @@ try:
             try:
                 render_portfolio_composition_chart(
                     df_latest,
-                    etf_sectors,
-                    etf_countries,
+                    prepared.sector_exposures,
+                    prepared.country_exposures,
                     strategy_engine,
                 )
             except Exception as e:

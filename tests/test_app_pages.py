@@ -162,6 +162,18 @@ def test_startpage_watchlist_valuation_and_dashboard_sections(
     assert portfolio["europe_percentage"].tolist() == [0.0]
 
 
+def test_startpage_zero_usa_exposure(mock_app_data: AppHarness) -> None:
+    use_single_holding(mock_app_data, ticker="Z_NEGATIVE")
+
+    at = run_page("00_Startpage.py")
+
+    portfolio = next(
+        dataframe.value for dataframe in at.dataframe if "portfolio_name" in dataframe.value.columns
+    )
+    assert portfolio["usa_percentage"].tolist() == [0.0]
+    assert portfolio["europe_percentage"].tolist() == [100.0]
+
+
 def test_startpage_preserves_configured_order_and_marks_data_gaps(
     mock_app_data: AppHarness,
 ) -> None:
@@ -362,6 +374,75 @@ def test_overview_time_range_control(mock_app_data: AppHarness, include_etf: boo
     assert any(metric.label == "Current Value" for metric in at.metric)
     if include_etf:
         assert any("Unknown" in chart.proto.spec for chart in at.get("plotly_chart"))
+
+
+def test_overview_groups_only_minor_etf_countries_after_region_mapping(
+    mock_app_data: AppHarness,
+    tmp_path: Path,
+) -> None:
+    data = mock_app_data.data
+    data.prices = pl.concat(
+        [
+            data.prices,
+            data.prices.filter(pl.col("ticker") == "TEST").with_columns(ticker=pl.lit("FUND")),
+        ]
+    )
+    data.metadata = pl.concat(
+        [
+            data.metadata,
+            data.metadata.filter(pl.col("ticker") == "TEST").with_columns(
+                ticker=pl.lit("FUND"),
+                short_name=pl.lit("Test ETF"),
+                asset_type=pl.lit("etf"),
+            ),
+        ]
+    )
+    mock_app_data.portfolio.positions = [
+        Position(ticker="TEST", shares=2.0, group="Core"),
+        Position(ticker="FUND", shares=1.0, group="Core"),
+    ]
+    mock_app_data.config.settings.etf_config_dir = tmp_path
+    tmp_path.joinpath("fund.yaml").write_text(
+        """FUND:
+  name: Test ETF
+  weight_format: percent
+  sectors:
+    Technology: 100
+  countries:
+    United States: 13
+    Canada: 12
+    France: 11
+    United Kingdom: 10
+    Italy: 9
+    Spain: 8
+    China: 7
+    Japan: 6
+    India: 5
+    Australia: 4
+    Brazil: 3
+    Netherlands: 2
+    Germany: 1
+""",
+        encoding="utf-8",
+    )
+
+    at = run_page("pages/01_Overview.py")
+
+    assert not at.error
+    specs = [json.loads(chart.proto.spec) for chart in at.get("plotly_chart")]
+    assert all(
+        "Germany" not in label
+        for spec in specs
+        for trace in spec.get("data", [])
+        for label in trace.get("labels", [])
+    )
+    assert any(
+        trace.get("type") == "sunburst"
+        and "Other" in trace.get("labels", [])
+        and trace.get("parents", [])[trace["labels"].index("Other")] == "Europe"
+        for spec in specs
+        for trace in spec.get("data", [])
+    )
 
 
 def test_asset_detail_negative_missing_metrics_and_native_prices(

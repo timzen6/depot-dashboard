@@ -50,12 +50,14 @@ relevant_portfolios = [
     for portfolio in dashboard.portfolios.values()
     if portfolio.type in (PortfolioType.ABSOLUTE, PortfolioType.TRANSACTIONAL)
 ]
+etf_loader = ETFLoader(dashboard.config.settings.etf_config_dir)
 df_portfolio = calculate_multiple_portfolio_metrics(
     data,
     relevant_portfolios,
     dashboard.fx_engine,
     PortfolioEngine(),
-    ETFLoader(dashboard.config.settings.etf_config_dir),
+    etf_loader.get_all_sectors(),
+    etf_loader.get_all_countries(),
 )
 
 watchlist_tickers = dashboard.landing_config.watchlist_tickers

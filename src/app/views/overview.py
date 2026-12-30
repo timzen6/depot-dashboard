@@ -10,7 +10,6 @@ import plotly.express as px
 import polars as pl
 import streamlit as st
 
-from src.app.logic.common import COUNTRY_REGION_MAP
 from src.app.logic.overview import position_group_aggregation, prepare_positions_display
 from src.app.logic.portfolio import fill_days_with_missing_tickers
 from src.app.views.colors import COLOR_SCALE_CONTRAST, STRATEGY_FACTOR_COLOR_MAP, Colors
@@ -402,8 +401,8 @@ def render_stock_composition_chart(
 
 def render_portfolio_composition_chart(
     df_latest: pl.DataFrame,
-    df_etf_sectors: pl.DataFrame,
-    df_etf_countries: pl.DataFrame,
+    sector_exposures: pl.DataFrame,
+    country_exposures: pl.DataFrame,
     strategy_engine: StrategyEngine,
 ) -> None:
     """Render portfolio composition as pie chart.
@@ -494,60 +493,25 @@ def render_portfolio_composition_chart(
             )
             st.plotly_chart(fig_factor, use_container_width=True)
     with tab3:
-        tmp_stocks = df_latest.filter(pl.col("asset_type") == AssetType.STOCK.upper()).select(
-            ["ticker", "group", "position_value_EUR", "sector", "asset_type"]
-        )
-        tmp_etfs = (
-            df_etf_sectors.select(
-                [
-                    "ticker",
-                    "group",
-                    "weighted_value_EUR",
-                    "category",
-                ]
-            )
-            .rename(
-                {
-                    "weighted_value_EUR": "position_value_EUR",
-                    "category": "sector",
-                }
-            )
-            .with_columns(pl.lit("ETF").alias("asset_type"))
-        )
         col1, col2 = st.columns(2)
         with col1:
             fig_sectors = make_pie_chart(
-                pl.concat([tmp_stocks, tmp_etfs]),
+                sector_exposures,
                 names="sector",
                 values="position_value_EUR",
             )
             st.plotly_chart(fig_sectors, use_container_width=True)
         with col2:
             fig_sectors_sunburst = make_sunburst_chart(
-                pl.concat([tmp_stocks, tmp_etfs]),
+                sector_exposures,
                 path=["sector", "asset_type"],
             )
             st.plotly_chart(fig_sectors_sunburst, use_container_width=True)
     with tab4:
-        tmp_stocks = (
-            df_latest.filter(pl.col("asset_type") == AssetType.STOCK.upper())
-            .select(["ticker", "group", "position_value_EUR", "country", "asset_type"])
-            .with_columns(pl.col("country").replace(COUNTRY_REGION_MAP).alias("region"))
-        )
-        tmp_etfs = (
-            df_etf_countries.select(["ticker", "group", "weighted_value_EUR", "category"])
-            .rename(
-                {
-                    "weighted_value_EUR": "position_value_EUR",
-                    "category": "country",
-                }
-            )
-            .with_columns(pl.lit("ETF").alias("asset_type"))
-        )
-
-        # grouping minor countries into "Other" for better visibility
+        # Group only minor ETF countries; regions still come from the original countries.
         top_countries = (
-            tmp_etfs.group_by("country")
+            country_exposures.filter(pl.col("asset_type") == AssetType.ETF.upper())
+            .group_by("country")
             .agg(pl.sum("position_value_EUR").alias("total_value"))
             .sort("total_value", descending=True)
             .head(12)
@@ -555,9 +519,11 @@ def render_portfolio_composition_chart(
             .to_series()
             .to_list()
         )
-        tmp_etfs = tmp_etfs.with_columns(
-            pl.col("country").replace(COUNTRY_REGION_MAP).alias("region"),
-            pl.when(~pl.col("country").is_in(top_countries))
+        df_countries = country_exposures.with_columns(
+            pl.when(
+                (pl.col("asset_type") == AssetType.ETF.upper())
+                & ~pl.col("country").is_in(top_countries)
+            )
             .then(pl.lit("Other"))
             .otherwise(pl.col("country"))
             .alias("country"),
@@ -566,14 +532,14 @@ def render_portfolio_composition_chart(
         col1, col2 = st.columns(2)
         with col1:
             fig_regions = make_pie_chart(
-                pl.concat([tmp_stocks, tmp_etfs]),
+                df_countries,
                 names="region",
                 values="position_value_EUR",
             )
             st.plotly_chart(fig_regions, use_container_width=True)
         with col2:
             fig_regions_sunburst = make_sunburst_chart(
-                pl.concat([tmp_stocks, tmp_etfs]),
+                df_countries,
                 path=[
                     "region",
                     "country",
@@ -583,14 +549,14 @@ def render_portfolio_composition_chart(
         col1, col2 = st.columns(2)
         with col1:
             fig_countries = make_pie_chart(
-                pl.concat([tmp_stocks, tmp_etfs]),
+                df_countries,
                 names="country",
                 values="position_value_EUR",
             )
             st.plotly_chart(fig_countries, use_container_width=True)
         with col2:
             fig_countries_sunburst = make_sunburst_chart(
-                pl.concat([tmp_stocks, tmp_etfs]),
+                df_countries,
                 path=[
                     "region",
                     "country",
