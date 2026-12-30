@@ -1,7 +1,7 @@
 """ETL Pipeline orchestration with gap detection and atomic writes.
 
 Coordinates extraction, transformation, and loading of stock market data.
-Implements incremental load logic for prices and full refresh for fundamentals.
+Prices load incrementally; fundamentals upsert by period unless an explicit reset is requested.
 """
 
 from datetime import date, timedelta
@@ -203,18 +203,18 @@ class ETLPipeline:
                 continue
 
     def run_fundamental_update(
-        self, tickers: list[str], metadata: pl.DataFrame | None = None
+        self,
+        tickers: list[str],
+        metadata: pl.DataFrame | None = None,
+        *,
+        reset_tickers: set[str] | None = None,
     ) -> None:
-        """
-        Update fundamental data for multiple tickers using full refresh strategy.
+        """Upsert fetched periods, atomically replacing only explicitly reset tickers.
 
-        Always fetches complete financial history and overwrites existing data.
-        This is appropriate for fundamentals since they change infrequently
-        and the data volume is manageable.
-
-        Args:
-            tickers: List of stock ticker symbols to update
+        A reset replaces a period file only after its replacement was fetched and mapped
+        successfully, so a failed refresh cannot destroy the previously stored history.
         """
+        reset_tickers = reset_tickers or set()
         logger.info(f"Starting fundamental update for {len(tickers)} tickers")
 
         for ticker in tqdm(tickers):
@@ -236,14 +236,20 @@ class ETLPipeline:
                     records = [report.model_dump() for report in reports]
                     fundamentals_df = pl.DataFrame(records, schema=FINANCIAL_REPORT_SCHEMA)
 
-                    # Atomic overwrite of existing data (validated against the schema)
                     filename = f"{report_type.value.lower()}/fundamentals_{ticker}"
-                    self.storage.atomic_update(
-                        fundamentals_df,
-                        filename,
-                        unique_keys=["ticker", "report_date", "period_type"],
-                        expected_schema=FINANCIAL_REPORT_SCHEMA,
-                    )
+                    if ticker in reset_tickers:
+                        self.storage.atomic_write(
+                            fundamentals_df,
+                            filename,
+                            expected_schema=FINANCIAL_REPORT_SCHEMA,
+                        )
+                    else:
+                        self.storage.atomic_update(
+                            fundamentals_df,
+                            filename,
+                            unique_keys=["ticker", "report_date", "period_type"],
+                            expected_schema=FINANCIAL_REPORT_SCHEMA,
+                        )
 
                     logger.success(
                         f"[{ticker}] Fundamental update complete ({len(reports)} reports)"

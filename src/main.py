@@ -2,6 +2,7 @@
 
 Supports:
 - etl: Run data extraction and storage pipeline
+- audit-history: Audit 20-year yfinance price and FX histories without writing data
 - snapshot: Create compressed backup snapshots
 - restore: Restore data from snapshots
 """
@@ -10,10 +11,12 @@ import argparse
 import sys
 from pathlib import Path
 
+import polars as pl
 from loguru import logger
 
 from src.config.settings import load_config
 from src.data_mgmt.archiver import DataArchiver
+from src.etl.history_audit import audit_history
 from src.etl.orchestration import ETLOrchestrator
 from src.etl.snapshot import make_snapshot
 
@@ -30,7 +33,11 @@ def cmd_etl_fundamentals(args: argparse.Namespace) -> None:
     """Run ETL pipeline for fundamentals only."""
     logger.info("=== Running Fundamentals ETL Pipeline ===")
     config = load_config()
-    ETLOrchestrator(config).run_cli(full=getattr(args, "full", False), fundamentals_only=True)
+    ETLOrchestrator(config).run_cli(
+        full=getattr(args, "full", False),
+        fundamentals_only=True,
+        reset_tickers=set(getattr(args, "reset_ticker", [])),
+    )
     logger.success("✅ ETL Pipeline for fundamentals completed successfully")
 
 
@@ -38,8 +45,29 @@ def cmd_etl(args: argparse.Namespace) -> None:
     """Run ETL pipeline for prices and fundamentals."""
     logger.info("=== Running ETL Pipeline ===")
     config = load_config()
-    ETLOrchestrator(config).run_cli(full=getattr(args, "full", False))
+    ETLOrchestrator(config).run_cli(
+        full=getattr(args, "full", False),
+        reset_tickers=set(getattr(args, "reset_ticker", [])),
+    )
     logger.success("✅ ETL Pipeline completed successfully")
+
+
+def cmd_audit_history(args: argparse.Namespace) -> None:
+    """Audit fresh 20-year provider histories without modifying local Parquet data."""
+    config = load_config()
+    tickers = getattr(args, "tickers", None) or config.all_tickers
+    result = audit_history(tickers)
+    for row in result.iter_rows(named=True):
+        message = (
+            f"[{row['ticker']}] {row['status']}: rows={row['rows']}, "
+            f"history={row['history_years']:.1f}Y, first={row['first_date']}, "
+            f"last={row['last_date']}, max_gap={row['max_gap_days']}d, "
+            f"quote={row['quote_currency']}, statement={row['statement_currency']}"
+        )
+        findings = f"; findings={row['findings']}" if row["findings"] else ""
+        logger.log("WARNING" if findings else "INFO", message + findings)
+    if result.filter(pl.col("status") == "ERROR").height:
+        raise SystemExit(1)
 
 
 def cmd_snapshot(args: argparse.Namespace) -> None:
@@ -158,6 +186,16 @@ def cmd_list_snapshots(args: argparse.Namespace) -> None:
         logger.info(f"  • {snapshot.name} ({size_mb:.2f} MB)")
 
 
+def _add_reset_ticker_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--reset-ticker",
+        action="append",
+        default=[],
+        metavar="TICKER",
+        help="Atomically replace stored fundamentals after refresh; repeat per ticker.",
+    )
+
+
 def main() -> None:
     """Main entry point with CLI argument parsing."""
     parser = argparse.ArgumentParser(
@@ -193,6 +231,7 @@ def main() -> None:
             "Run ETL for all tickers (full load). If not set, only portfolio tickers are loaded."
         ),
     )
+    _add_reset_ticker_argument(parser_fundamentals)
 
     # ETL command
     parser_etl = subparsers.add_parser("etl", help="Run data extraction and storage pipeline")
@@ -205,7 +244,15 @@ def main() -> None:
             "price-only tickers are loaded."
         ),
     )
+    _add_reset_ticker_argument(parser_etl)
     parser_etl.set_defaults(func=cmd_etl)
+
+    # Read-only 20-year provider history audit
+    parser_audit = subparsers.add_parser("audit-history", help="Audit 20-year price/FX histories")
+    parser_audit.add_argument(
+        "--tickers", nargs="+", metavar="TICKER", help="Default: configured universe and portfolios"
+    )
+    parser_audit.set_defaults(func=cmd_audit_history)
 
     # Snapshot command
     parser_snapshot = subparsers.add_parser("snapshot", help="Create compressed data snapshots")

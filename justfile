@@ -34,9 +34,13 @@ test *args:
 meta *flags:
     uv run qc meta {{flags}}
 
-# Run fundamentals ETL pipeline
-fundamentals:
-    uv run qc fundamentals
+# Run fundamentals ETL pipeline (e.g. just fundamentals --reset-ticker MTD)
+fundamentals *flags:
+    uv run qc fundamentals {{flags}}
+
+# Audit fresh 20Y yfinance histories without modifying local data
+audit-history *flags:
+    uv run qc audit-history {{flags}}
 
 # Run metadata + ETL pipeline (e.g. just etl --full)
 etl *flags:

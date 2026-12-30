@@ -88,9 +88,25 @@ class ETLOrchestrator:
         self.metadata_pipeline.run_metadata_update(requested)
         return self._read_metadata()
 
-    def run_cli(self, *, full: bool = False, fundamentals_only: bool = False) -> None:
+    def run_cli(
+        self,
+        *,
+        full: bool = False,
+        fundamentals_only: bool = False,
+        reset_tickers: set[str] | None = None,
+    ) -> None:
         """Run CLI ingestion with missing-only bootstrap and metadata-backed price selection."""
         configured_scope = self.config.all_tickers if full else self.config.portfolio_tickers
+        price_only = set(self.config.price_only_tickers)
+        fundamental_scope = [ticker for ticker in configured_scope if ticker not in price_only]
+        reset_tickers = reset_tickers or set()
+        invalid_resets = sorted(reset_tickers - set(fundamental_scope))
+        if invalid_resets:
+            raise ValueError(
+                f"Reset tickers outside the selected fundamentals scope: {invalid_resets}. "
+                "Include them in the portfolio or rerun with --full."
+            )
+
         metadata_scope = configured_scope
         if not full and not fundamentals_only:
             metadata_scope = _deduplicate([*configured_scope, *self.config.price_only_tickers])
@@ -102,11 +118,13 @@ class ETLOrchestrator:
             logger.info(f"Updating prices for {len(metadata_backed)} tickers")
             self.prices_pipeline.run_price_update(metadata_backed, metadata)
 
-        price_only = set(self.config.price_only_tickers)
-        fundamental_scope = [ticker for ticker in configured_scope if ticker not in price_only]
         stock_tickers = _stock_tickers(fundamental_scope, metadata, price_only)
         logger.info(f"Updating fundamentals for {len(stock_tickers)} stocks")
-        self.fundamentals_pipeline.run_fundamental_update(stock_tickers, metadata)
+        self.fundamentals_pipeline.run_fundamental_update(
+            stock_tickers,
+            metadata,
+            reset_tickers=reset_tickers,
+        )
 
     def run_admin(self, tickers: list[str]) -> None:
         """Preserve Admin's requested-price fallback when only partial metadata is available."""
