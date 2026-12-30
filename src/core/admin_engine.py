@@ -6,17 +6,13 @@ Portfolio mutations reuse the read-only merge so system names remain reserved.
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-import polars as pl
 import yaml
 from loguru import logger
 
 from src.config.models import Portfolio, PortfoliosConfig, PortfolioType, Position
 from src.config.settings import Config, load_config
-from src.core.domain_models import AssetType
-from src.core.file_manager import ParquetStorage
 from src.core.portfolio_reader import PortfolioReader
-from src.etl.extract import DataExtractor
-from src.etl.pipeline import ETLPipeline
+from src.etl.orchestration import ETLOrchestrator
 from src.etl.snapshot import make_snapshot
 
 
@@ -157,14 +153,8 @@ class AdminEngine:
     def __init__(self, config_path: Path | None = None) -> None:
         self.config: Config = load_config()
 
-        self.metadata_storage = ParquetStorage(self.config.settings.metadata_dir)
-        self.prices_storage = ParquetStorage(self.config.settings.prices_dir)
-        self.fundamentals_storage = ParquetStorage(self.config.settings.fundamentals_dir)
-
-        self.extractor = DataExtractor()
-        self.metadata_pipeline = ETLPipeline(self.metadata_storage, self.extractor)
-        self.prices_pipeline = ETLPipeline(self.prices_storage, self.extractor)
-        self.fundamentals_pipeline = ETLPipeline(self.fundamentals_storage, self.extractor)
+        self.orchestrator = ETLOrchestrator(self.config)
+        self.metadata_storage = self.orchestrator.metadata_storage
 
         config_dir = config_path if config_path else Path("config")
         self.portfolio_manager = UserPortfolioManager(config_dir, self.config)
@@ -172,24 +162,7 @@ class AdminEngine:
     def _update_tickers(self, tickers: list[str]) -> None:
         """Update data for the given tickers."""
         try:
-            self.metadata_pipeline.run_metadata_update(tickers=tickers)
-
-            metadata_df = self.metadata_storage.read("asset_metadata")
-            if metadata_df is None or metadata_df.is_empty():
-                logger.warning(
-                    "No metadata available after update. Skipping price/fundamental update."
-                )
-                return
-
-            self.prices_pipeline.run_price_update(tickers=tickers, metadata=metadata_df)
-            stock_tickers = set(
-                metadata_df.filter(
-                    (pl.col("asset_type") == AssetType.STOCK) & (pl.col("ticker").is_in(tickers))
-                )["ticker"].to_list()
-            )
-            self.fundamentals_pipeline.run_fundamental_update(
-                tickers=list(stock_tickers), metadata=metadata_df
-            )
+            self.orchestrator.run_admin(tickers)
         except Exception as e:
             logger.error(f"Error updating tickers {tickers}: {e}")
             raise e
@@ -207,8 +180,11 @@ class AdminEngine:
 
     def get_known_tickers(self) -> list[str]:
         """Get all known tickers from metadata storage."""
-        df_meta = self.metadata_storage.read("asset_metadata")
-        if df_meta is None or df_meta.is_empty():
+        try:
+            df_meta = self.metadata_storage.read("asset_metadata")
+        except FileNotFoundError:
+            return []
+        if df_meta.is_empty():
             return []
         tickers = set(df_meta["ticker"].to_list())
         return sorted(tickers)
