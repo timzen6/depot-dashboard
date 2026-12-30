@@ -19,7 +19,7 @@ Extend `depot-dashboard` with a non-destructive `yfinance` fundamentals ledger a
   - Verify: `uv run just verify`
   - Status: Implemented and verified on 2026-12-30 (`537` tests). The original `ROG.SW` provider history returned 404/no data; with user approval, `RO.SW` replaced it for the checkpoint. The resulting `MTD`, `RO.SW`, `SU.PA`, `ASML.AS`, `ATCO-A.ST`, `6861.T`, `8001.T` cohort all reported `OK` with 20.0Y depth and aligned currencies.
 
-- [ ] **PR 2: Curated Annual Contract (`13` Primitives), Pre-Metric Merge, ROCE/Allocation & Dual-Join (`ADR 009`)**
+- [x] **PR 2: Curated Annual Contract (`13` Primitives), Pre-Metric Merge, ROCE/Allocation & Dual-Join (`ADR 009`)**
   - Affected: `.gitignore`, `docs/adr/decisions.md`, `src/core/{curated_models,domain_models}.py`, `src/analysis/` (`coalescing.py` + metrics), `src/research/dataset.py`, `tests/test_curated_coalescing.py`
   - Steps:
     1. Define a lean Git-tracked `data/curated/annual/{TICKER}.json` schema: the `13` required primitives plus `verified: bool` and optional `available_from`; add no speculative fields without a concrete calculation. Run `yfinance` overlap-year calibration checks.
@@ -27,6 +27,7 @@ Extend `depot-dashboard` with a non-destructive `yfinance` fundamentals ledger a
     3. For `point_in_time` alignment, use explicit `available_from` when supplied and otherwise default deterministically to `report_date + 90 days`; old reports need no manual publication dates. Implement `point_in_time` vs. `period_aligned` `join_asof` modes.
     4. Record raw, truthful figures, including full economic share count across share classes for dual-class issuers such as Roche. For ROCE, only return null for zero, negative, or non-finite denominators; defer Keyence excess-cash and other ticker-specific adjustments until actual data inspection. Keep the planned allocation metrics within this raw-data contract and record ADR 009.
   - Verify: `uv run just verify`
+  - Status: Implemented and verified on 2026-12-30 (`566` tests). Added the confirmed 13-primitive JSON contract, verified provider-first backfill, overlap calibration diffs, explicit dual-mode joins with ADR 006 defaults preserved, guarded ROCE/allocation ratios, and Streamlit/MCP curated-file invalidation. Matched-currency conflicts are rejected, and curated-only FCF/EPS derivations are covered.
 
 - [ ] **PR 3: PDF Financial-Table Slicer Archive & Evidence-Backed LLM Extractor CLI**
   - Affected: `pyproject.toml`, `uv.lock`, `.gitignore`, `justfile`, `src/etl/{pdf_slicer,report_extractor}.py`, `src/main.py`, `tests/{test_pdf_extractor,test_architecture_boundaries}.py`

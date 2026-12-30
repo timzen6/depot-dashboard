@@ -19,6 +19,7 @@ from src.analysis.timing import calculate_timing_history, summarize_timing
 from src.app.logic.screener import prepare_screener_snapshot
 from src.config.landing_page import LandingPageConfig, load_landing_page_config
 from src.config.settings import load_config
+from src.core.curated_models import CuratedFileStamp, curated_file_stamp
 from src.core.domain_models import AssetType
 from src.core.portfolio_reader import PortfolioReader
 from src.research.dataset import load_market_dataset
@@ -47,7 +48,9 @@ class PreparedDashboard:
 def load_dashboard_data(config_path: Path = Path("config/config.yaml")) -> PreparedDashboard:
     try:
         landing_config = load_landing_page_config(config_path.with_name("landing_page.yaml"))
-        return _load_cached_dashboard(config_path, landing_config)
+        config = load_config(config_path)
+        curated_stamp = curated_file_stamp(config.settings.curated_dir)
+        return _load_cached_dashboard(config_path, landing_config, curated_stamp)
     except Exception as error:
         st.error(f"Failed to load data: {error}")
         logger.exception("Dashboard data loading failed")
@@ -65,7 +68,9 @@ def clear_dashboard_data() -> None:
     hash_funcs={LandingPageConfig: LandingPageConfig.model_dump_json},
 )
 def _load_cached_dashboard(
-    config_path: Path, landing_config: LandingPageConfig
+    config_path: Path,
+    landing_config: LandingPageConfig,
+    curated_stamp: CuratedFileStamp,
 ) -> PreparedDashboard:
     config = load_config(config_path)
     data = load_market_dataset(config.settings, landing_config)

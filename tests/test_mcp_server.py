@@ -266,14 +266,16 @@ def test_unknown_tickers_and_invalid_scenarios_are_structured(client: None) -> N
     assert "decimal ratios" in invalid["error"]["message"]
 
 
-def test_lazy_reader_refreshes_on_parquet_mtime_and_landing_yaml(
+def test_lazy_reader_refreshes_on_parquet_curated_json_and_landing_yaml(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config_dir = tmp_path / "config"
     data_dir = tmp_path / "market" / "prices"
     config_dir.mkdir(parents=True)
     data_dir.mkdir(parents=True)
-    (config_dir / "config.yaml").write_text("settings: {base_dir: market}\n", encoding="utf-8")
+    (config_dir / "config.yaml").write_text(
+        "settings: {base_dir: market, curated_dir: curated}\n", encoding="utf-8"
+    )
     landing_path = config_dir / "landing_page.yaml"
     landing_path.write_text("watchlist_tickers: [ONE]\n", encoding="utf-8")
     parquet_path = data_dir / "ONE.parquet"
@@ -303,6 +305,12 @@ def test_lazy_reader_refreshes_on_parquet_mtime_and_landing_yaml(
     assert refreshed.dataset.prices["close"].item() == 3.0
     assert refreshed.landing_config.watchlist_tickers == ["TWO", "ONE"]
     assert len(calls) == 3
+
+    curated_path = tmp_path / "curated" / "ONE.json"
+    curated_path.parent.mkdir()
+    curated_path.write_text('{"reports": []}\n', encoding="utf-8")
+    assert reader.snapshot().dataset.prices["close"].item() == 4.0
+    assert len(calls) == 4
 
 
 def test_invalid_landing_config_maps_to_data_error(

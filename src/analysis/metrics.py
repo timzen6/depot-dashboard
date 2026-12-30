@@ -9,6 +9,7 @@ from typing import Any
 import polars as pl
 from loguru import logger
 
+from src.analysis.coalescing import TimeAlignment, join_fundamentals_asof
 from src.analysis.split_normalization import normalize_fundamentals_for_splits
 from src.analysis.ttm import TTMEngine
 from src.analysis.valuation_baseline import (
@@ -25,6 +26,12 @@ def _currency_status(price_currency: pl.Expr, fundamental_currency: pl.Expr) -> 
         .then(pl.lit("comparable"))
         .otherwise(pl.lit("mismatch"))
     )
+
+
+def _derived_eps(shares: pl.Expr) -> pl.Expr:
+    """Derive EPS only when the share-count denominator is positive and finite."""
+    valid_shares = shares.is_finite() & shares.gt(0)
+    return pl.when(valid_shares).then(pl.col("net_income") / shares).otherwise(None)
 
 
 def _consolidated_currency_status(pe_status: pl.Expr, fcf_status: pl.Expr) -> pl.Expr:
@@ -127,6 +134,11 @@ class MetricsEngine:
             "ebit",
             "net_income",
             "interest_expense",
+            # Per-share fallbacks (raw curated rows omit derived EPS columns)
+            "basic_eps",
+            "diluted_eps",
+            "basic_average_shares",
+            "diluted_average_shares",
             # fmt: on
         ]
 
@@ -140,13 +152,10 @@ class MetricsEngine:
 
         # EPS expressions -> sometimes eps is missing,
         # we need a fallback where we calculate it from net income and shares
-        eps_expr = pl.coalesce(
-            pl.col("basic_eps"), pl.col("net_income") / pl.col("basic_average_shares")
-        )
+        eps_expr = pl.coalesce(pl.col("basic_eps"), _derived_eps(pl.col("basic_average_shares")))
         exprs.append(eps_expr.alias("basic_eps"))
         diluted_eps_expr = pl.coalesce(
-            pl.col("diluted_eps"),
-            pl.col("net_income") / pl.col("diluted_average_shares"),
+            pl.col("diluted_eps"), _derived_eps(pl.col("diluted_average_shares"))
         )
         exprs.append(diluted_eps_expr.alias("diluted_eps"))
 
@@ -182,7 +191,7 @@ class MetricsEngine:
         )
 
         # Free Cash Flow (calculated)
-        fcf_calculated = pl.col("operating_cash_flow") - pl.col("capital_expenditure").abs()
+        fcf_calculated = pl.col("operating_cash_flow") + pl.col("capital_expenditure")
         exprs.append(fcf_calculated.alias("fcf_calculated"))
 
         exprs.append(
@@ -191,8 +200,14 @@ class MetricsEngine:
 
         # Ratios
 
-        # ROCE
-        exprs.append((pl.col("ebit") / capital_employed_expr).alias("roce"))
+        # ROCE: negative EBIT is truthful; only invalid capital denominators are null.
+        valid_capital_employed = capital_employed_expr.is_finite() & capital_employed_expr.gt(0)
+        exprs.append(
+            pl.when(valid_capital_employed)
+            .then(pl.col("ebit") / capital_employed_expr)
+            .otherwise(None)
+            .alias("roce")
+        )
         # ROTCE
         exprs.append(
             pl.when(tangible_cap_expr.gt(0))
@@ -253,7 +268,7 @@ class MetricsEngine:
         )
 
         # Payout ratios are only meaningful when FCF > 0 (null otherwise, never inf/negative).
-        fcf_positive = pl.col("free_cash_flow").gt(0)
+        fcf_positive = pl.col("free_cash_flow").is_finite() & pl.col("free_cash_flow").gt(0)
 
         dividend_payout_expr = (
             pl.when(fcf_positive)
@@ -281,8 +296,9 @@ class MetricsEngine:
         )
         # Cash conversion is only meaningful when net income > 0.
         # Negative FCF with positive NI still yields a (valid, negative) ratio.
+        positive_net_income = pl.col("net_income").is_finite() & pl.col("net_income").gt(0)
         cash_conversion_expr = (
-            pl.when(pl.col("net_income").gt(0))
+            pl.when(positive_net_income)
             .then(pl.col("free_cash_flow") / pl.col("net_income"))
             .otherwise(None)
         )
@@ -328,6 +344,8 @@ class MetricsEngine:
         df_prices: pl.DataFrame,
         df_annual: pl.DataFrame,
         df_quarterly: pl.DataFrame | None = None,
+        *,
+        time_alignment: TimeAlignment | str = TimeAlignment.PERIOD_ALIGNED,
     ) -> pl.DataFrame:
         """
         Calculate daily valuation metrics by merging prices and fundamentals.
@@ -363,6 +381,7 @@ class MetricsEngine:
                     # fmt: off
                     "ticker",
                     "report_date",
+                    "available_from",
                     "currency",
                     "diluted_eps",
                     "diluted_average_shares",
@@ -381,6 +400,7 @@ class MetricsEngine:
                 [
                     pl.col("ticker"),
                     pl.col("report_date"),
+                    pl.col("available_from"),
                     pl.col("currency").alias("currency_annual"),
                     pl.col("diluted_eps").alias("eps_annual"),
                     pl.col("revenue").alias("revenue_annual"),
@@ -453,22 +473,9 @@ class MetricsEngine:
 
         df_p = df_prices.sort(["ticker", "date"])
         if not q_annual.is_empty():
-            df_p = df_p.join_asof(
-                q_annual,
-                left_on="date",
-                right_on="report_date",
-                by="ticker",
-                strategy="backward",
-            )
+            df_p = join_fundamentals_asof(df_p, q_annual, time_alignment)
         if not q_ttm.is_empty():
-            df_p = df_p.join_asof(
-                q_ttm,
-                left_on="date",
-                right_on="report_date",
-                by="ticker",
-                strategy="backward",
-                suffix="_ttm",
-            )
+            df_p = join_fundamentals_asof(df_p, q_ttm, time_alignment, suffix="_ttm")
         # Important Ensure Schema Consistency
         expected_ttm_cols = [
             "eps_ttm",

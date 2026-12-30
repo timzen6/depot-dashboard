@@ -1,6 +1,6 @@
 """Lazy, read-only access to local research data with mtime-based refresh.
 
-Only the configured market-data directory and landing-page YAML participate in
+Configured market Parquet, curated annual JSON, and landing-page YAML participate in
 cache invalidation. Portfolio files and holdings are never read.
 """
 
@@ -13,10 +13,10 @@ import yaml
 from src.analysis.fx import FXEngine
 from src.config.landing_page import LandingPageConfig, load_landing_page_config
 from src.config.settings import AppSettings
+from src.core.curated_models import CuratedFileStamp, FileStamp, curated_file_stamp
 from src.research.dataset import MarketDataset, load_market_dataset
 
-FileStamp = tuple[str, int, int]
-SnapshotStamp = tuple[FileStamp | None, tuple[FileStamp, ...]]
+SnapshotStamp = tuple[FileStamp | None, tuple[FileStamp, ...], CuratedFileStamp]
 
 
 class ResearchDataError(RuntimeError):
@@ -100,7 +100,11 @@ class ResearchReader:
             for path in sorted(settings.base_dir.rglob("*.parquet"))
             if (stamp := self._file_stamp(path)) is not None
         )
-        return self._file_stamp(self.landing_config_path), parquet_stamps
+        return (
+            self._file_stamp(self.landing_config_path),
+            parquet_stamps,
+            curated_file_stamp(settings.curated_dir),
+        )
 
     @staticmethod
     def _file_stamp(path: Path) -> FileStamp | None:

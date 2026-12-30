@@ -30,6 +30,7 @@ class AppSettings(BaseModel):
 
     base_dir: Path = Field(default=Path("data/prod"))
     archive_dir: Path = Field(default=Path("data/archive"))
+    curated_dir: Path = Field(default=Path("data/curated/annual"))
     initial_price_start_date: str = Field(default="2021-01-01")
 
     etf_config_dir: Path = Field(default=Path("config/etfs"))
