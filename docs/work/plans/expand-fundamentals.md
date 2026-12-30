@@ -27,7 +27,7 @@ Extend `depot-dashboard` with a non-destructive `yfinance` fundamentals ledger a
     3. For `point_in_time` alignment, use explicit `available_from` when supplied and otherwise default deterministically to `report_date + 90 days`; old reports need no manual publication dates. Implement `point_in_time` vs. `period_aligned` `join_asof` modes.
     4. Record raw, truthful figures, including full economic share count across share classes for dual-class issuers such as Roche. For ROCE, only return null for zero, negative, or non-finite denominators; defer Keyence excess-cash and other ticker-specific adjustments until actual data inspection. Keep the planned allocation metrics within this raw-data contract and record ADR 009.
   - Verify: `uv run just verify`
-  - Status: Implemented and verified on 2026-12-30 (`569` tests). Added the confirmed 13-primitive JSON contract, verified provider-first backfill, overlap calibration diffs, explicit dual-mode joins with ADR 006 defaults preserved, guarded ROCE/allocation ratios, and Streamlit/MCP curated-file invalidation.
+  - Status: Implemented and verified on 2026-12-30 (`566` tests). Added the confirmed 13-primitive JSON contract, verified provider-first backfill, overlap calibration diffs, explicit dual-mode joins with ADR 006 defaults preserved, guarded ROCE/allocation ratios, and Streamlit/MCP curated-file invalidation. Matched-currency conflicts are rejected, and curated-only FCF/EPS derivations are covered.
 
 - [ ] **PR 3: PDF Financial-Table Slicer Archive & Evidence-Backed LLM Extractor CLI**
   - Affected: `pyproject.toml`, `uv.lock`, `.gitignore`, `justfile`, `src/etl/{pdf_slicer,report_extractor}.py`, `src/main.py`, `tests/{test_pdf_extractor,test_architecture_boundaries}.py`

@@ -28,6 +28,12 @@ def _currency_status(price_currency: pl.Expr, fundamental_currency: pl.Expr) -> 
     )
 
 
+def _derived_eps(shares: pl.Expr) -> pl.Expr:
+    """Derive EPS only when the share-count denominator is positive and finite."""
+    valid_shares = shares.is_finite() & shares.gt(0)
+    return pl.when(valid_shares).then(pl.col("net_income") / shares).otherwise(None)
+
+
 def _consolidated_currency_status(pe_status: pl.Expr, fcf_status: pl.Expr) -> pl.Expr:
     return (
         pl.when((pe_status == "mismatch") | (fcf_status == "mismatch"))
@@ -128,6 +134,11 @@ class MetricsEngine:
             "ebit",
             "net_income",
             "interest_expense",
+            # Per-share fallbacks (raw curated rows omit derived EPS columns)
+            "basic_eps",
+            "diluted_eps",
+            "basic_average_shares",
+            "diluted_average_shares",
             # fmt: on
         ]
 
@@ -141,13 +152,10 @@ class MetricsEngine:
 
         # EPS expressions -> sometimes eps is missing,
         # we need a fallback where we calculate it from net income and shares
-        eps_expr = pl.coalesce(
-            pl.col("basic_eps"), pl.col("net_income") / pl.col("basic_average_shares")
-        )
+        eps_expr = pl.coalesce(pl.col("basic_eps"), _derived_eps(pl.col("basic_average_shares")))
         exprs.append(eps_expr.alias("basic_eps"))
         diluted_eps_expr = pl.coalesce(
-            pl.col("diluted_eps"),
-            pl.col("net_income") / pl.col("diluted_average_shares"),
+            pl.col("diluted_eps"), _derived_eps(pl.col("diluted_average_shares"))
         )
         exprs.append(diluted_eps_expr.alias("diluted_eps"))
 
@@ -183,7 +191,7 @@ class MetricsEngine:
         )
 
         # Free Cash Flow (calculated)
-        fcf_calculated = pl.col("operating_cash_flow") - pl.col("capital_expenditure").abs()
+        fcf_calculated = pl.col("operating_cash_flow") + pl.col("capital_expenditure")
         exprs.append(fcf_calculated.alias("fcf_calculated"))
 
         exprs.append(

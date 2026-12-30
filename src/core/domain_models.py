@@ -132,7 +132,7 @@ class FinancialReport(BaseModel):
     # Cash Flow
     operating_cash_flow: float | None = None
     capital_expenditure: float | None = None  # Crucial for FCF
-    free_cash_flow: float | None = None  # Often provided directly, but verify with OCF - Capex
+    free_cash_flow: float | None = None  # Often provided directly; fallback is OCF + signed Capex
 
     cash_dividends_paid: float | None = None
     # Note: Yahoo reports buybacks as NEGATIVE outflows (kept raw like Capex/Dividends).

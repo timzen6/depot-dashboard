@@ -68,6 +68,18 @@ def _select_matches(
     )
 
 
+def _reject_currency_mismatches(matches: pl.DataFrame) -> None:
+    mismatches = matches.filter((pl.col("currency") != pl.col("currency_curated")).fill_null(True))
+    if mismatches.is_empty():
+        return
+    row = mismatches.row(0, named=True)
+    raise ValueError(
+        f"Currency mismatch for {row['ticker']} annual period {row['report_date']}: "
+        f"yfinance={row['currency']!r}, curated={row['currency_curated']!r}; "
+        "matched periods must use identical currency labels"
+    )
+
+
 def _complete_pairs(
     pairs: pl.DataFrame,
     provider_schema: Mapping[str, Any],
@@ -136,6 +148,8 @@ def coalesce_annual_fundamentals(
     indexed_provider = provider.with_row_index("_provider_row")
     indexed_curated = _normalized_curated(curated)
     matches = _select_matches(indexed_provider, indexed_curated, report_date_tolerance_days)
+    # Reject mismatched statement currencies instead of mixing units field-by-field.
+    _reject_currency_mismatches(matches)
 
     provider_ids = matches.select("_provider_row").to_series()
     curated_ids = matches.select("_curated_row").to_series()
