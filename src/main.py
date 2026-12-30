@@ -16,7 +16,7 @@ from loguru import logger
 
 from src.config.settings import load_config
 from src.data_mgmt.archiver import DataArchiver
-from src.etl.history_audit import HistoryAuditor
+from src.etl.history_audit import audit_history
 from src.etl.orchestration import ETLOrchestrator
 from src.etl.snapshot import make_snapshot
 
@@ -56,7 +56,7 @@ def cmd_audit_history(args: argparse.Namespace) -> None:
     """Audit fresh 20-year provider histories without modifying local Parquet data."""
     config = load_config()
     tickers = getattr(args, "tickers", None) or config.all_tickers
-    result = HistoryAuditor().audit(tickers)
+    result = audit_history(tickers)
     for row in result.iter_rows(named=True):
         message = (
             f"[{row['ticker']}] {row['status']}: rows={row['rows']}, "
@@ -64,10 +64,8 @@ def cmd_audit_history(args: argparse.Namespace) -> None:
             f"last={row['last_date']}, max_gap={row['max_gap_days']}d, "
             f"quote={row['quote_currency']}, statement={row['statement_currency']}"
         )
-        if row["findings"]:
-            logger.warning(f"{message}; findings={row['findings']}")
-        else:
-            logger.info(message)
+        findings = f"; findings={row['findings']}" if row["findings"] else ""
+        logger.log("WARNING" if findings else "INFO", message + findings)
     if result.filter(pl.col("status") == "ERROR").height:
         raise SystemExit(1)
 
@@ -188,6 +186,16 @@ def cmd_list_snapshots(args: argparse.Namespace) -> None:
         logger.info(f"  • {snapshot.name} ({size_mb:.2f} MB)")
 
 
+def _add_reset_ticker_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--reset-ticker",
+        action="append",
+        default=[],
+        metavar="TICKER",
+        help="Atomically replace stored fundamentals after refresh; repeat per ticker.",
+    )
+
+
 def main() -> None:
     """Main entry point with CLI argument parsing."""
     parser = argparse.ArgumentParser(
@@ -223,16 +231,7 @@ def main() -> None:
             "Run ETL for all tickers (full load). If not set, only portfolio tickers are loaded."
         ),
     )
-    parser_fundamentals.add_argument(
-        "--reset-ticker",
-        action="append",
-        default=[],
-        metavar="TICKER",
-        help=(
-            "Atomically replace this ticker's stored periods after a successful refresh; "
-            "repeat for multiple tickers. By default, unreturned periods are preserved."
-        ),
-    )
+    _add_reset_ticker_argument(parser_fundamentals)
 
     # ETL command
     parser_etl = subparsers.add_parser("etl", help="Run data extraction and storage pipeline")
@@ -245,28 +244,13 @@ def main() -> None:
             "price-only tickers are loaded."
         ),
     )
-    parser_etl.add_argument(
-        "--reset-ticker",
-        action="append",
-        default=[],
-        metavar="TICKER",
-        help=(
-            "Atomically replace this ticker's stored fundamentals after a successful refresh; "
-            "repeat for multiple tickers."
-        ),
-    )
+    _add_reset_ticker_argument(parser_etl)
     parser_etl.set_defaults(func=cmd_etl)
 
     # Read-only 20-year provider history audit
-    parser_audit = subparsers.add_parser(
-        "audit-history",
-        help="Audit 20-year yfinance price depth, spikes, splits, FX gaps, and currencies",
-    )
+    parser_audit = subparsers.add_parser("audit-history", help="Audit 20-year price/FX histories")
     parser_audit.add_argument(
-        "--tickers",
-        nargs="+",
-        metavar="TICKER",
-        help="Tickers to audit (default: the configured universe and portfolios)",
+        "--tickers", nargs="+", metavar="TICKER", help="Default: configured universe and portfolios"
     )
     parser_audit.set_defaults(func=cmd_audit_history)
 
