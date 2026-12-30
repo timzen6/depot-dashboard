@@ -115,6 +115,7 @@ class FinancialReport(BaseModel):
     report_date: date
     period_type: ReportType
     currency: str = "USD"
+    available_from: date | None = None
 
     # Income Statement
     revenue: float | None = None

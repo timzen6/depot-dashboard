@@ -12,9 +12,15 @@ from uuid import uuid4
 import polars as pl
 from loguru import logger
 
+from src.analysis.coalescing import coalesce_annual_fundamentals
 from src.analysis.metrics import MetricsEngine
 from src.analysis.valuation_baseline import CuratedAnchor, ValuationBaselineEngine, empty_baseline
 from src.core.company_names import normalize_company_names
+from src.core.curated_models import (
+    CuratedFileStamp,
+    curated_file_stamp,
+    load_curated_annual,
+)
 from src.core.domain_models import FINANCIAL_REPORT_SCHEMA, STOCK_PRICE_SCHEMA
 
 if TYPE_CHECKING:
@@ -34,6 +40,7 @@ class MarketDataset:
     fundamentals_quarterly: pl.DataFrame | None = None
     valuation_baselines: pl.DataFrame = field(default_factory=empty_baseline)
     load_id: str = field(default_factory=lambda: uuid4().hex, init=False)
+    curated_stamp: CuratedFileStamp = ()
 
 
 def _read_parquet_directory(directory: Path) -> pl.DataFrame | None:
@@ -61,6 +68,10 @@ def load_market_dataset(settings: AppSettings, landing_config: LandingPageConfig
     if fundamentals is None:
         logger.warning(f"No fundamental files found in {annual_path}")
         fundamentals = pl.DataFrame(schema=FINANCIAL_REPORT_SCHEMA)
+
+    curated_stamp = curated_file_stamp(settings.curated_dir)
+    curated = load_curated_annual(settings.curated_dir)
+    fundamentals = coalesce_annual_fundamentals(fundamentals, curated)
 
     quarterly = None
     try:
@@ -90,7 +101,14 @@ def load_market_dataset(settings: AppSettings, landing_config: LandingPageConfig
         fcf_fair_quantile=baseline_config.fcf_fair_quantile,
         fcf_elevated_quantile=baseline_config.fcf_elevated_quantile,
     )
-    return MarketDataset(prices, fundamentals, metadata, quarterly, baselines)
+    return MarketDataset(
+        prices,
+        fundamentals,
+        metadata,
+        quarterly,
+        baselines,
+        curated_stamp=curated_stamp,
+    )
 
 
 def _analysis_overrides(config: LandingPageConfig) -> dict[str, dict[str, CuratedAnchor]]:

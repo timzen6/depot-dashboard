@@ -151,12 +151,11 @@ def test_roce_exact_value() -> None:
     assert result["roce"].item() == 0.2
 
 
-def test_roce_division_by_zero_yields_inf() -> None:
+def test_roce_division_by_zero_yields_null() -> None:
     # capital employed = 200 - 200 = 0
     df = make_fundamentals_df(total_current_liabilities=200.0)
     roce = MetricsEngine().calculate_fundamental_metrics(df)["roce"].item()
-    assert roce is not None
-    assert math.isinf(roce)
+    assert roce is None
 
 
 def test_roce_missing_ebit_yields_null() -> None:
