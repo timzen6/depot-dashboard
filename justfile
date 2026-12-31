@@ -28,12 +28,12 @@ test *args:
     uv run pytest -q --tb=short {{args}}
 
 # Rebuild the saved golden reports without network calls
-test-golden:
-    uv run pytest -q -rs -m golden tests/test_extract_golden.py
+test-golden *args:
+    uv run pytest -v -rs -m golden tests/test_extract_golden.py {{args}}
 
 # Slice and extract the golden PDFs with the configured LLM provider
-test-golden-live:
-    uv run --extra extract pytest -q -rs -m golden_live tests/test_extract_golden.py
+test-golden-live *args:
+    uv run --extra extract pytest -v -rs -m golden_live tests/test_extract_golden.py {{args}}
 
 # --- Project-specific recipes (do not backport to py-project-template) ---
 
