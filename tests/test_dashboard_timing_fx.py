@@ -612,6 +612,7 @@ def test_screener_strict_eur_gap_keeps_native_currency_and_nulls_valuation(
     assert row["forward_pe"] == 18.0
     assert row["median_pe"] is None
     assert row["ebit_margin"] == 20.0
+    assert row["revenue_growth"] == 5.0
     assert row["total_payout_ratio"] is None
     assert row["net_debt_to_ebit"] is None
     assert row["pe_current_eligible"] is False
@@ -734,6 +735,7 @@ def test_screener_restored_columns_styles_and_selected_details(
                 "net_debt": 50.0,
                 "roce": 0.15,
                 "ebit_margin": 0.20,
+                "revenue_growth": 0.12,
                 "total_payout_ratio": 0.50,
                 "cash_conversion_ratio": 0.90,
             }
@@ -784,6 +786,7 @@ def test_screener_restored_columns_styles_and_selected_details(
     assert row["median_pe"] == 20.0
     assert row["forward_pe"] == 18.0
     assert row["ebit_margin"] == 20.0
+    assert row["revenue_growth"] == 12.0
     assert [row[f"pe_{quantile}"] for quantile in ("p20", "p35", "p50", "p65", "p80")] == [
         18.0,
         19.0,
@@ -830,13 +833,14 @@ def test_screener_restored_columns_styles_and_selected_details(
         "fcf_yield",
         "roce",
         "ebit_margin",
+        "revenue_growth",
         "valuation_badge",
-        "tactical_badge",
     ]
     assert comparison.data.columns.tolist() == expected_columns
     assert comparison_kwargs["column_order"] == expected_columns
     assert comparison.data["valuation_badge"].tolist() == ["⚖️"]
-    assert comparison.data["tactical_badge"].tolist() == ["⚖️"]
+    assert comparison.data["revenue_growth"].tolist() == [12.0]
+    assert "tactical_badge" not in comparison.data.columns
     html = comparison.to_html()
     assert {color for color in SCREENER_VALUATION_COLORS if color and color in html} == {
         SCREENER_VALUATION_COLORS[0],
@@ -854,22 +858,23 @@ def test_screener_restored_columns_styles_and_selected_details(
         "💰 FCF %",
         "💎 ROCE",
         "💎 EBIT %",
+        "🚀 Growth",
         "⏱️ Valuation Class",
-        "⏱️ Tactical Class",
     ]
 
     details, details_kwargs = rendered[1]
     assert details.data.columns.tolist() == details_kwargs["column_order"]
-    assert "tactical_badge" not in details.data.columns
-    assert details.data["market_cap_native"].tolist() == ["100.00 B$"]
-    assert details.data["market_cap_eur"].tolist() == ["80.00 B€"]
+    assert details.data["market_cap_EUR"].tolist() == [80_000_000_000.0]
+    assert details.data["market_cap_EUR"].dtype.kind == "f"
+    assert details.data["tactical_badge"].tolist() == ["⚖️"]
+    assert details_kwargs["column_config"]["market_cap_EUR"]["type_config"]["format"] == "compact"
     assert [
         details_kwargs["column_config"][column]["label"]
         for column in details_kwargs["column_order"]
     ] == [
         "Ticker",
-        "🏢 Market Cap (native)",
-        "🏢 Market Cap (EUR)",
+        "💶 Market Cap (EUR)",
+        "⏱️ Tactical Class",
         "💸 Payout",
         "💧 Cash Conv.",
         "🏰 Debt/EBIT",
@@ -908,16 +913,17 @@ def test_timing_snapshot_guards_sparse_flat_and_nonfinite_series() -> None:
         ("💎", "Deep Pullback"),
         ("💶", "Pullback"),
         ("⚖️", "Typical Range"),
-        ("🎈", "Extended"),
+        ("⚡", "Extended"),
         ("🔥", "Overextended"),
     ]
     assert [(icon, label) for _, icon, label in TACTICAL_CLASSES] == [
-        ("🥶", "Oversold"),
-        ("🧲", "Pullback"),
+        ("💎", "Oversold"),
+        ("💶", "Pullback"),
         ("⚖️", "Typical Range"),
         ("⚡", "Extended"),
-        ("🌋", "Overbought"),
+        ("🔥", "Overbought"),
     ]
+    assert [icon for _, icon, _ in VALUATION_CLASSES] == [icon for _, icon, _ in TACTICAL_CLASSES]
 
 
 def test_snapshot_cache_reuses_loaded_generation_and_refreshes_on_new_data(

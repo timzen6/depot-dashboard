@@ -497,6 +497,7 @@ def test_screener_sector_filter_and_clear(mock_app_data: AppHarness) -> None:
     assert stats_table["fcf_yield"].tolist() == [5.0]
     assert stats_table["roce"].tolist() == [15.0]
     assert stats_table["ebit_margin"].tolist() == [20.0]
+    assert stats_table["revenue_growth"].tolist() == [10.0]
     assert stats_table.columns.tolist() == [
         "name",
         "close",
@@ -506,10 +507,10 @@ def test_screener_sector_filter_and_clear(mock_app_data: AppHarness) -> None:
         "fcf_yield",
         "roce",
         "ebit_margin",
+        "revenue_growth",
         "valuation_badge",
-        "tactical_badge",
     ]
-    assert stats_table["tactical_badge"].notna().all()
+    assert "tactical_badge" not in stats_table.columns
     assert not any("close_30d" in element.value.columns for element in at.dataframe)
     assert any("Five empirical bands" in caption.value for caption in at.caption)
 
@@ -536,14 +537,15 @@ def test_screener_legend_explains_overview_then_optional_details(
         "model-only historical P50",
         "💰 Fwd P/E",
         "💎 ROCE / 💎 EBIT %",
+        "🚀 Growth",
         "(P35, P65] no fill",
         "💎 Deep Pullback (<10%)",
         "🔥 Overextended (≥90%)",
         "⏱️ Valuation Class — SMA200",
         "⏱️ Tactical Class — 50-session Z-score",
-        "🥶 Oversold (z ≤ -2)",
-        "🌋 Overbought (z ≥ 2)",
-        "🏢 Market Cap",
+        "💎 Oversold (z ≤ -2)",
+        "🔥 Overbought (z ≥ 2)",
+        "💶 Market Cap (EUR)",
         "💸 Payout",
         "💧 Cash Conv.",
         "🏰 Debt/EBIT",
@@ -557,23 +559,23 @@ def test_screener_selected_details_follow_tickers_across_filter_changes(
 ) -> None:
     at = run_page("pages/03_Stock_Screener.py")
     comparison = at.dataframe[1]
-    assert comparison.value["tactical_badge"].notna().all()
+    assert "tactical_badge" not in comparison.value.columns
     chosen_row = comparison.value["name"].tolist().index("Negative Metrics Corp")
     select_dataframe_rows(at, comparison, [chosen_row])
 
     details = at.dataframe[2].value
     assert details.columns.tolist() == [
         "ticker",
-        "market_cap_native",
-        "market_cap_eur",
+        "market_cap_EUR",
+        "tactical_badge",
         "total_payout_ratio",
         "cash_conversion_ratio",
         "net_debt_to_ebit",
         "close_30d",
     ]
     assert details["ticker"].tolist() == ["Z_NEGATIVE"]
-    assert details["market_cap_native"].tolist() == ["4,100.00 AUD"]
-    assert details["market_cap_eur"].tolist() == ["N/A"]
+    assert pd.isna(details["market_cap_EUR"].item())
+    assert details["tactical_badge"].notna().all()
     assert len(details["close_30d"].iloc[0]) == 30
     assert pd.isna(details["close_30d"].iloc[0]).all()
     assert len(at.get("plotly_chart")) >= 4
@@ -733,7 +735,7 @@ def test_llm_context_exports_numeric_metrics_and_nulls(mock_app_data: AppHarness
     assert "currency" not in timing["columns"]
     assert isinstance(timing["data"][0][timing["columns"].index("close")], float)
     assert isinstance(timing["data"][0][timing["columns"].index("sma200_percentile")], float)
-    assert timing["data"][0][timing["columns"].index("valuation_class")] == "🎈 Extended"
+    assert timing["data"][0][timing["columns"].index("valuation_class")] == "⚡ Extended"
     valuation = payload["valuations"]
     assert "currency" not in valuation["columns"]
     assert isinstance(valuation["data"][0][valuation["columns"].index("close")], float)

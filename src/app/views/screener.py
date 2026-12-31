@@ -6,7 +6,7 @@ Timing badges use the same classes as the Entry overview.
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import pandas as pd
 import plotly.express as px
@@ -26,7 +26,6 @@ from src.app.views.colors import (
     SCREENER_VALUATION_COLORS,
     Colors,
 )
-from src.app.views.common import format_market_cap
 from src.app.views.constants import get_valid_portfolios
 from src.app.views.tables import key_to_selected_tickers, prepare_ticker_selection
 
@@ -257,7 +256,8 @@ def render_screener_legend() -> None:
             "the trailing baseline P/E.\n"
             "- **💰 FCF %:** current free-cash-flow yield in percent; higher is greener.\n"
             "- **💎 ROCE / 💎 EBIT %:** profitability percentages from the latest fundamental "
-            "report; blank when unavailable or non-finite."
+            "report; blank when unavailable or non-finite.\n"
+            "- **🚀 Growth:** latest reported revenue growth in percent."
         )
         st.markdown(
             "**Valuation colors:** P/E uses <= P20 strong green, (P20, P35] soft green, "
@@ -269,16 +269,16 @@ def render_screener_legend() -> None:
             "Valuation class is the three-year percentile of local-price distance to SMA200; "
             "lower percentiles indicate deeper pullbacks. — = unavailable."
         )
+
+        st.markdown("**Optional details — select comparison rows**")
         st.markdown(f"**⏱️ Tactical Class — 50-session Z-score:** {tactical_classes}")
         st.caption(
             "Tactical class compares the local close with its 50-session mean in standard "
             "deviations (z). — = unavailable."
         )
-
-        st.markdown("**Optional details — select comparison rows**")
         st.markdown(
-            "- **🏢 Market Cap:** latest close times diluted shares, shown in native currency "
-            "and strict EUR; N/A when unavailable.\n"
+            "- **💶 Market Cap (EUR):** latest close times diluted shares in strict EUR, "
+            "shown compactly while retaining numeric sorting; blank when unavailable.\n"
             "- **💸 Payout:** dividends plus buybacks as a percentage of free cash flow; red "
             "above 100%, blank when FCF is missing or non-positive.\n"
             "- **💧 Cash Conv.:** free cash flow divided by net income; red below 80%, green at "
@@ -304,8 +304,8 @@ def render_stats_table(df_prices_latest: pl.DataFrame) -> list[str]:
         "fcf_yield",
         "roce",
         "ebit_margin",
+        "revenue_growth",
         "valuation_badge",
-        "tactical_badge",
     ]
     if df_prices_latest["close_fx_reason"].is_not_null().any():
         columns.insert(2, "close_fx_reason")
@@ -315,11 +315,6 @@ def render_stats_table(df_prices_latest: pl.DataFrame) -> list[str]:
         .str.split(" ")
         .list.first()
         .alias("valuation_badge"),
-        pl.col("z_score")
-        .map_elements(classify_z_score, return_dtype=pl.String, skip_nulls=False)
-        .str.split(" ")
-        .list.first()
-        .alias("tactical_badge"),
     )
     style_columns = ["pe_status", "fcf_status"]
     for prefix in ("pe", "fcf"):
@@ -347,7 +342,6 @@ def render_stats_table(df_prices_latest: pl.DataFrame) -> list[str]:
     for value_column, cell_styles in styles.items():
         styler = styler.apply(lambda _, cell_styles=cell_styles: cell_styles, subset=[value_column])
     valuation_legend = " · ".join(f"{icon} {label}" for _, icon, label in VALUATION_CLASSES)
-    tactical_legend = " · ".join(f"{icon} {label}" for _, icon, label in TACTICAL_CLASSES)
     st.dataframe(
         styler,
         hide_index=True,
@@ -369,15 +363,11 @@ def render_stats_table(df_prices_latest: pl.DataFrame) -> list[str]:
             "fcf_yield": st.column_config.NumberColumn("💰 FCF %", format="%.1f%%"),
             "roce": st.column_config.NumberColumn("💎 ROCE", format="%.1f%%"),
             "ebit_margin": st.column_config.NumberColumn("💎 EBIT %", format="%.1f%%"),
+            "revenue_growth": st.column_config.NumberColumn("🚀 Growth", format="%.1f%%"),
             "valuation_badge": st.column_config.TextColumn(
                 "⏱️ Valuation Class",
                 width="small",
                 help=f"SMA200 timing: {valuation_legend}",
-            ),
-            "tactical_badge": st.column_config.TextColumn(
-                "⏱️ Tactical Class",
-                width="small",
-                help=f"50-session Z-score: {tactical_legend}",
             ),
         },
     )
@@ -390,19 +380,11 @@ def render_stats_table(df_prices_latest: pl.DataFrame) -> list[str]:
     return key_to_selected_tickers(selection_key, tickers)
 
 
-def _format_native_market_cap(row: dict[str, Any]) -> str:
-    return format_market_cap(row["market_cap"], row["currency"])
-
-
-def _format_eur_market_cap(value: float | None) -> str:
-    return format_market_cap(value, "EUR")
-
-
 def render_selected_details(rows: pl.DataFrame) -> None:
     columns = [
         "ticker",
-        "market_cap_native",
-        "market_cap_eur",
+        "market_cap_EUR",
+        "tactical_badge",
         "total_payout_ratio",
         "cash_conversion_ratio",
         "net_debt_to_ebit",
@@ -410,12 +392,11 @@ def render_selected_details(rows: pl.DataFrame) -> None:
     ]
     display = (
         rows.with_columns(
-            pl.struct("market_cap", "currency")
-            .map_elements(_format_native_market_cap, return_dtype=pl.String)
-            .alias("market_cap_native"),
-            pl.col("market_cap_EUR")
-            .map_elements(_format_eur_market_cap, return_dtype=pl.String, skip_nulls=False)
-            .alias("market_cap_eur"),
+            pl.col("z_score")
+            .map_elements(classify_z_score, return_dtype=pl.String, skip_nulls=False)
+            .str.split(" ")
+            .list.first()
+            .alias("tactical_badge"),
         )
         .select(columns)
         .to_pandas()
@@ -425,17 +406,22 @@ def render_selected_details(rows: pl.DataFrame) -> None:
     ).apply(
         lambda values: values.map(color_cash_conversion_warning), subset=["cash_conversion_ratio"]
     )
+    tactical_legend = " · ".join(f"{icon} {label}" for _, icon, label in TACTICAL_CLASSES)
     st.dataframe(
         styler,
         hide_index=True,
         column_order=columns,
         column_config={
             "ticker": st.column_config.TextColumn("Ticker"),
-            "market_cap_native": st.column_config.TextColumn(
-                "🏢 Market Cap (native)", help="Latest close times diluted average shares."
+            "market_cap_EUR": st.column_config.NumberColumn(
+                "💶 Market Cap (EUR)",
+                format="compact",
+                help="Latest close times diluted average shares; strict EUR conversion.",
             ),
-            "market_cap_eur": st.column_config.TextColumn(
-                "🏢 Market Cap (EUR)", help="Strict EUR conversion; N/A when unavailable."
+            "tactical_badge": st.column_config.TextColumn(
+                "⏱️ Tactical Class",
+                width="small",
+                help=f"50-session Z-score: {tactical_legend}",
             ),
             "close_30d": st.column_config.LineChartColumn(
                 "📈 30d (€)", width="medium", color="auto"
