@@ -123,9 +123,11 @@ If more context is necessary, read the changed files and search for callers or c
 
 ## Review Lenses
 
+Correctness and simplicity/readability are co-equal mandates; do not trade one for the other.
+
 1. **Correctness & Contracts:** Find real bugs, broken invariants, swallowed errors, and missing behavioral tests for changed logic.
-2. **Consolidation & Boundary Leaks:** Look for duplicated logic, architecture or layer-boundary violations defined in `AGENTS.md` or `docs/structure.md`, read paths instantiating write stacks, dead/single-use abstractions, unnecessary parallel paths, or spikes/unnecessary dependencies.
-3. **Test Hygiene:** Check for tests without meaningful assertions, leaked filesystem or external state, over-mocking, and unnecessary shared test fixtures.
+2. **Simplicity / Readability:** Actively flag unnecessary classes or wrappers, single-implementation registries, fragmented helper chains where a linear loop suffices, duplicated domain catalogs, and brittle white-box mock tests. For real bugs or edge cases, propose the smallest, flattest change and explicitly identify code to delete or consolidate rather than layering on wrappers or defensive ceremony.
+3. **Boundaries & Test Hygiene:** Check for architecture or layer-boundary violations defined in `AGENTS.md` or `docs/structure.md`, read paths instantiating write stacks, unnecessary parallel paths, spikes/dependencies, tests without meaningful assertions, leaked filesystem or external state, over-mocking, and unnecessary shared fixtures.
 
 ## Output
 

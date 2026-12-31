@@ -7,6 +7,14 @@ generic rules.
 Project overview, tech stack, and layout live in [README.md](README.md) — do not duplicate
 that content here.
 
+## Core Design Maxims
+
+After correctness and data integrity, apply this decision hierarchy:
+
+1. **Understandability (Verständlichkeit):** Favor linear top-to-bottom control flow over fragmented private-helper chains or multi-phase state tuples. Document *why* non-obvious domain or library quirks exist (legacy package aliases such as `fitz`, inverted PDF stream orders, accounting sign conventions).
+2. **Simplicity (Einfachheit):** Prefer plain functions and flat Pydantic models over class hierarchies, CLI `Options` wrappers, or registries with one implementation. Do not build speculative abstractions for hypothetical use cases.
+3. **Extensibility via Data-Centricity (Erweiterbarkeit):** Centralize domain catalogs and field rules (financial primitives, schemas, validation) in one declarative table/mapping instead of scattering parallel lists, sets, and schemas across modules.
+
 ## AI Collaboration & Git Rules
 
 - **Directness:** Skip pleasantries and apologies. Jump straight into the solution.
@@ -17,6 +25,9 @@ that content here.
   - Use **Conventional Commits** (`feat:`, `fix:`, `chore:`, `docs:`, `refactor:`, `test:`).
   - **Never commit directly to `main`** (including plan files in `docs/work/plans/`). Always branch from fresh `origin/main` with `just new-branch <type>/<nr>-<slug>` (the recipe fetches, creates, and pushes the branch via `devkit`).
   - **Stay on the existing branch** for PR review feedback and follow-up fixes.
+  - **Clean baseline:** Isolate `.gitignore` and local workspace/config exclusions in a clean commit before feature work.
+  - **Stepwise checkpoints:** Commit (and push when appropriate) in small, logical checkpoints after each green stage (`uv run just verify` + real-data smoke check), not as giant multi-stage diffs.
+  - **Pre-PR subtraction:** Before finalizing a PR, run a deliberate subtraction/readability pass on every touched module `> 250` LOC to collapse debugging scaffolding.
   - Push commits upstream.
   - Stage files explicitly (`git add <file>`) — never `git add .` or `git add -A`.
 - **Verify before finishing:** Run `uv run just verify` after code changes and fix all failures before handing over or opening a PR.
@@ -39,8 +50,9 @@ that content here.
 ### 4. Code Quality & Anti-Creep
 - **Typing:** Strict type hints everywhere (`mypy --strict`). Keep type-only cross-layer imports under `if TYPE_CHECKING:`.
 - **Docstrings (Boy-Scout Rule):** Short docstrings stating only *why* and non-obvious invariants (never restate types). Add/update a 3–5 line module docstring only when already touching a non-trivial file.
-- **KISS, YAGNI & Subtraction First:** Before adding code, search existing modules to reuse or simplify an existing path. Prefer deleting or consolidating code over adding wrappers, flags, or parallel abstractions. Avoid defensive try/catch blocks that swallow errors.
-- **Minimal, Isolated Tests:** Test observable behavior, not private internals. Use `tmp_path` with explicit assertions — never read/write real repo data paths. Keep test-specific helpers local; do not dump single-test fixtures into `tests/conftest.py`.
+- **Subtraction First:** Before adding code, search existing modules to reuse or simplify an existing path. Prefer deleting or consolidating code over adding wrappers, flags, or parallel abstractions. Avoid defensive `try`/`except` blocks that swallow errors.
+- **Behavioral Tests:** Target domain invariants, data contracts, and edge-case transformations. Never write white-box tests that `monkeypatch` multiple private `_helpers` or assert internal thread IDs; mock external I/O only at the outermost transport boundary (for example, an HTTP client wrapper). Use opt-in real-data golden benchmarks (`just test-golden` / `just test-golden-live`) for external document/LLM pipelines instead of synthetic layout generators.
+- **Hermetic, Isolated Tests:** Use `tmp_path` with explicit assertions — never read/write real repo data paths. Tests creating synthetic `AppSettings` or `config.yaml` must isolate *all* data directories, including Git-tracked `curated_dir` alongside `base_dir`. Keep test-specific helpers local; do not dump single-test fixtures into `tests/conftest.py`.
 - **Documentation:** Keep overview/setup in [README.md](README.md) and living architecture docs in `docs/` (`docs/README.md`).
 
 For optional Streamlit MVC conventions, follow `.opencode/skills/streamlit-mvc/SKILL.md`.
