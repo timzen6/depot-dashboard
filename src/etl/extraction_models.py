@@ -17,6 +17,13 @@ from src.core.curated_models import CURATED_PRIMITIVES, CuratedAnnualReport, nor
 
 ReportKind = Literal["annual_report", "multi_year_summary"]
 OUTFLOWS = {"capital_expenditure", "cash_dividends_paid", "repurchase_of_capital_stock"}
+UNSIGNED_MAGNITUDES = {
+    "total_assets",
+    "total_current_liabilities",
+    "total_debt",
+    "cash_and_equivalents",
+    "diluted_average_shares",
+}
 NON_CONTROLLING = r"\b(non[- ]controlling|minority interests?|nci)\b"
 EXCLUDED_LABELS = {
     "ebit": r"\b(core|adjusted|underlying|non[- ]gaap)\b",
@@ -89,7 +96,7 @@ class ReportExtraction(BaseModel):
             raw = getattr(self, name)
             yield name, raw if isinstance(raw, list) else ([raw] if raw is not None else [])
 
-    def _total(self, cells: list[EvidenceCell]) -> float | None:
+    def _total(self, name: str, cells: list[EvidenceCell]) -> float | None:
         if not cells:
             return None
         total = sum(
@@ -98,6 +105,8 @@ class ReportExtraction(BaseModel):
             * cell.table_sign
             for cell in cells
         )
+        if name in UNSIGNED_MAGNITUDES and name != "total_debt":
+            total = abs(total)
         return 0.0 if total == 0 else total
 
     @model_validator(mode="after")
@@ -119,7 +128,7 @@ class ReportExtraction(BaseModel):
                 excluded = EXCLUDED_LABELS.get(name)
                 if excluded and re.search(excluded, label, re.I):
                     raise ValueError(f"{name}: excluded line item {label!r}")
-            total = self._total(cells)
+            total = self._total(name, cells)
             if total is None:
                 continue
             if not isfinite(total):
@@ -131,12 +140,18 @@ class ReportExtraction(BaseModel):
         return self
 
     def to_curated_report(self) -> CuratedAnnualReport:
+        totals: dict[str, float | None] = {}
+        for name, cells in self.cells():
+            total = self._total(name, cells)
+            if name in UNSIGNED_MAGNITUDES and name != "total_debt" and total is not None:
+                total = abs(total)
+            totals[name] = total
         return CuratedAnnualReport(
             report_date=self.report_date,
             currency=self.currency,
             verified=False,
             available_from=None,
-            **{name: self._total(cells) for name, cells in self.cells()},
+            **totals,
         )
 
 

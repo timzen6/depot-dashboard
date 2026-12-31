@@ -80,11 +80,6 @@ def _default_extract_profiles() -> dict[str, ExtractProfile]:
             model="mistral-5-0-flash",
             reasoning_effort="low",
         ),
-        "requesty": ExtractProfile(
-            base_url="https://router.requesty.ai/v1",
-            api_key_env="REQUESTY_API_KEY",
-            model="google/gemini-2.5-flash",
-        ),
     }
 
 

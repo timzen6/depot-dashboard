@@ -55,7 +55,7 @@ def _wire_schema(value: Any) -> Any:
 def _openai_client(base_url: str, api_key: str) -> Any:
     from openai import OpenAI
 
-    return OpenAI(api_key=api_key, base_url=base_url)
+    return OpenAI(api_key=api_key, base_url=base_url, timeout=120.0, max_retries=1)
 
 
 def request_json(

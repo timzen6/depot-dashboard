@@ -1,8 +1,8 @@
 """Text-first, concurrent Bronze evidence extraction from persisted slices."""
 
 import base64
+import concurrent.futures
 import re
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Literal
 
@@ -73,7 +73,13 @@ def _is_current(manifest: SliceManifest, pdf: Path, evidence: Path, force_vision
         return False
     try:
         existing = EvidenceFile.model_validate_json(evidence.read_text(encoding="utf-8"))
-    except ValueError:
+    except ValueError as error:
+        logger.warning(
+            "[{} {}] Re-extracting invalid/outdated evidence: {}",
+            manifest.ticker,
+            manifest.fy,
+            error,
+        )
         return False
     fields = set(SliceLink.model_fields)
     if existing.model_dump(include=fields) != manifest.model_dump(include=fields):
@@ -127,8 +133,14 @@ Use header unit_multiplier and per-cell overrides. Identify column currency and 
 Use consolidated accounting-standard figures and parent net income.
 Exclude non-GAAP, standalone/parent-only, NCI, and convenience-FX columns.
 total_debt and capital_expenditure are lists of 1-3 printed component rows.
-Include diluted average shares across economic share classes only when explicitly reported.
+Use diluted weighted-average shares across economic share classes. If and only if the issuer has
+zero dilutive securities (for example J-GAAP filings stating diluted EPS is omitted because no
+dilutive shares exist), use the weighted-average basic share count for the period. Never use
+period-end balance-sheet share counts.
 For diluted_average_shares, use column_currency=SHARES and any thousand/million share override.
+For total_assets, total_current_liabilities, total_debt, cash_and_equivalents, and
+diluted_average_shares, always use table_sign=1, even if a net-assets balance sheet prints
+liabilities in parentheses; those parentheses still represent positive liability magnitudes.
 Capex includes only PP&E/intangible purchases, never acquisitions.
 For capital_expenditure, cash_dividends_paid, and repurchase_of_capital_stock cash outflows,
 always use table_sign=-1, even when printed unsigned in multi-year summary tables.
@@ -143,6 +155,8 @@ def extract_slice(
     profile: ResolvedExtractProfile,
     expected_currency: str,
     force_vision: bool,
+    index: int,
+    total: int,
 ) -> Path:
     base = _base_path(manifest_path)
     pdf = base.with_suffix(".pdf")
@@ -153,6 +167,14 @@ def extract_slice(
         if sha256_file(pdf) != manifest.slice_sha256:
             raise ValueError(f"Slice PDF does not match its manifest: {pdf}; rerun slice-report")
         content, actual_mode = page_inputs(pdf, manifest, force_vision)
+        logger.info(
+            "[{}/{}] [{} {}] Starting extraction ({} pages)...",
+            index,
+            total,
+            manifest.ticker,
+            manifest.fy,
+            len(manifest.page_map),
+        )
         extraction = request_json(profile, PROMPT, content, ExtractionBatch)
         evidence = EvidenceFile(
             ticker=manifest.ticker,
@@ -225,9 +247,41 @@ def extract_reports(settings: AppSettings, options: ExtractOptions) -> list[Path
     if not pending:
         return []
     resolved = resolve_extract_profile(settings.extract, options.profile, options.model)
-    with ThreadPoolExecutor(max_workers=options.workers) as pool:
-        futures = [
-            pool.submit(extract_slice, path, manifest, resolved, expected, options.force_vision)
-            for path, manifest, expected in pending
-        ]
-        return [future.result() for future in futures]
+    total = len(pending)
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=options.workers)
+    results: list[Path] = []
+    try:
+        future_to_meta = {
+            pool.submit(
+                extract_slice,
+                path,
+                manifest,
+                resolved,
+                expected,
+                options.force_vision,
+                index,
+                total,
+            ): manifest
+            for index, (path, manifest, expected) in enumerate(pending, start=1)
+        }
+        for done, future in enumerate(concurrent.futures.as_completed(future_to_meta), start=1):
+            result = future.result()
+            results.append(result)
+            manifest = future_to_meta[future]
+            logger.info(
+                "[{}/{}] [{} {}] Finished: {}",
+                done,
+                total,
+                manifest.ticker,
+                manifest.fy,
+                result,
+            )
+    except KeyboardInterrupt:
+        pool.shutdown(wait=False, cancel_futures=True)
+        raise
+    except Exception:
+        pool.shutdown()
+        raise
+    else:
+        pool.shutdown()
+    return results

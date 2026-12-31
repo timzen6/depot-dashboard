@@ -46,12 +46,14 @@ def test_normalization(count: int) -> None:
             total_debt=[cell(2)] * count,
             capital_expenditure=[cell(3, table_sign=-1)] * count,
             diluted_average_shares=cell(4, column_currency="SHARES", unit_multiplier_override=1e6),
+            total_current_liabilities=cell(6, table_sign=-1),
             total_equity=cell(5, table_sign=-1),
         ),
         report(2021, revenue=None),
     ).to_curated_reports()
     assert row.revenue == 10000 and row.total_debt == 2000 * count
     assert row.capital_expenditure == -3000 * count
+    assert row.total_current_liabilities == 6000
     assert (row.diluted_average_shares, row.total_equity, row.verified) == (4e6, -5000, False)
 
 
@@ -166,15 +168,14 @@ def test_incremental_ledger(tmp_path: Path, overwrite: bool) -> None:
 def test_dotenv_credentials(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MISTRAL_API_KEY", "parent")
     monkeypatch.setenv("OPENAI_API_KEY", "fallback")
-    monkeypatch.delenv("REQUESTY_API_KEY", raising=False)
     path = tmp_path / ".env"
-    path.write_text('export MISTRAL_API_KEY="file#key" # comment\nREQUESTY_API_KEY=router\n')
+    path.write_text('export MISTRAL_API_KEY="file#key" # comment\n')
     before = dict(os.environ)
     profile = resolve_extract_profile(ExtractSettings(), env_path=path)
     assert profile.api_key == SecretStr("file#key") and profile.reasoning_effort == "low"
     assert "file#key" not in profile.model_dump_json()
-    router = resolve_extract_profile(ExtractSettings(), "requesty", env_path=path)
-    assert router.api_key == SecretStr("router")
+    with pytest.raises(ValueError, match="Unknown extract profile: 'requesty'"):
+        resolve_extract_profile(ExtractSettings(), "requesty", env_path=path)
     assert dict(os.environ) == before
     path.write_text("OPENAI_API_KEY=fallback\n")
     with pytest.raises(ValueError, match="MISTRAL_API_KEY"):
