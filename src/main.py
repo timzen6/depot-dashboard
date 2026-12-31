@@ -82,6 +82,7 @@ def cmd_slice_report(args: argparse.Namespace) -> None:
     selected = normalize_ticker(args.ticker) if args.ticker else None
     paths = [args.pdf] if args.pdf else sorted(settings.raw_reports_dir.glob("*/*.pdf"))
     jobs: list[tuple[Path, str, int, str]] = []
+    seen: set[tuple[str, int, str]] = set()
     failed = False
     for path in paths:
         try:
@@ -91,6 +92,11 @@ def cmd_slice_report(args: argparse.Namespace) -> None:
             failed = True
             continue
         if args.fy is None or fy == args.fy:
+            target = (ticker, fy, meta_kind)
+            if target in seen:
+                logger.warning("REVIEW: duplicate raw PDFs for {} {} ({})", ticker, fy, meta_kind)
+                continue
+            seen.add(target)
             jobs.append((path, ticker, fy, meta_kind))
     if args.pages and len(jobs) != 1:
         raise ValueError("--pages requires exactly one matching report")

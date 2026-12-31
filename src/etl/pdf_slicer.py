@@ -1,6 +1,7 @@
 """Visual PDF page index, LLM page routing, and atomic statement slicing."""
 
 import re
+from datetime import date
 from pathlib import Path
 from typing import Any, Literal
 
@@ -69,10 +70,14 @@ def parse_pages(ranges: str) -> list[int]:
 
 def report_metadata(path: Path, ticker: str | None = None) -> tuple[str, int, ReportKind]:
     normalized = normalize_ticker(ticker or path.parent.name)
-    match = re.search(r"(?:19|20)\d{2}", path.stem)
+    matches = [
+        year
+        for year in re.findall(r"(?<!\d)(?:19|20)\d{2}(?!\d)", path.stem)
+        if 1990 <= int(year) <= date.today().year + 1
+    ]
     short = re.fullmatch(r"fb(\d{2})e", path.stem, re.IGNORECASE)
-    if match:
-        fy = int(match.group())
+    if matches:
+        fy = int(matches[-1])
     elif short:
         year = int(short.group(1))
         fy = year + (1900 if year >= 90 else 2000)
@@ -138,11 +143,17 @@ def slice_report(
                 selected_pages = sorted(
                     {page for role in selection.model_dump().values() for page in role}
                 )
-                if kind == "annual_report" and not all(
-                    getattr(selection, role)
-                    for role in ("income_statement", "balance_sheet", "cash_flow")
-                ):
-                    raise ValueError("Router omitted a required consolidated statement")
+                if kind == "annual_report":
+                    missing = [
+                        role
+                        for role in ("income_statement", "balance_sheet", "cash_flow")
+                        if not getattr(selection, role)
+                    ]
+                    if missing:
+                        raise ValueError(
+                            f"Router found no {', '.join(missing)} "
+                            "(excerpt PDF? Use full financial report or --pages)"
+                        )
             if (
                 not selected_pages
                 or len(selected_pages) > 12

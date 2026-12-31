@@ -57,7 +57,11 @@ def resolve_extract_profile(
     if not api_key:
         raise ValueError(f"Set {profile.api_key_env} in {env_path} before extraction")
     return ResolvedExtractProfile(
-        name=selected, base_url=profile.base_url, model=model or profile.model, api_key=api_key
+        name=selected,
+        base_url=profile.base_url,
+        model=model or profile.model,
+        api_key=api_key,
+        reasoning_effort=profile.reasoning_effort,
     )
 
 
@@ -81,10 +85,8 @@ def request_json(
     profile: ResolvedExtractProfile, instructions: str, content: Any, schema: type[ModelT]
 ) -> ModelT:
     """Call one OpenAI-compatible strict-JSON endpoint and validate its response."""
-    from openai import BadRequestError
-
     client = _openai_client(profile.base_url, profile.api_key)
-    kwargs = dict(
+    kwargs: dict[str, Any] = dict(
         model=profile.model,
         messages=[
             {"role": "system", "content": instructions},
@@ -99,12 +101,9 @@ def request_json(
             },
         },
     )
-    try:
-        response = client.chat.completions.create(**kwargs, temperature=0)
-    except BadRequestError as error:
-        if "temperature is controlled by reasoning_effort" not in str(error):
-            raise
-        response = client.chat.completions.create(**kwargs)
+    if profile.reasoning_effort is not None:
+        kwargs["reasoning_effort"] = profile.reasoning_effort
+    response = client.chat.completions.create(**kwargs)
     raw = response.choices[0].message.content
     if isinstance(raw, list):
         raw = "".join(

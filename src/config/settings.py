@@ -4,7 +4,7 @@ Centralizes all application settings and ticker universe definitions.
 """
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from loguru import logger
@@ -31,6 +31,7 @@ class ExtractProfile(BaseModel):
     base_url: str
     api_key_env: str
     model: str
+    reasoning_effort: Literal["low", "medium", "high", "max"] | None = None
 
 
 class ResolvedExtractProfile(BaseModel):
@@ -40,6 +41,7 @@ class ResolvedExtractProfile(BaseModel):
     base_url: str
     model: str
     api_key: str = Field(repr=False)
+    reasoning_effort: Literal["low", "medium", "high", "max"] | None = None
 
 
 def _default_extract_profiles() -> dict[str, ExtractProfile]:
@@ -48,6 +50,7 @@ def _default_extract_profiles() -> dict[str, ExtractProfile]:
             base_url="https://api.mistral.ai/v1",
             api_key_env="MISTRAL_API_KEY",
             model="mistral-5-0-flash",
+            reasoning_effort="low",
         ),
         "requesty": ExtractProfile(
             base_url="https://router.requesty.ai/v1",

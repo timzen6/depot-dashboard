@@ -10,7 +10,6 @@ from zipfile import ZipFile
 import polars as pl
 import pymupdf
 import pytest
-from openai import BadRequestError
 
 from src.config.settings import AppSettings, ExtractSettings, ResolvedExtractProfile
 from src.core.curated_models import CURATED_PRIMITIVES, promote_curated_reports
@@ -18,7 +17,7 @@ from src.core.report_extraction_models import PageSelection, SliceManifest
 from src.etl import llm_client
 from src.etl.curated_builder import build_curated_ticker
 from src.etl.llm_client import resolve_extract_profile, sha256_file
-from src.etl.pdf_slicer import parse_pages, slice_is_current, slice_report
+from src.etl.pdf_slicer import parse_pages, report_metadata, slice_is_current, slice_report
 from src.etl.report_extractor import infer_currency, page_inputs
 from src.etl.snapshot import make_curated_snapshot
 
@@ -132,6 +131,18 @@ def test_guard_rejections_skip_only_invalid_year(tmp_path: Path, field: str, val
     assert [report.report_date.year for report in filing.reports] == [2020]
 
 
+@pytest.mark.parametrize(
+    ("filename", "expected"),
+    [
+        ("220308-Symrise-Report-2021.pdf", 2021),
+        ("190314-Report-2018.pdf", 2018),
+        ("200310-Report-2019.pdf", 2019),
+    ],
+)
+def test_report_metadata_uses_trailing_report_year(filename: str, expected: int) -> None:
+    assert report_metadata(Path(filename), "TEST")[1] == expected
+
+
 def test_dotenv_profile_isolation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MISTRAL_API_KEY", "parent")
     monkeypatch.setenv("OPENAI_API_KEY", "wrong-fallback")
@@ -141,7 +152,11 @@ def test_dotenv_profile_isolation(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         encoding="utf-8",
     )
     profile = resolve_extract_profile(ExtractSettings(), model="override", env_path=env)
-    assert (profile.api_key, profile.model) == ("file#key", "override")
+    assert (profile.api_key, profile.model, profile.reasoning_effort) == (
+        "file#key",
+        "override",
+        "low",
+    )
     assert "file#key" not in repr(profile)
     assert os.environ["MISTRAL_API_KEY"] == "parent"
     requesty = resolve_extract_profile(ExtractSettings(), name="requesty", env_path=env)
@@ -216,28 +231,25 @@ def test_page_inputs_reports_actual_mode(tmp_path: Path) -> None:
     assert page_inputs(pdf, manifest, True)[1] == "vision"
 
 
-def test_client_reuse_and_temperature_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
-    error = BadRequestError.__new__(BadRequestError)
-    Exception.__init__(error, "temperature is controlled by reasoning_effort")
+def test_client_reuse_and_reasoning_effort(monkeypatch: pytest.MonkeyPatch) -> None:
     content = PageSelection(**dict.fromkeys(PageSelection.model_fields, [])).model_dump_json()
     payload = MagicMock()
     payload.choices[0].message.content = content
     client = MagicMock()
-    client.chat.completions.create.side_effect = [error, payload, error, payload]
+    client.chat.completions.create.return_value = payload
     factory = MagicMock(return_value=client)
     monkeypatch.setattr("openai.OpenAI", factory)
     llm_client._openai_client.cache_clear()
     try:
         llm_client.request_json(_PROFILE, "", "", PageSelection)
         llm_client.request_json(_PROFILE, "", "", PageSelection)
+        reasoning = _PROFILE.model_copy(update={"reasoning_effort": "low"})
+        llm_client.request_json(reasoning, "", "", PageSelection)
         assert factory.call_count == 1
         calls = client.chat.completions.create.call_args_list
-        assert [call.kwargs.get("temperature") for call in calls] == [0, None, 0, None]
-        other = BadRequestError.__new__(BadRequestError)
-        Exception.__init__(other, "other")
-        client.chat.completions.create.side_effect = other
-        with pytest.raises(BadRequestError, match="other"):
-            llm_client.request_json(_PROFILE, "", "", PageSelection)
+        assert all("temperature" not in call.kwargs for call in calls)
+        assert all("reasoning_effort" not in call.kwargs for call in calls[:2])
+        assert calls[2].kwargs["reasoning_effort"] == "low"
     finally:
         llm_client._openai_client.cache_clear()
 
