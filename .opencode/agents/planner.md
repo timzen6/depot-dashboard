@@ -1,7 +1,7 @@
 ---
 description: Architecture planner & codebase auditor with write access strictly scoped to docs/work/plans/ and docs/work/audits/
 mode: primary
-model: requesty/gpt-6.2-sol@eu
+model: requesty/gpt-6.2-sol@eu#medium
 permissions:
   - action: task
     resource: "reviewer"

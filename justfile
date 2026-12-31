@@ -27,9 +27,13 @@ verify: check test
 test *args:
     uv run pytest -q --tb=short {{args}}
 
-# Check local report extraction artifacts without network calls
+# Rebuild the saved golden reports without network calls
 test-golden:
     uv run pytest -q -rs -m golden tests/test_extract_golden.py
+
+# Slice and extract the golden PDFs with the configured LLM provider
+test-golden-live:
+    uv run --extra extract pytest -q -rs -m golden_live tests/test_extract_golden.py
 
 # --- Project-specific recipes (do not backport to py-project-template) ---
 

@@ -87,8 +87,11 @@ module = [
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
-addopts = '-m "not golden"'
-markers = ["golden: validates locally extracted annual report artifacts"]
+addopts = '-m "not golden and not golden_live"'
+markers = [
+    "golden: rebuilds and compares the saved golden report evidence offline",
+    "golden_live: slices and extracts the golden PDFs with a live LLM provider",
+]
 testpaths = ["tests"]
 python_files = "test_*.py"
 python_functions = "test_*"

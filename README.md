@@ -175,7 +175,14 @@ just verify-curated V --years 2024 2025 2026
 Inspect slices and evidence under `data/report_slices/`. `build-curated` merges evidence into the
 existing ledger offline. It preserves conflicting verified values unless you pass `--overwrite`;
 backfilled or replaced values go back for review. `verify-curated` promotes all unverified years
-when `--years` is omitted. `just test-golden` checks the available local evidence for the benchmark cohort.
+when `--years` is omitted.
+
+#### Golden report curation
+Place benchmark PDFs in `data/golden_reports/raw/<TICKER>/`.
+Run `just slice-report --golden` and `just extract-report --golden` to populate `data/golden_reports/slices/`.
+Run `just build-curated --golden` to create `data/golden_reports/expected/<TICKER>.json`.
+Review all 13 values per year against the PDFs, then run `just verify-curated --golden <TICKER>`.
+Run `just test-golden` to rebuild offline or `just test-golden-live` to re-extract with the configured LLM.
 
 ## 🛠 Quality Assurance
 

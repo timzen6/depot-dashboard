@@ -226,6 +226,7 @@ playground
 .aider*
 
 config/portfolios/*
+!config/portfolios/portfolios_example.yaml
 
 # macOS
 .DS_Store

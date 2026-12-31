@@ -103,6 +103,7 @@ class AppSettings(BaseModel):
     curated_dir: Path = Field(default=Path("data/curated/annual"))
     raw_reports_dir: Path = Field(default=Path("data/raw/reports"))
     report_slices_dir: Path = Field(default=Path("data/report_slices"))
+    golden_reports_dir: Path = Field(default=Path("data/golden_reports"))
     extract: ExtractSettings = Field(default_factory=ExtractSettings)
     initial_price_start_date: str = Field(default="2021-01-01")
 

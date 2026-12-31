@@ -11,12 +11,17 @@ from src.data_mgmt.archiver import DataArchiver
 
 
 def make_curated_snapshot(
-    curated_annual_dir: Path, report_slices_dir: Path, archive_dir: Path
+    curated_annual_dir: Path,
+    report_slices_dir: Path,
+    archive_dir: Path,
+    *,
+    golden_reports_dir: Path = Path("data/golden_reports"),
 ) -> Path | None:
-    """Archive curated JSON and sliced PDFs/evidence in one atomic ZIP."""
+    """Archive curated JSON, sliced PDFs/evidence, and the golden bundle in one atomic ZIP."""
     sources = (
         (curated_annual_dir, Path("data/curated/annual")),
         (report_slices_dir, Path("data/report_slices")),
+        (golden_reports_dir, Path("data/golden_reports")),
     )
     files = [
         (path, archive_root / path.relative_to(source))
@@ -65,6 +70,7 @@ def make_snapshot(data_type: str | None = None) -> None:
             config.settings.curated_dir,
             config.settings.report_slices_dir,
             config.settings.archive_dir,
+            golden_reports_dir=config.settings.golden_reports_dir,
         )
         if curated_snapshot:
             logger.success(f"Created curated reports snapshot: {curated_snapshot}")

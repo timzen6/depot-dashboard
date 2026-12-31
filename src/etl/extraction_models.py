@@ -9,7 +9,7 @@ from collections.abc import Iterator
 from datetime import date
 from math import isfinite
 from pathlib import Path
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -52,9 +52,10 @@ class EvidenceCell(BaseModel):
 class ReportExtraction(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
 
-    report_date: date
+    report_date: date = Field(
+        description="Fiscal period end date in strict YYYY-MM-DD format, e.g. 2021-12-31."
+    )
     currency: str = Field(min_length=1)
-    available_from: date | None
     unit_multiplier: float = Field(gt=0)
     revenue: EvidenceCell | None
     ebit: EvidenceCell | None
@@ -70,6 +71,14 @@ class ReportExtraction(BaseModel):
     total_debt: list[EvidenceCell] | None = Field(min_length=1, max_length=3)
     cash_and_equivalents: EvidenceCell | None
 
+    @model_validator(mode="before")
+    @classmethod
+    def ignore_legacy_availability(cls, value: Any) -> Any:
+        if isinstance(value, dict) and "available_from" in value:
+            value = value.copy()
+            del value["available_from"]
+        return value
+
     @field_validator("currency")
     @classmethod
     def normalize_statement_currency(cls, value: str) -> str:
@@ -81,16 +90,15 @@ class ReportExtraction(BaseModel):
             yield name, raw if isinstance(raw, list) else ([raw] if raw is not None else [])
 
     def _total(self, cells: list[EvidenceCell]) -> float | None:
-        return (
-            sum(
-                cell.reported_number
-                * (cell.unit_multiplier_override or self.unit_multiplier)
-                * cell.table_sign
-                for cell in cells
-            )
-            if cells
-            else None
+        if not cells:
+            return None
+        total = sum(
+            cell.reported_number
+            * (cell.unit_multiplier_override or self.unit_multiplier)
+            * cell.table_sign
+            for cell in cells
         )
+        return 0.0 if total == 0 else total
 
     @model_validator(mode="after")
     def validate_accounting(self) -> Self:
@@ -116,8 +124,8 @@ class ReportExtraction(BaseModel):
                 continue
             if not isfinite(total):
                 raise ValueError(f"{name}: normalized total must be finite")
-            if name in OUTFLOWS and total >= 0:
-                raise ValueError(f"{name}: outflow must be negative")
+            if name in OUTFLOWS and total > 0:
+                raise ValueError(f"{name}: outflow must be non-positive")
             if name == "total_debt" and total < 0:
                 raise ValueError(f"{name}: gross debt must not be negative")
         return self
@@ -127,7 +135,7 @@ class ReportExtraction(BaseModel):
             report_date=self.report_date,
             currency=self.currency,
             verified=False,
-            available_from=self.available_from,
+            available_from=None,
             **{name: self._total(cells) for name, cells in self.cells()},
         )
 
@@ -136,6 +144,12 @@ class ExtractionBatch(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
 
     reports: list[ReportExtraction] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def unique_report_dates(self) -> Self:
+        if len({report.report_date for report in self.reports}) != len(self.reports):
+            raise ValueError("report_date values must be unique within an extraction batch")
+        return self
 
 
 class PageSelection(BaseModel):

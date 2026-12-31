@@ -1,6 +1,8 @@
 """Offline extraction validation and incremental ledger regressions."""
 
 import os
+from datetime import date
+from math import copysign
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +14,7 @@ from src.config.settings import ExtractSettings
 from src.core.curated_models import CURATED_PRIMITIVES, load_curated_file, promote_curated_reports
 from src.core.file_manager import write_json_atomic
 from src.etl.curated_builder import build_curated
-from src.etl.extraction_models import EvidenceFile, SliceLink
+from src.etl.extraction_models import EvidenceFile, ReportExtraction, SliceLink
 from src.etl.llm_client import resolve_extract_profile
 from src.etl.pdf_slicer import report_metadata
 
@@ -23,7 +25,7 @@ def cell(number: float = 10, **overrides: Any) -> dict[str, Any]:
 
 
 def report(year: int, **overrides: Any) -> dict[str, Any]:
-    metadata = dict(report_date=f"{year}-12-31", currency="EUR", available_from=None)
+    metadata = dict(report_date=f"{year}-12-31", currency="EUR")
     values = dict.fromkeys(CURATED_PRIMITIVES) | dict(unit_multiplier=1000, revenue=cell())
     return values | metadata | overrides
 
@@ -64,7 +66,7 @@ def test_normalization(count: int) -> None:
         ("net_income", cell(raw_label="Minority interest")),
         ("cash_dividends_paid", cell(raw_label="Dividends to NCI", table_sign=-1)),
         ("capital_expenditure", [cell(raw_label="Acquisition", table_sign=-1)]),
-        ("repurchase_of_capital_stock", cell(0, table_sign=-1)),
+        ("repurchase_of_capital_stock", cell(raw_label="Transactions on treasury shares")),
         ("capital_expenditure", [cell()]),
         ("total_debt", [cell(table_sign=-1)]),
         ("total_debt", [cell()] * 4),
@@ -77,6 +79,54 @@ def test_rejects_bad_evidence(field: str, value: Any) -> None:
     else:
         with pytest.raises(ValidationError, match=field):
             evidence(report(2021), report(2022, **{field: value}))
+
+
+def test_zero_outflows_normalize_to_positive_zero() -> None:
+    zero = cell(0, table_sign=-1)
+    (row,) = evidence(
+        report(
+            2022,
+            capital_expenditure=[zero],
+            cash_dividends_paid=zero,
+            repurchase_of_capital_stock=zero,
+        )
+    ).to_curated_reports()
+    for total in (
+        row.capital_expenditure,
+        row.cash_dividends_paid,
+        row.repurchase_of_capital_stock,
+    ):
+        assert total == 0.0 and copysign(1.0, total) == 1.0
+
+
+def test_legacy_available_from_is_ignored() -> None:
+    row = ReportExtraction.model_validate(report(2022, available_from="2023-03-01"))
+    assert row.to_curated_report().available_from is None
+    assert "available_from" not in row.model_dump()
+    assert "available_from" not in ReportExtraction.model_json_schema()["properties"]
+
+
+def test_extraction_batch_rejects_duplicate_report_dates() -> None:
+    with pytest.raises(ValidationError, match="report_date values must be unique"):
+        evidence(report(2022), report(2022, revenue=cell(20)))
+
+
+def test_reconciliation_preserves_anchor_report_date(tmp_path: Path) -> None:
+    slices, curated = tmp_path / "slices", tmp_path / "curated"
+    summary = evidence(report(2022, total_assets=cell(20)), kind="multi_year_summary")
+    anchor = evidence(report(2022, report_date="2022-09-30", ebit=cell(5)))
+    comparative = evidence(report(2022, revenue=cell(12)), fy=2023)
+    for item in (summary, anchor, comparative):
+        base = slices / "TEST" / f"{item.fy}_{item.kind}"
+        write_json_atomic(
+            base.with_suffix(".slice.json"), item.model_dump(include=set(SliceLink.model_fields))
+        )
+        write_json_atomic(base.with_suffix(".evidence.json"), item.model_dump(mode="json"))
+
+    build_curated(slices, curated, tmp_path, "TEST")
+    (row,) = load_curated_file(curated / "TEST.json").reports
+    assert row.report_date == date(2022, 9, 30)
+    assert (row.revenue, row.ebit, row.total_assets) == (12000, 5000, 20000)
 
 
 @pytest.mark.parametrize("overwrite", [False, True])

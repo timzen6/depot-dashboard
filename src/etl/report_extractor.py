@@ -117,15 +117,23 @@ def page_inputs(
     return inputs, next(iter(modes)) if len(modes) == 1 else "hybrid"
 
 
-PROMPT = """Extract every visible annual fiscal-year column from consolidated statements.
+PROMPT = """Extract visible annual fiscal years from consolidated statements.
+Return at most one ReportExtraction per fiscal year, with report_date in strict YYYY-MM-DD format
+and no text suffixes. When both as-published/previous-GAAP and restated/IFRS columns exist for the
+same fiscal year (e.g. 2004 vs 2004 IFRS or 2015 as published vs 2015 restated), extract only the
+restated/IFRS column.
 Return unsigned reported_number plus table_sign; never calculate totals.
 Use header unit_multiplier and per-cell overrides. Identify column currency and report date.
-Use GAAP consolidated figures, parent net income, and negative signs for cash outflows.
+Use consolidated accounting-standard figures and parent net income.
 Exclude non-GAAP, standalone/parent-only, NCI, and convenience-FX columns.
 total_debt and capital_expenditure are lists of 1-3 printed component rows.
 Include diluted average shares across economic share classes only when explicitly reported.
 For diluted_average_shares, use column_currency=SHARES and any thousand/million share override.
-Capex includes only PP&E/intangible purchases, never acquisitions; always use table_sign=-1.
+Capex includes only PP&E/intangible purchases, never acquisitions.
+For capital_expenditure, cash_dividends_paid, and repurchase_of_capital_stock cash outflows,
+always use table_sign=-1, even when printed unsigned in multi-year summary tables.
+If a combined treasury-share line (e.g. Sale/(purchase) of own shares or Transactions on treasury
+shares) shows a net cash inflow from selling own shares, set repurchase_of_capital_stock to null.
 Debt components are gross borrowings with table_sign=1, never net debt or negative borrowings."""
 
 

@@ -11,6 +11,7 @@ Supports:
 import argparse
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import polars as pl
 from loguru import logger
@@ -21,6 +22,9 @@ from src.data_mgmt.archiver import DataArchiver
 from src.etl.history_audit import audit_history
 from src.etl.orchestration import ETLOrchestrator
 from src.etl.snapshot import make_snapshot
+
+if TYPE_CHECKING:
+    from src.config.settings import AppSettings
 
 
 def cmd_update_metadata(args: argparse.Namespace) -> None:
@@ -72,10 +76,24 @@ def cmd_audit_history(args: argparse.Namespace) -> None:
         raise SystemExit(1)
 
 
+def _report_settings(golden: bool) -> "AppSettings":
+    settings = load_config().settings
+    if not golden:
+        return settings
+    root = settings.golden_reports_dir
+    return settings.model_copy(
+        update={
+            "raw_reports_dir": root / "raw",
+            "report_slices_dir": root / "slices",
+            "curated_dir": root / "expected",
+        }
+    )
+
+
 def cmd_slice_report(args: argparse.Namespace) -> None:
     from src.etl.pdf_slicer import SliceOptions, slice_reports
 
-    settings = load_config().settings
+    settings = _report_settings(args.golden)
     options = SliceOptions.model_validate(vars(args))
     if not slice_reports(settings, options):
         raise SystemExit(1)
@@ -84,7 +102,7 @@ def cmd_slice_report(args: argparse.Namespace) -> None:
 def cmd_extract_report(args: argparse.Namespace) -> None:
     from src.etl.report_extractor import ExtractOptions, extract_reports
 
-    settings = load_config().settings
+    settings = _report_settings(args.golden)
     options = ExtractOptions.model_validate(vars(args))
     paths = extract_reports(settings, options)
     if any(path.name.endswith(".failed.json") for path in paths):
@@ -94,7 +112,7 @@ def cmd_extract_report(args: argparse.Namespace) -> None:
 def cmd_build_curated(args: argparse.Namespace) -> None:
     from src.etl.curated_builder import build_curated
 
-    settings = load_config().settings
+    settings = _report_settings(args.golden)
     results = build_curated(
         settings.report_slices_dir,
         settings.curated_dir,
@@ -110,7 +128,7 @@ def cmd_build_curated(args: argparse.Namespace) -> None:
 
 
 def cmd_verify_curated(args: argparse.Namespace) -> None:
-    settings = load_config().settings
+    settings = _report_settings(args.golden)
     path = settings.curated_dir / f"{normalize_ticker(args.ticker)}.json"
     promoted = promote_curated_reports(path, args.years)
     years = ", ".join(f"FY{year}" for year in promoted)
@@ -332,6 +350,11 @@ def main() -> None:
     parser_verify.add_argument("ticker")
     parser_verify.add_argument("--years", type=int, nargs="+", help="Default: all unverified years")
     parser_verify.set_defaults(func=cmd_verify_curated)
+
+    for report_parser in (parser_slice, parser_extract, parser_build, parser_verify):
+        report_parser.add_argument(
+            "--golden", action="store_true", help="Use the golden report bundle"
+        )
 
     # Snapshot command
     parser_snapshot = subparsers.add_parser("snapshot", help="Create compressed data snapshots")

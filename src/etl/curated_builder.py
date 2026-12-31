@@ -8,6 +8,7 @@ import polars as pl
 
 from src.analysis.coalescing import curated_yfinance_calibration
 from src.core.curated_models import (
+    CURATED_PRIMITIVES,
     CuratedAnnualFile,
     CuratedAnnualReport,
     curated_reports_frame,
@@ -80,13 +81,20 @@ def build_curated_ticker(
 
 def _reconcile(ticker: str, evidence: list[EvidenceFile]) -> dict[int, CuratedAnnualReport]:
     incoming: dict[int, CuratedAnnualReport] = {}
+    anchor_years: set[int] = set()
     evidence.sort(key=lambda item: (item.kind != "multi_year_summary", item.fy))
     for item in evidence:
         for report in sorted(item.to_curated_reports(), key=lambda report: report.report_date):
             year = report.report_date.year
+            is_anchor = item.fy == year and item.kind == "annual_report"
             prior = incoming.get(year)
             if prior is not None:
                 prior.require_same_currency(ticker, report)
-                report = prior.model_copy(update=report.model_dump(exclude_none=True))
+                updates = report.model_dump(include=set(CURATED_PRIMITIVES), exclude_none=True)
+                if is_anchor or year not in anchor_years:
+                    updates["report_date"] = report.report_date
+                report = prior.model_copy(update=updates)
+            if is_anchor:
+                anchor_years.add(year)
             incoming[year] = report
     return incoming
