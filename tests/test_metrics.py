@@ -379,6 +379,28 @@ def test_compatible_gbp_and_gbp_pence_are_normalized() -> None:
     assert row["fcf_yield"] == pytest.approx(0.04)
 
 
+def test_valuation_metrics_accepts_close_only_prices() -> None:
+    prices = pl.DataFrame(
+        {
+            "ticker": ["TEST"],
+            "date": [date(2026, 1, 2)],
+            "close": [2500.0],
+            "currency": ["GBp"],
+        }
+    )
+
+    result = MetricsEngine().calculate_valuation_metrics(
+        metadata=make_metadata_df(),
+        df_prices=prices,
+        df_annual=make_annual_df(currency="GBp", diluted_eps=1.0),
+    )
+
+    row = result.row(0, named=True)
+    assert row["close"] == 25.0
+    assert row["currency"] == "GBP"
+    assert row["pe_ratio"] == 25.0
+
+
 def test_unresolved_currency_mismatch_withholds_valuation_ratios() -> None:
     annual = make_annual_df(currency="GBp", diluted_eps=1.0, free_cash_flow=10.0)
 

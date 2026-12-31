@@ -6,9 +6,8 @@ The page index keeps the LLM input small; manual selections bypass routing.
 from __future__ import annotations
 
 import re
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date
-from functools import partial
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, Any, Literal
@@ -18,12 +17,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from src.core.curated_models import normalize_ticker
 from src.core.file_manager import write_json_atomic
-from src.etl.extraction_models import PageSelection, SliceManifest
+from src.etl.extraction_models import PageSelection, ReportKind, SliceManifest
 from src.etl.llm_client import request_json, resolve_extract_profile, sha256_file
 
 if TYPE_CHECKING:
     from src.config.settings import AppSettings, ResolvedExtractProfile
-    from src.etl.extraction_models import ReportKind
+
+PendingSlice = tuple[Path, str, int, ReportKind, str]
 
 CUE_A = r"consolidated|balance sheet|financial position|income|operations"
 CUE_B = r"profit or loss|cash flow|earnings per share|summary|highlights"
@@ -147,6 +147,20 @@ def slice_is_current(base: Path, source_sha256: str) -> bool:
     )
 
 
+def _page_index(pdf_path: Path) -> str:
+    import pymupdf
+
+    with pymupdf.open(str(pdf_path)) as source:  # type: ignore[no-untyped-call]
+        return build_page_index(source)
+
+
+def _write_failure(base: Path, error: Exception) -> None:
+    write_json_atomic(
+        base.with_suffix(".slice_failed.json"),
+        {"error": str(error), "raw_response": getattr(error, "raw_response", None)},
+    )
+
+
 def slice_report(
     pdf_path: Path,
     output_dir: Path,
@@ -155,6 +169,7 @@ def slice_report(
     pages: str | None = None,
     profile: ResolvedExtractProfile | None = None,
     source_sha256: str | None = None,
+    _selection: PageSelection | None = None,
 ) -> tuple[Path, SliceManifest]:
     import pymupdf
 
@@ -169,11 +184,16 @@ def slice_report(
                 selected_pages = parse_pages(pages)
                 selection = PageSelection(**dict.fromkeys(PageSelection.model_fields, []))
             else:
-                if profile is None:
-                    raise ValueError("An extract profile is required for automatic page routing")
-                selection = request_json(
-                    profile, ROUTER_PROMPT, build_page_index(source), PageSelection
-                )
+                if _selection is None:
+                    if profile is None:
+                        raise ValueError(
+                            "An extract profile is required for automatic page routing"
+                        )
+                    selection = request_json(
+                        profile, ROUTER_PROMPT, build_page_index(source), PageSelection
+                    )
+                else:
+                    selection = _selection
                 # Spend the 12-page budget on statements and EPS notes first.
                 core = (
                     selection.income_statement
@@ -232,15 +252,79 @@ def slice_report(
         base.with_suffix(".slice_failed.json").unlink(missing_ok=True)
         return pdf_output, manifest
     except Exception as error:
-        write_json_atomic(
-            base.with_suffix(".slice_failed.json"),
-            {"error": str(error), "raw_response": getattr(error, "raw_response", None)},
-        )
+        _write_failure(base, error)
         raise
 
 
+def _route_pages(
+    pending: list[PendingSlice],
+    output_dir: Path,
+    profile: ResolvedExtractProfile,
+    workers: int,
+) -> tuple[dict[Path, PageSelection], bool]:
+    """Build PDF indexes serially; only router requests run in workers."""
+    selections: dict[Path, PageSelection] = {}
+    prepared: list[tuple[PendingSlice, str]] = []
+    failed = False
+    for job in pending:
+        path, ticker, fy, kind, _ = job
+        try:
+            page_index = _page_index(path)
+        except Exception as error:
+            failed = True
+            _write_failure(_base_path(output_dir, ticker, fy, kind), error)
+            logger.warning("[{} {}] REVIEW: {}", ticker, fy, error)
+        else:
+            prepared.append((job, page_index))
+    if not prepared:
+        return selections, failed
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        future_to_job = {
+            pool.submit(request_json, profile, ROUTER_PROMPT, page_index, PageSelection): job
+            for job, page_index in prepared
+        }
+        for future in as_completed(future_to_job):
+            job = future_to_job[future]
+            path, ticker, fy, kind, _ = job
+            try:
+                selections[path] = future.result()
+            except Exception as error:
+                failed = True
+                _write_failure(_base_path(output_dir, ticker, fy, kind), error)
+                logger.warning("[{} {}] REVIEW: {}", ticker, fy, error)
+    return selections, failed
+
+
+def _write_pending_slices(
+    pending: list[PendingSlice],
+    output_dir: Path,
+    pages: str | None,
+    selections: dict[Path, PageSelection],
+) -> bool:
+    """Write slices serially so PyMuPDF never crosses worker threads."""
+    failed = False
+    for path, ticker, fy, _, digest in pending:
+        if pages is None and path not in selections:
+            continue
+        try:
+            output, manifest = slice_report(
+                path,
+                output_dir,
+                ticker=ticker,
+                pages=pages,
+                source_sha256=digest,
+                _selection=selections.get(path),
+            )
+            logger.info("{} {}: {} pages -> {}", ticker, fy, len(manifest.page_map), output)
+        except Exception as error:
+            failed = True
+            logger.warning("[{} {}] REVIEW: {}", ticker, fy, error)
+    return not failed
+
+
 def slice_reports(settings: AppSettings, options: SliceOptions) -> bool:
-    """Slice distinct matching reports concurrently; return whether all jobs succeeded."""
+    """Slice reports with serial PDF work and concurrent LLM routing."""
     selected = normalize_ticker(options.ticker) if options.ticker else None
     paths = [options.pdf] if options.pdf else sorted(settings.raw_reports_dir.glob("*/*.pdf"))
     jobs: dict[tuple[str, int, ReportKind], Path] = {}
@@ -259,7 +343,7 @@ def slice_reports(settings: AppSettings, options: SliceOptions) -> bool:
             continue
         if target in jobs:
             logger.warning("REVIEW: duplicate raw PDFs for {} {} ({})", ticker, fy, kind)
-            continue  # Two jobs must never write the same slice concurrently.
+            continue  # Duplicate targets have ambiguous source content.
         jobs[target] = path
     if options.pages and len(jobs) != 1:
         raise ValueError("--pages requires exactly one matching report")
@@ -268,34 +352,25 @@ def slice_reports(settings: AppSettings, options: SliceOptions) -> bool:
             raise FileNotFoundError("No matching raw PDF reports")
         logger.info("No raw PDF reports found in {}", settings.raw_reports_dir)
 
-    pending = []
+    pending: list[PendingSlice] = []
     for (ticker, fy, kind), path in jobs.items():
         digest = sha256_file(path)
         base = _base_path(settings.report_slices_dir, ticker, fy, kind)
         if not options.pages and not options.overwrite and slice_is_current(base, digest):
             logger.info("{} {}: SKIP unchanged", ticker, fy)
         else:
-            pending.append((path, ticker, fy, digest))
+            pending.append((path, ticker, fy, kind, digest))
     if not pending:
         return not failed
-    profile = (
-        None
-        if options.pages
-        else resolve_extract_profile(settings.extract, options.profile, options.model)
+
+    selections: dict[Path, PageSelection] = {}
+    if not options.pages:
+        profile = resolve_extract_profile(settings.extract, options.profile, options.model)
+        selections, route_failed = _route_pages(
+            pending, settings.report_slices_dir, profile, options.workers
+        )
+        failed = failed or route_failed
+    writes_succeeded = _write_pending_slices(
+        pending, settings.report_slices_dir, options.pages, selections
     )
-    run = partial(
-        slice_report, output_dir=settings.report_slices_dir, pages=options.pages, profile=profile
-    )
-    with ThreadPoolExecutor(max_workers=options.workers) as pool:
-        futures = [
-            (pool.submit(run, path, ticker=ticker, source_sha256=digest), ticker, fy)
-            for path, ticker, fy, digest in pending
-        ]
-        for future, ticker, fy in futures:
-            try:
-                output, manifest = future.result()
-                logger.info("{} {}: {} pages -> {}", ticker, fy, len(manifest.page_map), output)
-            except Exception as error:
-                failed = True
-                logger.warning("[{} {}] REVIEW: {}", ticker, fy, error)
-    return not failed
+    return writes_succeeded and not failed

@@ -9,6 +9,7 @@ Supports:
 """
 
 import argparse
+import shutil
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -25,6 +26,13 @@ from src.etl.snapshot import make_snapshot
 
 if TYPE_CHECKING:
     from src.config.settings import AppSettings
+
+GOLDEN_COHORT: tuple[tuple[str, int], ...] = (
+    ("V", 2026),
+    ("SU.PA", 2021),
+    ("RO.SW", 2024),
+    ("6861.T", 2025),
+)
 
 
 def cmd_update_metadata(args: argparse.Namespace) -> None:
@@ -90,9 +98,63 @@ def _report_settings(golden: bool) -> "AppSettings":
     )
 
 
+def _seed_golden_cohort(base_settings: "AppSettings") -> None:
+    from src.core.file_manager import write_json_atomic
+    from src.etl.extraction_models import EvidenceFile, SliceManifest
+    from src.etl.llm_client import sha256_file
+    from src.etl.pdf_slicer import report_metadata, slice_is_current
+
+    golden_raw = base_settings.golden_reports_dir / "raw"
+    golden_slices = base_settings.golden_reports_dir / "slices"
+    sources = sorted(base_settings.raw_reports_dir.glob("*/*.pdf"))
+    for ticker, fy in GOLDEN_COHORT:
+        target = (ticker, fy, "annual_report")
+        raw_pdf = next(
+            (
+                path
+                for path in sorted((golden_raw / ticker).glob("*.pdf"))
+                if report_metadata(path) == target
+            ),
+            None,
+        )
+        if raw_pdf is None:
+            source = next((path for path in sources if report_metadata(path) == target), None)
+            if source is None:
+                continue
+            raw_pdf = golden_raw / ticker / source.name
+            raw_pdf.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, raw_pdf)
+
+        base = base_settings.report_slices_dir / ticker / f"{fy}_annual_report"
+        artifacts = tuple(
+            base.with_suffix(suffix) for suffix in (".pdf", ".slice.json", ".evidence.json")
+        )
+        if not all(path.exists() for path in artifacts):
+            continue
+        try:
+            if not slice_is_current(base, sha256_file(raw_pdf)):
+                continue
+            manifest = SliceManifest.model_validate_json(artifacts[1].read_text(encoding="utf-8"))
+            if (manifest.ticker, manifest.fy, manifest.kind) != target:
+                continue
+            if EvidenceFile.load_linked(artifacts[2]) is None:
+                continue
+        except ValueError:
+            continue
+
+        output = golden_slices / ticker / f"{fy}_annual_report"
+        output.parent.mkdir(parents=True, exist_ok=True)
+        for suffix in (".pdf", ".slice.json", ".evidence.json"):
+            shutil.copy2(base.with_suffix(suffix), output.with_suffix(suffix))
+        manifest = manifest.model_copy(update={"source_pdf": str(raw_pdf.resolve())})
+        write_json_atomic(output.with_suffix(".slice.json"), manifest.model_dump(mode="json"))
+
+
 def cmd_slice_report(args: argparse.Namespace) -> None:
     from src.etl.pdf_slicer import SliceOptions, slice_reports
 
+    if args.golden and args.pdf is None:
+        _seed_golden_cohort(load_config().settings)
     settings = _report_settings(args.golden)
     options = SliceOptions.model_validate(vars(args))
     if not slice_reports(settings, options):
@@ -128,11 +190,18 @@ def cmd_build_curated(args: argparse.Namespace) -> None:
 
 
 def cmd_verify_curated(args: argparse.Namespace) -> None:
+    if args.ticker is None and not args.golden:
+        raise ValueError("ticker is required unless --golden is set")
     settings = _report_settings(args.golden)
-    path = settings.curated_dir / f"{normalize_ticker(args.ticker)}.json"
-    promoted = promote_curated_reports(path, args.years)
-    years = ", ".join(f"FY{year}" for year in promoted)
-    print(f"{path}: promoted {years}" if years else f"{path}: no fiscal years to promote")
+    paths = (
+        sorted(settings.curated_dir.glob("*.json"))
+        if args.ticker is None
+        else [settings.curated_dir / f"{normalize_ticker(args.ticker)}.json"]
+    )
+    for path in paths:
+        promoted = promote_curated_reports(path, args.years)
+        years = ", ".join(f"FY{year}" for year in promoted)
+        print(f"{path}: promoted {years}" if years else f"{path}: no fiscal years to promote")
 
 
 def cmd_snapshot(args: argparse.Namespace) -> None:
@@ -347,7 +416,7 @@ def main() -> None:
     parser_build.set_defaults(func=cmd_build_curated)
 
     parser_verify = subparsers.add_parser("verify-curated", help="Promote reviewed fiscal years")
-    parser_verify.add_argument("ticker")
+    parser_verify.add_argument("ticker", nargs="?")
     parser_verify.add_argument("--years", type=int, nargs="+", help="Default: all unverified years")
     parser_verify.set_defaults(func=cmd_verify_curated)
 

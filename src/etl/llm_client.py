@@ -18,6 +18,16 @@ class JSONResponseError(ValueError):
         self.raw_response = raw_response
 
 
+def resolve_extract_identity(
+    settings: ExtractSettings, name: str | None = None, model: str | None = None
+) -> tuple[str, str]:
+    """Resolve the cache identity without requiring provider credentials."""
+    selected = name or settings.default_profile
+    if selected not in settings.profiles:
+        raise ValueError(f"Unknown extract profile: {selected!r}")
+    return selected, model or settings.profiles[selected].model
+
+
 def resolve_extract_profile(
     settings: ExtractSettings,
     name: str | None = None,
@@ -25,9 +35,7 @@ def resolve_extract_profile(
     env_path: Path = Path(".env"),
 ) -> ResolvedExtractProfile:
     """Resolve credentials in-process without mutating the parent environment."""
-    selected = name or settings.default_profile
-    if selected not in settings.profiles:
-        raise ValueError(f"Unknown extract profile: {selected!r}")
+    selected, resolved_model = resolve_extract_identity(settings, name, model)
     profile = settings.profiles[selected]
     credentials = ExtractCredentials(_env_file=env_path)  # type: ignore[call-arg]
     api_key = credentials.__pydantic_extra__.get(profile.api_key_env.lower())
@@ -36,7 +44,7 @@ def resolve_extract_profile(
     return ResolvedExtractProfile(
         name=selected,
         base_url=profile.base_url,
-        model=model or profile.model,
+        model=resolved_model,
         api_key=api_key,
         reasoning_effort=profile.reasoning_effort,
     )

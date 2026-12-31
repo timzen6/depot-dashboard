@@ -1,6 +1,7 @@
 """Offline extraction validation and incremental ledger regressions."""
 
 import os
+from argparse import Namespace
 from datetime import date
 from math import copysign
 from pathlib import Path
@@ -10,13 +11,19 @@ import pytest
 from loguru import logger
 from pydantic import SecretStr, ValidationError
 
-from src.config.settings import ExtractSettings
-from src.core.curated_models import CURATED_PRIMITIVES, load_curated_file, promote_curated_reports
+from src.config.settings import AppSettings, ExtractSettings
+from src.core.curated_models import (
+    CURATED_PRIMITIVES,
+    CuratedAnnualFile,
+    load_curated_file,
+    promote_curated_reports,
+)
 from src.core.file_manager import write_json_atomic
 from src.etl.curated_builder import build_curated
 from src.etl.extraction_models import EvidenceFile, ReportExtraction, SliceLink
 from src.etl.llm_client import resolve_extract_profile
 from src.etl.pdf_slicer import report_metadata
+from src.main import cmd_verify_curated
 
 
 def cell(number: float = 10, **overrides: Any) -> dict[str, Any]:
@@ -71,6 +78,8 @@ def test_normalization(count: int) -> None:
         ("repurchase_of_capital_stock", cell(raw_label="Transactions on treasury shares")),
         ("capital_expenditure", [cell()]),
         ("total_debt", [cell(table_sign=-1)]),
+        ("total_debt", [cell(10), cell(4, table_sign=-1)]),
+        ("total_debt", [cell(raw_label="Net debt")]),
         ("total_debt", [cell()] * 4),
     ],
 )
@@ -113,7 +122,7 @@ def test_extraction_batch_rejects_duplicate_report_dates() -> None:
         evidence(report(2022), report(2022, revenue=cell(20)))
 
 
-def test_reconciliation_preserves_anchor_report_date(tmp_path: Path) -> None:
+def test_reconciliation_keeps_distinct_period_ends(tmp_path: Path) -> None:
     slices, curated = tmp_path / "slices", tmp_path / "curated"
     summary = evidence(report(2022, total_assets=cell(20)), kind="multi_year_summary")
     anchor = evidence(report(2022, report_date="2022-09-30", ebit=cell(5)))
@@ -126,9 +135,30 @@ def test_reconciliation_preserves_anchor_report_date(tmp_path: Path) -> None:
         write_json_atomic(base.with_suffix(".evidence.json"), item.model_dump(mode="json"))
 
     build_curated(slices, curated, tmp_path, "TEST")
-    (row,) = load_curated_file(curated / "TEST.json").reports
-    assert row.report_date == date(2022, 9, 30)
-    assert (row.revenue, row.ebit, row.total_assets) == (12000, 5000, 20000)
+    anchor_row, comparative_row = load_curated_file(curated / "TEST.json").reports
+    assert (anchor_row.report_date, comparative_row.report_date) == (
+        date(2022, 9, 30),
+        date(2022, 12, 31),
+    )
+    assert (anchor_row.revenue, anchor_row.ebit, anchor_row.total_assets) == (10000, 5000, None)
+    assert (comparative_row.revenue, comparative_row.ebit, comparative_row.total_assets) == (
+        12000,
+        None,
+        20000,
+    )
+
+
+def test_ledger_merge_uses_exact_period_end() -> None:
+    original = evidence(
+        report(2022, report_date="2022-06-30", revenue=cell(1))
+    ).to_curated_reports()[0]
+    incoming = evidence(
+        report(2022, report_date="2022-12-31", revenue=cell(2))
+    ).to_curated_reports()[0]
+    merged = CuratedAnnualFile(reports=[original]).merge_extracted(
+        "TEST", {incoming.report_date: incoming}, overwrite=False
+    )
+    assert merged.reports == [original, incoming]
 
 
 @pytest.mark.parametrize("overwrite", [False, True])
@@ -163,6 +193,16 @@ def test_incremental_ledger(tmp_path: Path, overwrite: bool) -> None:
     assert "[TEST FY2020] revenue: replacing 10000.0 -> 4000.0" in warnings
     assert promote_curated_reports(path) == [2019, 2020, 2022]
     assert promote_curated_reports(path) == []
+
+
+def test_verify_curated_requires_ticker_unless_golden(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = AppSettings(curated_dir=tmp_path)
+    monkeypatch.setattr("src.main._report_settings", lambda golden: settings)
+    with pytest.raises(ValueError, match="ticker is required unless --golden is set"):
+        cmd_verify_curated(Namespace(ticker=None, golden=False, years=None))
+    cmd_verify_curated(Namespace(ticker=None, golden=True, years=None))
 
 
 def test_dotenv_credentials(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

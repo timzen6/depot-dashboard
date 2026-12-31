@@ -20,6 +20,7 @@ from src.core.domain_models import FINANCIAL_REPORT_SCHEMA
 from src.etl.extraction_models import EvidenceFile
 
 if TYPE_CHECKING:
+    from datetime import date
     from pathlib import Path
 
 
@@ -79,22 +80,16 @@ def build_curated_ticker(
     return ticker, updated, calibration
 
 
-def _reconcile(ticker: str, evidence: list[EvidenceFile]) -> dict[int, CuratedAnnualReport]:
-    incoming: dict[int, CuratedAnnualReport] = {}
-    anchor_years: set[int] = set()
+def _reconcile(ticker: str, evidence: list[EvidenceFile]) -> dict[date, CuratedAnnualReport]:
+    incoming: dict[date, CuratedAnnualReport] = {}
     evidence.sort(key=lambda item: (item.kind != "multi_year_summary", item.fy))
     for item in evidence:
         for report in sorted(item.to_curated_reports(), key=lambda report: report.report_date):
-            year = report.report_date.year
-            is_anchor = item.fy == year and item.kind == "annual_report"
-            prior = incoming.get(year)
+            day = report.report_date
+            prior = incoming.get(day)
             if prior is not None:
                 prior.require_same_currency(ticker, report)
                 updates = report.model_dump(include=set(CURATED_PRIMITIVES), exclude_none=True)
-                if is_anchor or year not in anchor_years:
-                    updates["report_date"] = report.report_date
                 report = prior.model_copy(update=updates)
-            if is_anchor:
-                anchor_years.add(year)
-            incoming[year] = report
+            incoming[day] = report
     return incoming

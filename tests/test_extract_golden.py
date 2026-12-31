@@ -96,11 +96,13 @@ def test_golden_live(
     rebuilt = build_curated(
         settings.report_slices_dir, tmp_path / "curated", settings.fundamentals_dir / "annual"
     )
-    actual = {
-        ticker: {row.report_date.year: row for row in data.reports} for ticker, data, _ in rebuilt
-    }
-    for pdf, (ticker, year, _) in zip(pdfs, targets, strict=True):
-        references = [row for row in expected.get(ticker, []) if row.report_date.year == year]
-        assert len(references) == 1, f"{pdf}: expected one reviewed FY{year} report"
-        assert year in actual.get(ticker, {}), f"{pdf}: missing rebuilt FY{year} report"
-        assert_primitives(actual[ticker][year], references[0], str(pdf), rel=1e-3)
+    actual = {ticker: {row.report_date: row for row in data.reports} for ticker, data, _ in rebuilt}
+    assert actual.keys() == expected.keys(), "Rebuilt golden ticker set differs"
+    for ticker, reports in expected.items():
+        rebuilt_rows = actual[ticker]
+        assert rebuilt_rows.keys() == {row.report_date for row in reports}, ticker
+        for row in reports:
+            context = f"{ticker} {row.report_date}"
+            rebuilt_row = rebuilt_rows[row.report_date]
+            assert rebuilt_row.currency == row.currency, context
+            assert_primitives(rebuilt_row, row, context, rel=1e-3)

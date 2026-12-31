@@ -311,6 +311,7 @@ def app_harness_fixture(tmp_path: Path) -> AppHarness:
         settings=AppSettings(
             base_dir=tmp_path / "data",
             archive_dir=tmp_path / "archive",
+            curated_dir=tmp_path / "curated" / "annual",
             etf_config_dir=tmp_path,
             default_portfolio="Quality Core",
             default_portfolio_filter=["Quality Core"],

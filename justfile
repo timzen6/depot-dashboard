@@ -61,6 +61,12 @@ extract-report *flags:
 build-curated *flags:
     uv run qc build-curated {{flags}}
 
+# Seed and rebuild the golden reports through curated JSON
+prepare-golden:
+    uv run --extra extract qc slice-report --golden
+    uv run --extra extract qc extract-report --golden
+    uv run qc build-curated --golden
+
 # Promote reviewed fiscal years to verified=true
 verify-curated *flags:
     uv run qc verify-curated {{flags}}

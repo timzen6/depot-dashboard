@@ -178,10 +178,9 @@ backfilled or replaced values go back for review. `verify-curated` promotes all 
 when `--years` is omitted.
 
 #### Golden report curation
-Place benchmark PDFs in `data/golden_reports/raw/<TICKER>/`.
-Run `just slice-report --golden` and `just extract-report --golden` to populate `data/golden_reports/slices/`.
-Run `just build-curated --golden` to create `data/golden_reports/expected/<TICKER>.json`.
-Review all 13 values per year against the PDFs, then run `just verify-curated --golden <TICKER>`.
+Seed from `data/raw/reports/` or place benchmark PDFs in `data/golden_reports/raw/<TICKER>/`.
+Run `just prepare-golden` to populate `data/golden_reports/slices/` and `expected/`.
+Review all 13 values per year against the PDFs, then run `just verify-curated --golden`.
 Run `just test-golden` to rebuild offline or `just test-golden-live` to re-extract with the configured LLM.
 
 ## 🛠 Quality Assurance

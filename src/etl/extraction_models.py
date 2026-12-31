@@ -30,6 +30,7 @@ EXCLUDED_LABELS = {
     "net_income": NON_CONTROLLING,
     "cash_dividends_paid": NON_CONTROLLING,
     "capital_expenditure": r"\bacquisition",
+    "total_debt": r"\bnet[-\s]+debt\b",
 }
 
 
@@ -128,6 +129,8 @@ class ReportExtraction(BaseModel):
                 excluded = EXCLUDED_LABELS.get(name)
                 if excluded and re.search(excluded, label, re.I):
                     raise ValueError(f"{name}: excluded line item {label!r}")
+                if name == "total_debt" and cell.table_sign != 1:
+                    raise ValueError(f"{name}: gross debt components must use table_sign=1")
             total = self._total(name, cells)
             if total is None:
                 continue

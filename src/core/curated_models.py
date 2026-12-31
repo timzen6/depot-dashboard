@@ -133,17 +133,11 @@ class CuratedAnnualFile(BaseModel):
         return self
 
     def merge_extracted(
-        self, ticker: str, incoming: Mapping[int, CuratedAnnualReport], *, overwrite: bool
+        self, ticker: str, incoming: Mapping[date, CuratedAnnualReport], *, overwrite: bool
     ) -> "CuratedAnnualFile":
-        """Preserve ledger dates, preferring an exact match if a year has multiple periods."""
+        """Merge only identical period ends; date corrections require reviewed ledger edits."""
         ledger = {report.report_date: report for report in self.reports}
-        for year, report in incoming.items():
-            day = report.report_date
-            if day not in ledger:
-                dates = [existing for existing in ledger if existing.year == year]
-                if len(dates) > 1:
-                    raise ValueError(f"[{ticker} FY{year}] evidence matches multiple ledger dates")
-                day = next(iter(dates), day)
+        for day, report in incoming.items():
             prior = ledger.get(day)
             ledger[day] = (
                 prior.merge_extracted(ticker, report, overwrite=overwrite) if prior else report

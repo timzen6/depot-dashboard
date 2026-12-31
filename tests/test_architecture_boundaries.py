@@ -233,7 +233,8 @@ assert sorted(root.rglob('*')) == before
 """
     (tmp_path / "config.yaml").write_text(
         "universe: {stocks: [TEST], price_only: []}\n"
-        f"settings: {{base_dir: '{tmp_path / 'market'}'}}\n",
+        f"settings: {{base_dir: '{tmp_path / 'market'}', "
+        f"curated_dir: '{tmp_path / 'curated' / 'annual'}'}}\n",
         encoding="utf-8",
     )
     (tmp_path / "portfolios.yaml").write_text(

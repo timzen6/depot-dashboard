@@ -1,8 +1,9 @@
 """Text-first, concurrent Bronze evidence extraction from persisted slices."""
 
 import base64
-import concurrent.futures
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
@@ -21,7 +22,14 @@ from src.etl.extraction_models import (
     SliceManifest,
     normalize_currency,
 )
-from src.etl.llm_client import request_json, resolve_extract_profile, sha256_file
+from src.etl.llm_client import (
+    request_json,
+    resolve_extract_identity,
+    resolve_extract_profile,
+    sha256_file,
+)
+
+ExtractionMode = Literal["text", "vision", "hybrid"]
 
 
 class ExtractOptions(BaseModel):
@@ -37,6 +45,15 @@ class ExtractOptions(BaseModel):
     workers: int = 4
     force_vision: bool = False
     overwrite: bool = False
+
+
+@dataclass(frozen=True)
+class _PreparedExtraction:
+    manifest_path: Path
+    manifest: SliceManifest
+    expected_currency: str
+    content: list[dict[str, Any]]
+    mode: ExtractionMode
 
 
 def infer_currency(settings: AppSettings, ticker: str, override: str | None = None) -> str:
@@ -68,7 +85,15 @@ def _base_path(manifest_path: Path) -> Path:
     return manifest_path.with_name(manifest_path.name.removesuffix(".slice.json"))
 
 
-def _is_current(manifest: SliceManifest, pdf: Path, evidence: Path, force_vision: bool) -> bool:
+def _is_current(
+    manifest: SliceManifest,
+    pdf: Path,
+    evidence: Path,
+    force_vision: bool,
+    expected_currency: str,
+    profile: str,
+    model: str,
+) -> bool:
     if not pdf.exists() or not evidence.exists() or sha256_file(pdf) != manifest.slice_sha256:
         return False
     try:
@@ -84,6 +109,12 @@ def _is_current(manifest: SliceManifest, pdf: Path, evidence: Path, force_vision
     fields = set(SliceLink.model_fields)
     if existing.model_dump(include=fields) != manifest.model_dump(include=fields):
         return False
+    if (existing.expected_currency, existing.profile, existing.model) != (
+        expected_currency,
+        profile,
+        model,
+    ):
+        return False
     if force_vision:
         return existing.mode == "vision"
     if existing.mode in {"text", "hybrid"}:
@@ -93,7 +124,7 @@ def _is_current(manifest: SliceManifest, pdf: Path, evidence: Path, force_vision
 
 def page_inputs(
     pdf: Path, manifest: SliceManifest, force_vision: bool, render_images: bool = True
-) -> tuple[list[dict[str, Any]], Literal["text", "vision", "hybrid"]]:
+) -> tuple[list[dict[str, Any]], ExtractionMode]:
     inputs: list[dict[str, Any]] = []
     modes: set[Literal["text", "vision"]] = set()
     with pymupdf.open(str(pdf)) as document:  # type: ignore[no-untyped-call]
@@ -149,129 +180,111 @@ shares) shows a net cash inflow from selling own shares, set repurchase_of_capit
 Debt components are gross borrowings with table_sign=1, never net debt or negative borrowings."""
 
 
-def extract_slice(
+def _prepare_extraction(
     manifest_path: Path,
     manifest: SliceManifest,
-    profile: ResolvedExtractProfile,
     expected_currency: str,
     force_vision: bool,
     index: int,
     total: int,
-) -> Path:
+) -> _PreparedExtraction:
     base = _base_path(manifest_path)
     pdf = base.with_suffix(".pdf")
+    if sha256_file(pdf) != manifest.slice_sha256:
+        raise ValueError(f"Slice PDF does not match its manifest: {pdf}; rerun slice-report")
+    content, actual_mode = page_inputs(pdf, manifest, force_vision)
+    logger.info(
+        "[{}/{}] [{} {}] Starting extraction ({} pages)...",
+        index,
+        total,
+        manifest.ticker,
+        manifest.fy,
+        len(manifest.page_map),
+    )
+    return _PreparedExtraction(manifest_path, manifest, expected_currency, content, actual_mode)
+
+
+def _write_evidence(
+    job: _PreparedExtraction,
+    profile: ResolvedExtractProfile,
+    extraction: ExtractionBatch,
+) -> Path:
+    base = _base_path(job.manifest_path)
     evidence_path = base.with_suffix(".evidence.json")
-    failed_path = base.with_suffix(".failed.json")
-    extraction = None
-    try:
-        if sha256_file(pdf) != manifest.slice_sha256:
-            raise ValueError(f"Slice PDF does not match its manifest: {pdf}; rerun slice-report")
-        content, actual_mode = page_inputs(pdf, manifest, force_vision)
-        logger.info(
-            "[{}/{}] [{} {}] Starting extraction ({} pages)...",
-            index,
-            total,
-            manifest.ticker,
-            manifest.fy,
-            len(manifest.page_map),
-        )
-        extraction = request_json(profile, PROMPT, content, ExtractionBatch)
-        evidence = EvidenceFile(
-            ticker=manifest.ticker,
-            fy=manifest.fy,
-            kind=manifest.kind,
-            slice_sha256=manifest.slice_sha256,
-            page_map=manifest.page_map,
-            profile=profile.name,
-            model=profile.model,
-            mode=actual_mode,
-            expected_currency=expected_currency,
-            extraction=extraction,
-        )
-        write_json_atomic(evidence_path, evidence.model_dump(mode="json"))
-        failed_path.unlink(missing_ok=True)
-        logger.info(
-            "[{} {}] OK: {} report(s) -> {}",
-            manifest.ticker,
-            manifest.fy,
-            len(extraction.reports),
-            evidence_path,
-        )
-        return evidence_path
-    except Exception as error:
-        write_json_atomic(
-            failed_path,
-            {
-                "ticker": manifest.ticker,
-                "fy": manifest.fy,
-                "kind": manifest.kind,
-                "slice_sha256": manifest.slice_sha256,
-                "error": str(error),
-                "raw_response": extraction.model_dump_json()
-                if extraction is not None
-                else getattr(error, "raw_response", None),
-            },
-        )
-        logger.error("[{} {}] FAILED: {}", manifest.ticker, manifest.fy, error)
-        return failed_path
+    manifest = job.manifest
+    evidence = EvidenceFile(
+        ticker=manifest.ticker,
+        fy=manifest.fy,
+        kind=manifest.kind,
+        slice_sha256=manifest.slice_sha256,
+        page_map=manifest.page_map,
+        profile=profile.name,
+        model=profile.model,
+        mode=job.mode,
+        expected_currency=job.expected_currency,
+        extraction=extraction,
+    )
+    write_json_atomic(evidence_path, evidence.model_dump(mode="json"))
+    base.with_suffix(".failed.json").unlink(missing_ok=True)
+    logger.info(
+        "[{} {}] OK: {} report(s) -> {}",
+        manifest.ticker,
+        manifest.fy,
+        len(extraction.reports),
+        evidence_path,
+    )
+    return evidence_path
 
 
-def extract_reports(settings: AppSettings, options: ExtractOptions) -> list[Path]:
-    if options.workers < 1:
-        raise ValueError("workers must be positive")
-    selected = normalize_ticker(options.ticker) if options.ticker else None
-    pending: list[tuple[Path, SliceManifest, str]] = []
-    currencies: dict[str, str] = {}
-    matched = 0
-    for path in sorted(settings.report_slices_dir.glob("*/*.slice.json")):
-        manifest = SliceManifest.model_validate_json(path.read_text(encoding="utf-8"))
-        if (selected and manifest.ticker != selected) or (
-            options.fy is not None and manifest.fy != options.fy
-        ):
-            continue
-        matched += 1
-        base = _base_path(path)
-        evidence = base.with_suffix(".evidence.json")
-        if not options.overwrite and _is_current(
-            manifest, base.with_suffix(".pdf"), evidence, options.force_vision
-        ):
-            logger.info("[{} {}] SKIP: current evidence", manifest.ticker, manifest.fy)
-            continue
-        if manifest.ticker not in currencies:
-            currencies[manifest.ticker] = infer_currency(
-                settings, manifest.ticker, options.currency
-            )
-        pending.append((path, manifest, currencies[manifest.ticker]))
-    if not matched and (selected or options.fy is not None):
-        raise FileNotFoundError("No matching slices; run slice-report first")
-    if not pending:
-        return []
-    resolved = resolve_extract_profile(settings.extract, options.profile, options.model)
-    total = len(pending)
-    pool = concurrent.futures.ThreadPoolExecutor(max_workers=options.workers)
+def _write_failure(
+    manifest_path: Path,
+    manifest: SliceManifest,
+    error: Exception,
+    extraction: ExtractionBatch | None = None,
+) -> Path:
+    failed_path = _base_path(manifest_path).with_suffix(".failed.json")
+    write_json_atomic(
+        failed_path,
+        {
+            "ticker": manifest.ticker,
+            "fy": manifest.fy,
+            "kind": manifest.kind,
+            "slice_sha256": manifest.slice_sha256,
+            "error": str(error),
+            "raw_response": extraction.model_dump_json()
+            if extraction is not None
+            else getattr(error, "raw_response", None),
+        },
+    )
+    logger.error("[{} {}] FAILED: {}", manifest.ticker, manifest.fy, error)
+    return failed_path
+
+
+def _run_extractions(
+    jobs: list[_PreparedExtraction], profile: ResolvedExtractProfile, workers: int
+) -> list[Path]:
+    """Run only LLM requests in workers; PDF preparation and writes stay serial."""
     results: list[Path] = []
+    pool = ThreadPoolExecutor(max_workers=workers)
     try:
-        future_to_meta = {
-            pool.submit(
-                extract_slice,
-                path,
-                manifest,
-                resolved,
-                expected,
-                options.force_vision,
-                index,
-                total,
-            ): manifest
-            for index, (path, manifest, expected) in enumerate(pending, start=1)
+        future_to_job = {
+            pool.submit(request_json, profile, PROMPT, job.content, ExtractionBatch): job
+            for job in jobs
         }
-        for done, future in enumerate(concurrent.futures.as_completed(future_to_meta), start=1):
-            result = future.result()
+        for done, future in enumerate(as_completed(future_to_job), start=1):
+            job = future_to_job[future]
+            extraction: ExtractionBatch | None = None
+            try:
+                extraction = future.result()
+                result = _write_evidence(job, profile, extraction)
+            except Exception as error:
+                result = _write_failure(job.manifest_path, job.manifest, error, extraction)
             results.append(result)
-            manifest = future_to_meta[future]
+            manifest = job.manifest
             logger.info(
                 "[{}/{}] [{} {}] Finished: {}",
                 done,
-                total,
+                len(jobs),
                 manifest.ticker,
                 manifest.fy,
                 result,
@@ -284,4 +297,62 @@ def extract_reports(settings: AppSettings, options: ExtractOptions) -> list[Path
         raise
     else:
         pool.shutdown()
+    return results
+
+
+def extract_reports(settings: AppSettings, options: ExtractOptions) -> list[Path]:
+    if options.workers < 1:
+        raise ValueError("workers must be positive")
+    selected = normalize_ticker(options.ticker) if options.ticker else None
+    matched: list[tuple[Path, SliceManifest]] = []
+    for path in sorted(settings.report_slices_dir.glob("*/*.slice.json")):
+        manifest = SliceManifest.model_validate_json(path.read_text(encoding="utf-8"))
+        if (selected and manifest.ticker != selected) or (
+            options.fy is not None and manifest.fy != options.fy
+        ):
+            continue
+        matched.append((path, manifest))
+    if not matched:
+        if selected or options.fy is not None:
+            raise FileNotFoundError("No matching slices; run slice-report first")
+        return []
+
+    profile_name, model = resolve_extract_identity(settings.extract, options.profile, options.model)
+    pending: list[tuple[Path, SliceManifest, str]] = []
+    currencies: dict[str, str] = {}
+    for path, manifest in matched:
+        if manifest.ticker not in currencies:
+            currencies[manifest.ticker] = infer_currency(
+                settings, manifest.ticker, options.currency
+            )
+        expected = currencies[manifest.ticker]
+        base = _base_path(path)
+        evidence = base.with_suffix(".evidence.json")
+        if not options.overwrite and _is_current(
+            manifest,
+            base.with_suffix(".pdf"),
+            evidence,
+            options.force_vision,
+            expected,
+            profile_name,
+            model,
+        ):
+            logger.info("[{} {}] SKIP: current evidence", manifest.ticker, manifest.fy)
+            continue
+        pending.append((path, manifest, expected))
+    if not pending:
+        return []
+
+    resolved = resolve_extract_profile(settings.extract, options.profile, options.model)
+    prepared: list[_PreparedExtraction] = []
+    results: list[Path] = []
+    total = len(pending)
+    for index, (path, manifest, expected) in enumerate(pending, start=1):
+        try:
+            job = _prepare_extraction(path, manifest, expected, options.force_vision, index, total)
+        except Exception as error:
+            results.append(_write_failure(path, manifest, error))
+        else:
+            prepared.append(job)
+    results.extend(_run_extractions(prepared, resolved, options.workers))
     return results

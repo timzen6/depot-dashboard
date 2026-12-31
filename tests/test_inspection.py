@@ -25,7 +25,7 @@ def make_config(settings: AppSettings) -> Config:
 
 
 def test_inspections_read_parquet_without_creating_or_modifying_files(tmp_path: Path) -> None:
-    settings = AppSettings(base_dir=tmp_path / "data")
+    settings = AppSettings(base_dir=tmp_path / "data", curated_dir=tmp_path / "curated" / "annual")
     settings.metadata_dir.mkdir(parents=True)
     settings.prices_dir.mkdir(parents=True)
     settings.fundamentals_dir.mkdir(parents=True)
@@ -59,7 +59,9 @@ def test_inspections_read_parquet_without_creating_or_modifying_files(tmp_path: 
 
 
 def test_missing_data_directories_are_not_created(tmp_path: Path) -> None:
-    settings = AppSettings(base_dir=tmp_path / "missing")
+    settings = AppSettings(
+        base_dir=tmp_path / "missing", curated_dir=tmp_path / "curated" / "annual"
+    )
 
     result = inspect_schema(settings)
 

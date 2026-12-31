@@ -313,14 +313,18 @@ class MetricsEngine:
 
     def _pound_fix(self, df: pl.DataFrame, value_cols: list[str] | None = None) -> pl.DataFrame:
         """Normalize pence-denominated prices to pounds."""
-        expr = []
-        for col in value_cols or []:
-            expr.append(
-                pl.when(pl.col("currency") == "GBp")
-                .then(pl.col(col) / 100)
-                .otherwise(pl.col(col))
-                .alias(col)
-            )
+        if "currency" not in df.columns:
+            return df
+        columns = [col for col in value_cols or [] if col in df.columns]
+        if not columns:
+            return df
+        expr = [
+            pl.when(pl.col("currency") == "GBp")
+            .then(pl.col(col) / 100)
+            .otherwise(pl.col(col))
+            .alias(col)
+            for col in columns
+        ]
         expr.append(
             pl.when(pl.col("currency") == "GBp")
             .then(pl.lit("GBP"))
