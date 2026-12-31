@@ -3,6 +3,7 @@
 Supports:
 - etl: Run data extraction and storage pipeline
 - audit-history: Audit 20-year yfinance price and FX histories without writing data
+- report extraction: Slice, extract, build, and verify curated annual reports
 - snapshot: Create compressed backup snapshots
 - restore: Restore data from snapshots
 """
@@ -14,7 +15,8 @@ from pathlib import Path
 import polars as pl
 from loguru import logger
 
-from src.config.settings import load_config
+from src.config.settings import ResolvedExtractProfile, load_config
+from src.core.curated_models import normalize_ticker, promote_curated_reports
 from src.data_mgmt.archiver import DataArchiver
 from src.etl.history_audit import audit_history
 from src.etl.orchestration import ETLOrchestrator
@@ -68,6 +70,88 @@ def cmd_audit_history(args: argparse.Namespace) -> None:
         logger.log("WARNING" if findings else "INFO", message + findings)
     if result.filter(pl.col("status") == "ERROR").height:
         raise SystemExit(1)
+
+
+def cmd_slice_report(args: argparse.Namespace) -> None:
+    from src.etl.llm_client import resolve_extract_profile, sha256_file
+    from src.etl.pdf_slicer import report_metadata, slice_is_current, slice_report
+
+    settings = load_config().settings
+    selected = normalize_ticker(args.ticker) if args.ticker else None
+    paths = [args.pdf] if args.pdf else sorted(settings.raw_reports_dir.glob("*/*.pdf"))
+    jobs: list[tuple[Path, str, int, str]] = []
+    failed = False
+    for path in paths:
+        try:
+            ticker, fy, meta_kind = report_metadata(path, selected)
+        except ValueError as error:
+            logger.error("REVIEW: {}", error)
+            failed = True
+            continue
+        if args.fy is None or fy == args.fy:
+            jobs.append((path, ticker, fy, meta_kind))
+    if args.pages and len(jobs) != 1:
+        raise ValueError("--pages requires exactly one matching report")
+    resolved: ResolvedExtractProfile | None = None
+    for path, ticker, fy, kind in jobs:
+        base = settings.report_slices_dir / ticker / f"{fy}_{kind}"
+        if not args.pages and not args.overwrite and slice_is_current(base, sha256_file(path)):
+            print(f"{ticker} {fy}: SKIP unchanged")
+            continue
+        if args.pages is None and resolved is None:
+            resolved = resolve_extract_profile(settings.extract, args.profile, args.model)
+        try:
+            output, manifest = slice_report(
+                path,
+                settings.report_slices_dir,
+                ticker=selected,
+                pages=args.pages,
+                profile=resolved,
+            )
+            print(f"{ticker} {fy}: {len(manifest.page_map)} pages -> {output}")
+        except Exception as error:
+            failed = True
+            logger.warning("[{} {}] REVIEW: {}", ticker, fy, error)
+    if not jobs and not failed:
+        if selected or args.fy is not None or args.pdf:
+            raise FileNotFoundError("No matching raw PDF reports")
+        print(f"No raw PDF reports found in {settings.raw_reports_dir}")
+    if failed:
+        raise SystemExit(1)
+
+
+def cmd_extract_report(args: argparse.Namespace) -> None:
+    from src.etl.report_extractor import ExtractOptions, extract_reports
+
+    settings = load_config().settings
+    options = ExtractOptions.model_validate(vars(args))
+    paths = extract_reports(settings, options)
+    if any(path.name.endswith(".failed.json") for path in paths):
+        raise SystemExit(1)
+
+
+def cmd_build_curated(args: argparse.Namespace) -> None:
+    from src.etl.curated_builder import build_curated
+
+    settings = load_config().settings
+    results = build_curated(
+        settings.report_slices_dir,
+        settings.curated_dir,
+        settings.fundamentals_dir / "annual",
+        args.ticker,
+    )
+    for ticker, curated, calibration in results:
+        print(f"{ticker}: {len(curated.reports)} curated reports")
+        print(calibration)
+    if args.ticker and not results:
+        raise FileNotFoundError(f"No current evidence for {args.ticker}; run extract-report first")
+
+
+def cmd_verify_curated(args: argparse.Namespace) -> None:
+    settings = load_config().settings
+    path = settings.curated_dir / f"{normalize_ticker(args.ticker)}.json"
+    promoted = promote_curated_reports(path, args.years)
+    print(f"Promoted {promoted} report(s) in {path}")
 
 
 def cmd_snapshot(args: argparse.Namespace) -> None:
@@ -253,6 +337,36 @@ def main() -> None:
         "--tickers", nargs="+", metavar="TICKER", help="Default: configured universe and portfolios"
     )
     parser_audit.set_defaults(func=cmd_audit_history)
+
+    parser_slice = subparsers.add_parser("slice-report", help="Slice annual report statements")
+    parser_slice.add_argument("--ticker")
+    parser_slice.add_argument("--fy", type=int)
+    parser_slice.add_argument("--pdf", type=Path)
+    parser_slice.add_argument("--pages", help="1-based inclusive ranges, e.g. 59-60,66")
+    parser_slice.add_argument("--profile")
+    parser_slice.add_argument("--model")
+    parser_slice.add_argument("--overwrite", action="store_true")
+    parser_slice.set_defaults(func=cmd_slice_report)
+
+    parser_extract = subparsers.add_parser("extract-report", help="Extract slice evidence")
+    parser_extract.add_argument("--ticker")
+    parser_extract.add_argument("--fy", type=int)
+    parser_extract.add_argument("--currency")
+    parser_extract.add_argument("--profile")
+    parser_extract.add_argument("--model")
+    parser_extract.add_argument("--workers", type=int, default=4, metavar="N")
+    parser_extract.add_argument("--force-vision", action="store_true")
+    parser_extract.add_argument("--overwrite", action="store_true")
+    parser_extract.set_defaults(func=cmd_extract_report)
+
+    parser_build = subparsers.add_parser("build-curated", help="Rebuild curated JSON offline")
+    parser_build.add_argument("--ticker")
+    parser_build.set_defaults(func=cmd_build_curated)
+
+    parser_verify = subparsers.add_parser("verify-curated", help="Promote reviewed fiscal years")
+    parser_verify.add_argument("ticker")
+    parser_verify.add_argument("--years", type=int, nargs="+")
+    parser_verify.set_defaults(func=cmd_verify_curated)
 
     # Snapshot command
     parser_snapshot = subparsers.add_parser("snapshot", help="Create compressed data snapshots")

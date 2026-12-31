@@ -6,6 +6,8 @@ canonical primitives (null means not reported), `verified`, `report_date`, and `
 """
 
 import json
+import re
+from collections.abc import Collection
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -32,6 +34,14 @@ CURATED_PRIMITIVES = (
 
 FileStamp = tuple[str, int, int]
 CuratedFileStamp = tuple[FileStamp, ...]
+
+
+def normalize_ticker(ticker: str) -> str:
+    """Return an upper-case ticker that is safe to use as one filename component."""
+    normalized = ticker.strip().upper()
+    if not re.fullmatch(r"[A-Z0-9][A-Z0-9.-]*", normalized):
+        raise ValueError(f"Invalid ticker: {ticker!r}")
+    return normalized
 
 
 class CuratedAnnualReport(BaseModel):
@@ -82,6 +92,52 @@ class CuratedAnnualFile(BaseModel):
         return self
 
 
+def load_curated_file(path: Path) -> CuratedAnnualFile:
+    """Load one ticker file, treating a missing file as an empty collection."""
+    if not path.exists():
+        return CuratedAnnualFile(reports=[])
+    return CuratedAnnualFile.model_validate_json(path.read_text(encoding="utf-8"))
+
+
+def write_json_atomic(path: Path, payload: Any) -> None:
+    """Write deterministic JSON through a sibling temporary file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(f"{path.suffix}.tmp")
+    try:
+        temporary.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def write_curated_file(path: Path, curated_file: CuratedAnnualFile) -> None:
+    write_json_atomic(path, curated_file.model_dump(mode="json"))
+
+
+def promote_curated_reports(path: Path, years: Collection[int] | None = None) -> int:
+    current = load_curated_file(path)
+    selected = [
+        report for report in current.reports if years is None or report.report_date.year in years
+    ]
+    if not selected:
+        raise ValueError("No curated reports match the requested fiscal years")
+    promoted = sum(not report.verified for report in selected)
+    if promoted:
+        dates = {report.report_date for report in selected}
+        write_curated_file(
+            path,
+            CuratedAnnualFile(
+                reports=[
+                    report.model_copy(update={"verified": True})
+                    if report.report_date in dates
+                    else report
+                    for report in current.reports
+                ]
+            ),
+        )
+    return promoted
+
+
 CURATED_ANNUAL_SCHEMA: dict[str, DataTypeClass] = {
     "ticker": pl.Utf8,
     "report_date": pl.Date,
@@ -112,9 +168,8 @@ def load_curated_annual(directory: Path) -> pl.DataFrame:
 
     frames: list[pl.DataFrame] = []
     for path in sorted(directory.glob("*.json")):
-        payload: Any = json.loads(path.read_text(encoding="utf-8"))
-        curated_file = CuratedAnnualFile.model_validate(payload)
-        frames.append(curated_reports_frame(path.stem, curated_file.reports))
+        curated_file = load_curated_file(path)
+        frames.append(curated_reports_frame(normalize_ticker(path.stem), curated_file.reports))
     if not frames:
         return pl.DataFrame(schema=CURATED_ANNUAL_SCHEMA)
     return pl.concat(frames, how="vertical")

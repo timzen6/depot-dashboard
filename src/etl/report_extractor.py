@@ -1,0 +1,206 @@
+"""Text-first, concurrent Bronze evidence extraction from persisted slices."""
+
+import base64
+import re
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any, Literal
+
+import polars as pl
+import pymupdf
+from loguru import logger
+from pydantic import BaseModel, ConfigDict
+
+from src.config.settings import AppSettings, ResolvedExtractProfile
+from src.core.curated_models import normalize_ticker, write_json_atomic
+from src.core.report_extraction_models import EvidenceFile, ExtractionBatch, SliceManifest
+from src.etl.llm_client import request_json, resolve_extract_profile, sha256_file
+
+
+class ExtractOptions(BaseModel):
+    """Validate CLI options while ignoring argparse's command and callback."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    ticker: str | None = None
+    fy: int | None = None
+    currency: str | None = None
+    profile: str | None = None
+    model: str | None = None
+    workers: int = 4
+    force_vision: bool = False
+    overwrite: bool = False
+
+
+def _currency(value: str) -> str:
+    normalized = value.strip().upper()
+    if not normalized:
+        raise ValueError("currency must not be blank")
+    return normalized
+
+
+def infer_currency(settings: AppSettings, ticker: str, override: str | None = None) -> str:
+    if override is not None:
+        return _currency(override)
+    annual = settings.fundamentals_dir / "annual" / f"fundamentals_{ticker}.parquet"
+    metadata = settings.metadata_dir / "asset_metadata.parquet"
+    for path in (annual, metadata):
+        if not path.exists():
+            continue
+        schema = pl.read_parquet_schema(path)
+        if "currency" not in schema:
+            continue
+        columns: list[str] = [name for name in ("ticker", "currency") if name in schema]
+        frame = pl.read_parquet(path, columns=columns)
+        if "ticker" in frame.columns:
+            frame = frame.filter(pl.col("ticker") == ticker)
+        values = {_currency(str(value)) for value in frame["currency"].drop_nulls().unique()}
+        if len(values) == 1:
+            return values.pop()
+        if values:
+            raise ValueError(f"Ambiguous currencies for {ticker}: {sorted(values)}")
+    raise ValueError(f"Cannot infer statement currency for {ticker}; pass --currency")
+
+
+def _base_path(manifest_path: Path) -> Path:
+    return manifest_path.with_name(manifest_path.name.removesuffix(".slice.json"))
+
+
+def _is_current(manifest: SliceManifest, pdf: Path, evidence: Path, mode: str) -> bool:
+    if not pdf.exists() or not evidence.exists() or sha256_file(pdf) != manifest.slice_sha256:
+        return False
+    try:
+        existing = EvidenceFile.model_validate_json(evidence.read_text(encoding="utf-8"))
+    except ValueError:
+        return False
+    return existing.slice_sha256 == manifest.slice_sha256 and existing.mode == mode
+
+
+def page_inputs(pdf: Path, manifest: SliceManifest, force_vision: bool) -> list[dict[str, Any]]:
+    inputs: list[dict[str, Any]] = []
+    with pymupdf.open(str(pdf)) as document:  # type: ignore[no-untyped-call]
+        keys = sorted(int(key) for key in manifest.page_map)
+        if keys != list(range(1, document.page_count + 1)):
+            raise ValueError(f"Invalid page map for {pdf}")
+        for key in keys:
+            original = manifest.page_map[str(key)]
+            page = document[key - 1]
+            text = page.get_text("text", sort=True)
+            numeric_tokens = len(re.findall(r"\d+(?:[.,]\d+)*", text))
+            label = f"Slice page {key} = Original page {original}"
+            if not force_vision and len("".join(text.split())) >= 250 and numeric_tokens >= 5:
+                inputs.append({"type": "text", "text": f"{label}\n{text}"})
+                continue
+            encoded = base64.b64encode(page.get_pixmap(dpi=150).tobytes("png")).decode()
+            inputs.extend(
+                [
+                    {"type": "text", "text": label},
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{encoded}"}},
+                ]
+            )
+    return inputs
+
+
+PROMPT = """Extract every visible annual fiscal-year column from consolidated statements.
+Return unsigned reported_number plus table_sign; never calculate totals.
+Use header unit_multiplier and per-cell overrides. Identify column currency and report date.
+Use GAAP consolidated figures, parent net income, and negative signs for cash outflows.
+Exclude non-GAAP, standalone/parent-only, NCI, and convenience-FX columns.
+total_debt and capital_expenditure are lists of 1-3 printed component rows.
+Include diluted average shares across economic share classes only when explicitly reported.
+For diluted_average_shares, use column_currency=SHARES and any thousand/million share override.
+Capex includes only PP&E/intangible purchases, never acquisitions; always use table_sign=-1.
+Debt components are gross borrowings with table_sign=1, never net debt or negative borrowings."""
+
+
+def extract_slice(
+    manifest_path: Path,
+    manifest: SliceManifest,
+    profile: ResolvedExtractProfile,
+    expected_currency: str,
+    force_vision: bool,
+) -> Path:
+    base = _base_path(manifest_path)
+    pdf = base.with_suffix(".pdf")
+    evidence_path = base.with_suffix(".evidence.json")
+    failed_path = base.with_suffix(".failed.json")
+    mode: Literal["text", "vision"] = "vision" if force_vision else "text"
+    try:
+        content = page_inputs(pdf, manifest, force_vision)
+        extraction = request_json(profile, PROMPT, content, ExtractionBatch)
+        evidence = EvidenceFile(
+            ticker=manifest.ticker,
+            fy=manifest.fy,
+            kind=manifest.kind,
+            slice_sha256=manifest.slice_sha256,
+            page_map=manifest.page_map,
+            profile=profile.name,
+            model=profile.model,
+            mode=mode,
+            expected_currency=expected_currency,
+            extraction=extraction,
+        )
+        write_json_atomic(evidence_path, evidence.model_dump(mode="json"))
+        failed_path.unlink(missing_ok=True)
+        logger.info(
+            "[{} {}] OK: {} report(s) -> {}",
+            manifest.ticker,
+            manifest.fy,
+            len(extraction.reports),
+            evidence_path,
+        )
+        return evidence_path
+    except Exception as error:
+        write_json_atomic(
+            failed_path,
+            {
+                "ticker": manifest.ticker,
+                "fy": manifest.fy,
+                "kind": manifest.kind,
+                "slice_sha256": manifest.slice_sha256,
+                "error": str(error),
+                "raw_response": getattr(error, "raw_response", None),
+            },
+        )
+        logger.error("[{} {}] FAILED: {}", manifest.ticker, manifest.fy, error)
+        return failed_path
+
+
+def extract_reports(settings: AppSettings, options: ExtractOptions) -> list[Path]:
+    if options.workers < 1:
+        raise ValueError("workers must be positive")
+    selected = normalize_ticker(options.ticker) if options.ticker else None
+    mode = "vision" if options.force_vision else "text"
+    pending: list[tuple[Path, SliceManifest, str]] = []
+    currencies: dict[str, str] = {}
+    matched = 0
+    for path in sorted(settings.report_slices_dir.glob("*/*.slice.json")):
+        manifest = SliceManifest.model_validate_json(path.read_text(encoding="utf-8"))
+        if (selected and manifest.ticker != selected) or (
+            options.fy is not None and manifest.fy != options.fy
+        ):
+            continue
+        matched += 1
+        base = _base_path(path)
+        evidence = base.with_suffix(".evidence.json")
+        if not options.overwrite and _is_current(
+            manifest, base.with_suffix(".pdf"), evidence, mode
+        ):
+            logger.info("[{} {}] SKIP: current evidence", manifest.ticker, manifest.fy)
+            continue
+        if manifest.ticker not in currencies:
+            currencies[manifest.ticker] = infer_currency(
+                settings, manifest.ticker, options.currency
+            )
+        pending.append((path, manifest, currencies[manifest.ticker]))
+    if not matched and (selected or options.fy is not None):
+        raise FileNotFoundError("No matching slices; run slice-report first")
+    if not pending:
+        return []
+    resolved = resolve_extract_profile(settings.extract, options.profile, options.model)
+    with ThreadPoolExecutor(max_workers=options.workers) as pool:
+        futures = [
+            pool.submit(extract_slice, path, manifest, resolved, expected, options.force_vision)
+            for path, manifest, expected in pending
+        ]
+        return [future.result() for future in futures]

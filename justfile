@@ -1,4 +1,3 @@
-set dotenv-load := true
 set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
 
 base_branch := env("BASE_BRANCH", "origin/main")
@@ -41,6 +40,22 @@ fundamentals *flags:
 # Audit fresh 20Y yfinance histories without modifying local data
 audit-history *flags:
     uv run qc audit-history {{flags}}
+
+# Slice raw annual reports into reviewable statement PDFs, then stop
+slice-report *flags:
+    uv run --extra extract qc slice-report {{flags}}
+
+# Extract structured evidence from existing slices, then stop
+extract-report *flags:
+    uv run --extra extract qc extract-report {{flags}}
+
+# Rebuild curated annual JSON offline from persisted evidence
+build-curated *flags:
+    uv run qc build-curated {{flags}}
+
+# Promote reviewed fiscal years to verified=true
+verify-curated *flags:
+    uv run qc verify-curated {{flags}}
 
 # Run metadata + ETL pipeline (e.g. just etl --full)
 etl *flags:

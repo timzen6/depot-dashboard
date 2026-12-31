@@ -25,12 +25,54 @@ class UniverseConfig(BaseModel):
         return self.stocks + self.price_only
 
 
+class ExtractProfile(BaseModel):
+    """OpenAI-compatible endpoint and its dedicated credential key."""
+
+    base_url: str
+    api_key_env: str
+    model: str
+
+
+class ResolvedExtractProfile(BaseModel):
+    """Runtime profile; the credential is never included in representations."""
+
+    name: str
+    base_url: str
+    model: str
+    api_key: str = Field(repr=False)
+
+
+def _default_extract_profiles() -> dict[str, ExtractProfile]:
+    return {
+        "mistral": ExtractProfile(
+            base_url="https://api.mistral.ai/v1",
+            api_key_env="MISTRAL_API_KEY",
+            model="mistral-5-0-flash",
+        ),
+        "requesty": ExtractProfile(
+            base_url="https://router.requesty.ai/v1",
+            api_key_env="REQUESTY_API_KEY",
+            model="google/gemini-2.5-flash",
+        ),
+    }
+
+
+class ExtractSettings(BaseModel):
+    """Provider profiles for optional annual-report extraction."""
+
+    default_profile: str = "mistral"
+    profiles: dict[str, ExtractProfile] = Field(default_factory=_default_extract_profiles)
+
+
 class AppSettings(BaseModel):
     """Application-level settings."""
 
     base_dir: Path = Field(default=Path("data/prod"))
     archive_dir: Path = Field(default=Path("data/archive"))
     curated_dir: Path = Field(default=Path("data/curated/annual"))
+    raw_reports_dir: Path = Field(default=Path("data/raw/reports"))
+    report_slices_dir: Path = Field(default=Path("data/report_slices"))
+    extract: ExtractSettings = Field(default_factory=ExtractSettings)
     initial_price_start_date: str = Field(default="2021-01-01")
 
     etf_config_dir: Path = Field(default=Path("config/etfs"))

@@ -151,7 +151,7 @@ just pc              # pre-commit hooks (ruff, formatting, secret scanning, ...)
 just verify          # Ruff, formatting, strict MyPy, and tests
 just meta --full     # update asset metadata for all tickers
 just etl --full      # metadata + prices + fundamentals ETL
-just snapshot        # create compressed data snapshots
+just snapshot        # create market-data and curated-report snapshots
 just test            # run pytest
 just app             # launch the Streamlit dashboard
 just mcp             # serve read-only research tools over MCP stdio
@@ -159,6 +159,21 @@ just get-context     # bundle project docs into a Markdown payload (devkit conte
 just project-export  # export GitHub Project items to llm_inputs/project_items.json (devkit project-export)
 just pr-diff         # pre-commit, then PR diff report against the base branch (devkit pr-diff)
 ```
+
+### 📄 Annual report extraction
+Place PDFs under `data/raw/reports/<ticker>/` and set `MISTRAL_API_KEY` in `.env`.
+The recipes install optional extraction dependencies; every stage stops after saving its artifacts.
+
+```bash
+just slice-report
+just slice-report --ticker V --fy 2026 --pages 59,60,66  # optional manual override
+just extract-report --ticker V --fy 2026
+just build-curated --ticker V
+just verify-curated V --years 2024 2025 2026
+```
+
+Inspect slices and evidence under `data/report_slices/`. `build-curated` rebuilds JSON offline;
+only promote reviewed fiscal years with `verify-curated`.
 
 ## 🛠 Quality Assurance
 

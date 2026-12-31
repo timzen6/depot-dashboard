@@ -82,6 +82,9 @@ def test_research_has_no_ui_imports() -> None:
         "src.etl",
         "src.core.admin_engine",
         "src.core.portfolio_reader",
+        "pymupdf",
+        "fitz",
+        "openai",
     )
     violations: list[str] = []
     for path in sorted((SRC_ROOT / "research").rglob("*.py")):
@@ -101,12 +104,34 @@ def test_research_has_no_ui_imports() -> None:
     )
 
 
+@pytest.mark.parametrize("layer", ["app", "mcp_server"])
+def test_read_layers_have_no_pdf_or_llm_imports(layer: str) -> None:
+    forbidden = ("pymupdf", "fitz", "openai")
+    violations: list[str] = []
+    for path in sorted((SRC_ROOT / layer).rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                module = _resolve_from_module(path, node)
+                modules = [module, *(f"{module}.{alias.name}" for alias in node.names)]
+            else:
+                continue
+            for module in modules:
+                if any(module == root or module.startswith(f"{root}.") for root in forbidden):
+                    violations.append(f"{path.relative_to(ROOT)}:{node.lineno}: {module}")
+    assert not violations, "Read layers must not import PDF/LLM packages:\n" + "\n".join(violations)
+
+
 def test_read_service_imports_do_not_load_app_or_streamlit() -> None:
     code = (
         "import sys\n"
         "import src.core.stock_data\n"
         "from src.research import context, dcf, universe\n"
         "assert 'streamlit' not in sys.modules\n"
+        "assert not any(\n"
+        "    name.split('.')[0] in {'pymupdf', 'fitz', 'openai'} for name in sys.modules\n"
+        ")\n"
         "assert not any(\n"
         "    name == 'src.app' or name.startswith('src.app.') for name in sys.modules\n"
         ")\n"
@@ -129,6 +154,7 @@ def test_mcp_server_imports_do_not_load_ui_etl_or_portfolios() -> None:
         "forbidden = (\n"
         "    'streamlit', 'yfinance', 'src.app', 'src.etl',\n"
         "    'src.core.admin_engine', 'src.core.portfolio_reader',\n"
+        "    'pymupdf', 'fitz', 'openai',\n"
         ")\n"
         "assert not any(\n"
         "    name == root or name.startswith(f'{root}.')\n"
@@ -142,6 +168,24 @@ def test_mcp_server_imports_do_not_load_ui_etl_or_portfolios() -> None:
         check=True,
         capture_output=True,
         text=True,
+    )
+
+
+def test_curated_builder_imports_without_extract_runtime() -> None:
+    code = (
+        "import sys\n"
+        "import src.etl.curated_builder\n"
+        "forbidden = (\n"
+        "    'pymupdf', 'fitz', 'openai',\n"
+        "    'src.etl.report_extractor', 'src.etl.llm_client',\n"
+        ")\n"
+        "assert not any(\n"
+        "    name == root or name.startswith(f'{root}.')\n"
+        "    for name in sys.modules for root in forbidden\n"
+        ")\n"
+    )
+    subprocess.run(
+        [sys.executable, "-c", code], cwd=ROOT, check=True, capture_output=True, text=True
     )
 
 
@@ -183,6 +227,7 @@ assert set(dashboard.portfolios) == {'system', 'user'}
 assert dashboard.open_tickers == {'system': [], 'user': ['TEST']}
 assert 'src.core.admin_engine' not in sys.modules
 assert not any(n.split('.')[0] == 'yfinance' or n.startswith('src.etl') for n in sys.modules)
+assert not any(n.split('.')[0] in {'pymupdf', 'fitz', 'openai'} for n in sys.modules)
 assert sorted(root.rglob('*')) == before
 """
     (tmp_path / "config.yaml").write_text(
