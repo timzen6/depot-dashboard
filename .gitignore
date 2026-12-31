@@ -225,6 +225,8 @@ data/curated/*
 playground
 .aider*
 
+config/portfolios/*
+
 # macOS
 .DS_Store
 
