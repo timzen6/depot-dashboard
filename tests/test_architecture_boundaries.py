@@ -175,9 +175,10 @@ def test_curated_builder_imports_without_extract_runtime() -> None:
     code = (
         "import sys\n"
         "import src.etl.curated_builder\n"
+        "import src.etl.extraction_models\n"
         "forbidden = (\n"
         "    'pymupdf', 'fitz', 'openai',\n"
-        "    'src.etl.report_extractor', 'src.etl.llm_client',\n"
+        "    'src.etl.report_extractor', 'src.etl.pdf_slicer', 'src.etl.llm_client',\n"
         ")\n"
         "assert not any(\n"
         "    name == root or name.startswith(f'{root}.')\n"

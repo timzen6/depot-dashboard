@@ -172,15 +172,17 @@ just build-curated --ticker V
 just verify-curated V --years 2024 2025 2026
 ```
 
-Inspect slices and evidence under `data/report_slices/`. `build-curated` rebuilds JSON offline;
-only promote reviewed fiscal years with `verify-curated`.
+Inspect slices and evidence under `data/report_slices/`. `build-curated` merges evidence into the
+existing ledger offline. It preserves conflicting verified values unless you pass `--overwrite`;
+backfilled or replaced values go back for review. `verify-curated` promotes all unverified years
+when `--years` is omitted. `just test-golden` checks the available local evidence for the benchmark cohort.
 
 ## 🛠 Quality Assurance
 
 The codebase enforces strict standards to ensure maintainability (simulating a long-term industrial project lifecycle).
 
 ```bash
-just verify  # Runs Ruff, formatting, strict MyPy, and the complete test suite
+just verify  # Runs Ruff, formatting, strict MyPy, and the default offline test suite
 ```
 
 ## 📝 License

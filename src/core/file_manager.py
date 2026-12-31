@@ -1,15 +1,34 @@
-"""Parquet file storage with atomic write guarantees.
+"""Parquet and JSON file storage with atomic write guarantees.
 
-Handles all file I/O operations using Polars DataFrames.
 Atomic writes prevent data corruption by writing to temporary files first.
 """
 
+import json
 from collections.abc import Mapping
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from typing import Any
 
 import polars as pl
 from loguru import logger
 from polars.datatypes import DataTypeClass
+
+
+def write_json_atomic(path: Path, payload: Any) -> None:
+    """Publish deterministic JSON without sharing temporary files between writers."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, suffix=".tmp", delete=False
+    ) as stream:
+        temporary = Path(stream.name)
+        try:
+            json.dump(payload, stream, indent=2, sort_keys=True)
+            stream.write("\n")
+            stream.close()
+            temporary.replace(path)
+        finally:
+            stream.close()
+            temporary.unlink(missing_ok=True)
 
 
 def validate_schema(df: pl.DataFrame, expected_schema: Mapping[str, DataTypeClass]) -> None:

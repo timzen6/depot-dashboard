@@ -12,6 +12,7 @@ dependencies = [
     "polars>=1.36.1",
     "pandas>=2.0.0",
     "pydantic>=2.0.0",
+    "pydantic-settings>=2.0",
     "streamlit>=1.62.0",
     "plotly>=5.18.0",
     "yfinance>=0.2.35",
@@ -31,7 +32,6 @@ extract = [
 
 [dependency-groups]
 dev = [
-    "pymupdf>=1.24",
     "ruff>=0.1.0",
     "pre-commit>=3.6.0",
     "mypy>=1.8.0",
@@ -87,6 +87,8 @@ module = [
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
+addopts = '-m "not golden"'
+markers = ["golden: validates locally extracted annual report artifacts"]
 testpaths = ["tests"]
 python_files = "test_*.py"
 python_functions = "test_*"

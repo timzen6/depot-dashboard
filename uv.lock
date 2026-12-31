@@ -2440,6 +2440,7 @@ dependencies = [
     { name = "polars" },
     { name = "pydantic", version = "2.12.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.15'" },
     { name = "pydantic", version = "2.14.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.15'" },
+    { name = "pydantic-settings" },
     { name = "python-dateutil" },
     { name = "pyyaml" },
     { name = "streamlit" },
@@ -2458,7 +2459,6 @@ extract = [
 dev = [
     { name = "mypy" },
     { name = "pre-commit" },
-    { name = "pymupdf" },
     { name = "pytest" },
     { name = "ruff" },
     { name = "rust-just" },
@@ -2475,6 +2475,7 @@ requires-dist = [
     { name = "plotly", specifier = ">=5.18.0" },
     { name = "polars", specifier = ">=1.36.1" },
     { name = "pydantic", specifier = ">=2.0.0" },
+    { name = "pydantic-settings", specifier = ">=2.0" },
     { name = "pymupdf", marker = "extra == 'extract'", specifier = ">=1.24" },
     { name = "python-dateutil", specifier = ">=2.8.2" },
     { name = "pyyaml", specifier = ">=6.0.3" },
@@ -2489,7 +2490,6 @@ provides-extras = ["extract"]
 dev = [
     { name = "mypy", specifier = ">=1.8.0" },
     { name = "pre-commit", specifier = ">=3.6.0" },
-    { name = "pymupdf", specifier = ">=1.24" },
     { name = "pytest", specifier = ">=7.4.0" },
     { name = "ruff", specifier = ">=0.1.0" },
     { name = "rust-just", specifier = ">=1.36.0" },

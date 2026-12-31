@@ -7,7 +7,7 @@ from typing import Any, TypeVar
 
 from pydantic import BaseModel
 
-from src.config.settings import ExtractSettings, ResolvedExtractProfile
+from src.config.settings import ExtractCredentials, ExtractSettings, ResolvedExtractProfile
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
 
@@ -16,30 +16,6 @@ class JSONResponseError(ValueError):
     def __init__(self, message: str, raw_response: str | None) -> None:
         super().__init__(message)
         self.raw_response = raw_response
-
-
-def _read_env(path: Path) -> dict[str, str]:
-    values: dict[str, str] = {}
-    if not path.exists():
-        return values
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        key, separator, value = line.removeprefix("export ").partition("=")
-        if not separator:
-            continue
-        value = value.strip()
-        if value[:1] in {"'", '"'}:
-            quote = value[0]
-            end = value.find(quote, 1)
-            if end < 0:
-                raise ValueError(f"Unterminated quoted value in {path}")
-            value = value[1:end]
-        else:
-            value = value.split("#", 1)[0].rstrip()
-        values[key.strip()] = value
-    return values
 
 
 def resolve_extract_profile(
@@ -53,8 +29,9 @@ def resolve_extract_profile(
     if selected not in settings.profiles:
         raise ValueError(f"Unknown extract profile: {selected!r}")
     profile = settings.profiles[selected]
-    api_key = _read_env(env_path).get(profile.api_key_env)
-    if not api_key:
+    credentials = ExtractCredentials(_env_file=env_path)  # type: ignore[call-arg]
+    api_key = credentials.__pydantic_extra__.get(profile.api_key_env.lower())
+    if api_key is None or not api_key.get_secret_value():
         raise ValueError(f"Set {profile.api_key_env} in {env_path} before extraction")
     return ResolvedExtractProfile(
         name=selected,
@@ -85,7 +62,7 @@ def request_json(
     profile: ResolvedExtractProfile, instructions: str, content: Any, schema: type[ModelT]
 ) -> ModelT:
     """Call one OpenAI-compatible strict-JSON endpoint and validate its response."""
-    client = _openai_client(profile.base_url, profile.api_key)
+    client = _openai_client(profile.base_url, profile.api_key.get_secret_value())
     kwargs: dict[str, Any] = dict(
         model=profile.model,
         messages=[

@@ -27,6 +27,10 @@ verify: check test
 test *args:
     uv run pytest -q --tb=short {{args}}
 
+# Check local report extraction artifacts without network calls
+test-golden:
+    uv run pytest -q -rs -m golden tests/test_extract_golden.py
+
 # --- Project-specific recipes (do not backport to py-project-template) ---
 
 # Update asset metadata (e.g. just meta --full)
@@ -49,7 +53,7 @@ slice-report *flags:
 extract-report *flags:
     uv run --extra extract qc extract-report {{flags}}
 
-# Rebuild curated annual JSON offline from persisted evidence
+# Merge persisted evidence into the curated annual ledger offline
 build-curated *flags:
     uv run qc build-curated {{flags}}
 

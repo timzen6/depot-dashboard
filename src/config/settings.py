@@ -8,7 +8,12 @@ from typing import Any, Literal
 
 import yaml
 from loguru import logger
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
+from pydantic_settings import (
+    BaseSettings,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
 
 from src.config.models import PortfoliosConfig
 
@@ -34,13 +39,36 @@ class ExtractProfile(BaseModel):
     reasoning_effort: Literal["low", "medium", "high", "max"] | None = None
 
 
+class ExtractCredentials(BaseSettings):
+    """Read only the selected dotenv file; profile keys are configurable in YAML."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="allow",
+        hide_input_in_errors=True,
+    )
+    __pydantic_extra__: dict[str, SecretStr] = Field(init=False)
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        return (dotenv_settings,)
+
+
 class ResolvedExtractProfile(BaseModel):
     """Runtime profile; the credential is never included in representations."""
 
     name: str
     base_url: str
     model: str
-    api_key: str = Field(repr=False)
+    api_key: SecretStr
     reasoning_effort: Literal["low", "medium", "high", "max"] | None = None
 
 

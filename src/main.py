@@ -10,14 +10,12 @@ Supports:
 
 import argparse
 import sys
-from concurrent.futures import ThreadPoolExecutor
-from functools import partial
 from pathlib import Path
 
 import polars as pl
 from loguru import logger
 
-from src.config.settings import ResolvedExtractProfile, load_config
+from src.config.settings import load_config
 from src.core.curated_models import normalize_ticker, promote_curated_reports
 from src.data_mgmt.archiver import DataArchiver
 from src.etl.history_audit import audit_history
@@ -75,66 +73,11 @@ def cmd_audit_history(args: argparse.Namespace) -> None:
 
 
 def cmd_slice_report(args: argparse.Namespace) -> None:
-    from src.etl.llm_client import resolve_extract_profile, sha256_file
-    from src.etl.pdf_slicer import report_metadata, slice_is_current, slice_report
+    from src.etl.pdf_slicer import SliceOptions, slice_reports
 
     settings = load_config().settings
-    selected = normalize_ticker(args.ticker) if args.ticker else None
-    paths = [args.pdf] if args.pdf else sorted(settings.raw_reports_dir.glob("*/*.pdf"))
-    jobs: list[tuple[Path, str, int, str]] = []
-    seen: set[tuple[str, int, str]] = set()
-    failed = False
-    for path in paths:
-        try:
-            ticker, fy, meta_kind = report_metadata(path, selected)
-        except ValueError as error:
-            logger.error("REVIEW: {}", error)
-            failed = True
-            continue
-        if args.fy is None or fy == args.fy:
-            target = (ticker, fy, meta_kind)
-            if target in seen:
-                logger.warning("REVIEW: duplicate raw PDFs for {} {} ({})", ticker, fy, meta_kind)
-                continue
-            seen.add(target)
-            jobs.append((path, ticker, fy, meta_kind))
-    if args.pages and len(jobs) != 1:
-        raise ValueError("--pages requires exactly one matching report")
-    resolved: ResolvedExtractProfile | None = None
-    pending: list[tuple[Path, str, int, str]] = []
-    for path, ticker, fy, kind in jobs:
-        digest = sha256_file(path)
-        base = settings.report_slices_dir / ticker / f"{fy}_{kind}"
-        if not args.pages and not args.overwrite and slice_is_current(base, digest):
-            print(f"{ticker} {fy}: SKIP unchanged")
-            continue
-        if args.pages is None and resolved is None:
-            resolved = resolve_extract_profile(settings.extract, args.profile, args.model)
-        pending.append((path, ticker, fy, digest))
-    run = partial(
-        slice_report,
-        output_dir=settings.report_slices_dir,
-        ticker=selected,
-        pages=args.pages,
-        profile=resolved,
-    )
-    with ThreadPoolExecutor(max_workers=args.workers) as pool:
-        futures = [
-            (pool.submit(run, path, source_sha256=digest), ticker, fy)
-            for path, ticker, fy, digest in pending
-        ]
-        for future, ticker, fy in futures:
-            try:
-                output, manifest = future.result()
-                print(f"{ticker} {fy}: {len(manifest.page_map)} pages -> {output}")
-            except Exception as error:
-                failed = True
-                logger.warning("[{} {}] REVIEW: {}", ticker, fy, error)
-    if not jobs and not failed:
-        if selected or args.fy is not None or args.pdf:
-            raise FileNotFoundError("No matching raw PDF reports")
-        print(f"No raw PDF reports found in {settings.raw_reports_dir}")
-    if failed:
+    options = SliceOptions.model_validate(vars(args))
+    if not slice_reports(settings, options):
         raise SystemExit(1)
 
 
@@ -157,6 +100,7 @@ def cmd_build_curated(args: argparse.Namespace) -> None:
         settings.curated_dir,
         settings.fundamentals_dir / "annual",
         args.ticker,
+        overwrite=args.overwrite,
     )
     for ticker, curated, calibration in results:
         print(f"{ticker}: {len(curated.reports)} curated reports")
@@ -169,7 +113,8 @@ def cmd_verify_curated(args: argparse.Namespace) -> None:
     settings = load_config().settings
     path = settings.curated_dir / f"{normalize_ticker(args.ticker)}.json"
     promoted = promote_curated_reports(path, args.years)
-    print(f"Promoted {promoted} report(s) in {path}")
+    years = ", ".join(f"FY{year}" for year in promoted)
+    print(f"{path}: promoted {years}" if years else f"{path}: no fiscal years to promote")
 
 
 def cmd_snapshot(args: argparse.Namespace) -> None:
@@ -378,13 +323,14 @@ def main() -> None:
     parser_extract.add_argument("--overwrite", action="store_true")
     parser_extract.set_defaults(func=cmd_extract_report)
 
-    parser_build = subparsers.add_parser("build-curated", help="Rebuild curated JSON offline")
+    parser_build = subparsers.add_parser("build-curated", help="Merge evidence into curated JSON")
     parser_build.add_argument("--ticker")
+    parser_build.add_argument("--overwrite", action="store_true", help="Replace verified values")
     parser_build.set_defaults(func=cmd_build_curated)
 
     parser_verify = subparsers.add_parser("verify-curated", help="Promote reviewed fiscal years")
     parser_verify.add_argument("ticker")
-    parser_verify.add_argument("--years", type=int, nargs="+")
+    parser_verify.add_argument("--years", type=int, nargs="+", help="Default: all unverified years")
     parser_verify.set_defaults(func=cmd_verify_curated)
 
     # Snapshot command

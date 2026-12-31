@@ -12,8 +12,15 @@ from loguru import logger
 from pydantic import BaseModel, ConfigDict
 
 from src.config.settings import AppSettings, ResolvedExtractProfile
-from src.core.curated_models import normalize_ticker, write_json_atomic
-from src.core.report_extraction_models import EvidenceFile, ExtractionBatch, SliceManifest
+from src.core.curated_models import normalize_ticker
+from src.core.file_manager import write_json_atomic
+from src.etl.extraction_models import (
+    EvidenceFile,
+    ExtractionBatch,
+    SliceLink,
+    SliceManifest,
+    normalize_currency,
+)
 from src.etl.llm_client import request_json, resolve_extract_profile, sha256_file
 
 
@@ -32,16 +39,9 @@ class ExtractOptions(BaseModel):
     overwrite: bool = False
 
 
-def _currency(value: str) -> str:
-    normalized = value.strip().upper()
-    if not normalized:
-        raise ValueError("currency must not be blank")
-    return normalized
-
-
 def infer_currency(settings: AppSettings, ticker: str, override: str | None = None) -> str:
     if override is not None:
-        return _currency(override)
+        return normalize_currency(override)
     annual = settings.fundamentals_dir / "annual" / f"fundamentals_{ticker}.parquet"
     metadata = settings.metadata_dir / "asset_metadata.parquet"
     for path in (annual, metadata):
@@ -54,7 +54,9 @@ def infer_currency(settings: AppSettings, ticker: str, override: str | None = No
         frame = pl.read_parquet(path, columns=columns)
         if "ticker" in frame.columns:
             frame = frame.filter(pl.col("ticker") == ticker)
-        values = {_currency(str(value)) for value in frame["currency"].drop_nulls().unique()}
+        values = {
+            normalize_currency(str(value)) for value in frame["currency"].drop_nulls().unique()
+        }
         if len(values) == 1:
             return values.pop()
         if values:
@@ -73,7 +75,8 @@ def _is_current(manifest: SliceManifest, pdf: Path, evidence: Path, force_vision
         existing = EvidenceFile.model_validate_json(evidence.read_text(encoding="utf-8"))
     except ValueError:
         return False
-    if existing.slice_sha256 != manifest.slice_sha256:
+    fields = set(SliceLink.model_fields)
+    if existing.model_dump(include=fields) != manifest.model_dump(include=fields):
         return False
     if force_vision:
         return existing.mode == "vision"
@@ -137,7 +140,10 @@ def extract_slice(
     pdf = base.with_suffix(".pdf")
     evidence_path = base.with_suffix(".evidence.json")
     failed_path = base.with_suffix(".failed.json")
+    extraction = None
     try:
+        if sha256_file(pdf) != manifest.slice_sha256:
+            raise ValueError(f"Slice PDF does not match its manifest: {pdf}; rerun slice-report")
         content, actual_mode = page_inputs(pdf, manifest, force_vision)
         extraction = request_json(profile, PROMPT, content, ExtractionBatch)
         evidence = EvidenceFile(
@@ -171,7 +177,9 @@ def extract_slice(
                 "kind": manifest.kind,
                 "slice_sha256": manifest.slice_sha256,
                 "error": str(error),
-                "raw_response": getattr(error, "raw_response", None),
+                "raw_response": extraction.model_dump_json()
+                if extraction is not None
+                else getattr(error, "raw_response", None),
             },
         )
         logger.error("[{} {}] FAILED: {}", manifest.ticker, manifest.fy, error)

@@ -1,18 +1,30 @@
-"""Visual PDF page index, LLM page routing, and atomic statement slicing."""
+"""Find raw reports and save reviewable statement slices.
+
+The page index keeps the LLM input small; manual selections bypass routing.
+"""
+
+from __future__ import annotations
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from functools import partial
 from pathlib import Path
-from typing import Any, Literal
+from tempfile import NamedTemporaryFile
+from typing import TYPE_CHECKING, Any, Literal
 
-import pymupdf
+from loguru import logger
+from pydantic import BaseModel, ConfigDict, Field
 
-from src.config.settings import ResolvedExtractProfile
-from src.core.curated_models import normalize_ticker, write_json_atomic
-from src.core.report_extraction_models import PageSelection, SliceManifest
-from src.etl.llm_client import request_json, sha256_file
+from src.core.curated_models import normalize_ticker
+from src.core.file_manager import write_json_atomic
+from src.etl.extraction_models import PageSelection, SliceManifest
+from src.etl.llm_client import request_json, resolve_extract_profile, sha256_file
 
-ReportKind = Literal["annual_report", "multi_year_summary"]
+if TYPE_CHECKING:
+    from src.config.settings import AppSettings, ResolvedExtractProfile
+    from src.etl.extraction_models import ReportKind
+
 CUE_A = r"consolidated|balance sheet|financial position|income|operations"
 CUE_B = r"profit or loss|cash flow|earnings per share|summary|highlights"
 ROUTER_CUE = re.compile(f"{CUE_A}|{CUE_B}", re.IGNORECASE)
@@ -23,8 +35,21 @@ Select <= 12 unique pages total; prefer 1-2 per core statement and 1-2 share not
 Skip TOCs, MD&A, indexes, non-GAAP, standalone accounts, OCI/equity and supplementary summaries."""
 
 
+class SliceOptions(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    ticker: str | None = None
+    fy: int | None = None
+    pdf: Path | None = None
+    pages: str | None = None
+    profile: str | None = None
+    model: str | None = None
+    workers: int = Field(default=4, gt=0)
+    overwrite: bool = False
+
+
 def build_page_index(document: Any) -> str:
-    """Expose visual headings rather than relying on PDF stream order."""
+    """Recover headings from SEC/Workiva 10-Ks with inverted PDF stream order."""
     toc = document.get_toc(simple=True)
     bookmarks = {entry[2] for entry in toc}
     lines = [f"outline p.{entry[2]}: {entry[1]}" for entry in toc]
@@ -34,15 +59,24 @@ def build_page_index(document: Any) -> str:
             text = " ".join(str(block[4]).split())
             if block[6] != 0 or not text:
                 continue
+            # Workiva's running top-left TOC link is not a statement heading.
             if block[1] < 50 and block[0] < 100 and "table of contents" in text.lower():
                 continue
             blocks.append((block, text))
         full_text = "\n".join(text for _, text in blocks)
         nums = len(re.findall(r"\d+(?:[.,]\d+)*", full_text))
-        if nums < 6 and number not in bookmarks and not ROUTER_CUE.search(full_text):
-            continue
         lower = full_text.lower()
-        cue = ", diluted_shares_cue" if "diluted" in lower and "share" in lower else ""
+        diluted_shares = "diluted" in lower and "share" in lower
+        # Density removes roughly 70% of narrative in long European URDs. Keep
+        # outline/keyword hits and surface diluted shares so short IFRS EPS notes survive.
+        if (
+            nums < 6
+            and number not in bookmarks
+            and not (diluted_shares or ROUTER_CUE.search(full_text))
+        ):
+            continue
+        cue = ", diluted_shares_cue" if diluted_shares else ""
+        # A real title may sit below navigation or other top-of-page furniture.
         titles = [
             text
             for block, text in blocks
@@ -69,6 +103,10 @@ def parse_pages(ranges: str) -> list[int]:
 
 
 def report_metadata(path: Path, ticker: str | None = None) -> tuple[str, int, ReportKind]:
+    """Prefer the last plausible standalone year over German YYMMDD prefixes.
+
+    Roche Finance Reports use the short filename convention ``fbYYe``.
+    """
     normalized = normalize_ticker(ticker or path.parent.name)
     matches = [
         year
@@ -118,6 +156,8 @@ def slice_report(
     profile: ResolvedExtractProfile | None = None,
     source_sha256: str | None = None,
 ) -> tuple[Path, SliceManifest]:
+    import pymupdf
+
     ticker, fy, kind = report_metadata(pdf_path, ticker)
     base = _base_path(output_dir, ticker, fy, kind)
     pdf_output = base.with_suffix(".pdf")
@@ -134,16 +174,21 @@ def slice_report(
                 selection = request_json(
                     profile, ROUTER_PROMPT, build_page_index(source), PageSelection
                 )
-                s = selection
-                core = s.income_statement + s.balance_sheet + s.cash_flow + s.diluted_shares_note
-                summary = s.multi_year_summary
-                kept = set(list(dict.fromkeys(core + summary))[:12])
-                summary = [page for page in summary if page in kept]
-                selection = s.model_copy(update={"multi_year_summary": summary})
-                selected_pages = sorted(
-                    {page for role in selection.model_dump().values() for page in role}
+                # Spend the 12-page budget on statements and EPS notes first.
+                core = (
+                    selection.income_statement
+                    + selection.balance_sheet
+                    + selection.cash_flow
+                    + selection.diluted_shares_note
                 )
+                summary = selection.multi_year_summary
+                kept = set(list(dict.fromkeys(core + summary))[:12])
+                selection = selection.model_copy(
+                    update={"multi_year_summary": [page for page in summary if page in kept]}
+                )
+                selected_pages = sorted(set(core) | kept)
                 if kind == "annual_report":
+                    # Name any missing roles so reviewers can spot excerpts or supply --pages.
                     missing = [
                         role
                         for role in ("income_statement", "balance_sheet", "cash_flow")
@@ -161,12 +206,17 @@ def slice_report(
             ):
                 raise ValueError("Selected pages must be valid, non-empty, and at most 12")
             base.parent.mkdir(parents=True, exist_ok=True)
-            temporary = pdf_output.with_suffix(".pdf.tmp")
-            with pymupdf.open() as output:  # type: ignore[no-untyped-call]
-                for page in selected_pages:
-                    output.insert_pdf(source, from_page=page - 1, to_page=page - 1)
-                output.save(str(temporary), garbage=1, deflate=True, no_new_id=True)
-            temporary.replace(pdf_output)
+            with NamedTemporaryFile(dir=base.parent, suffix=".pdf.tmp", delete=False) as stream:
+                temporary = Path(stream.name)
+            try:
+                with pymupdf.open() as output:  # type: ignore[no-untyped-call]
+                    for page in selected_pages:
+                        output.insert_pdf(source, from_page=page - 1, to_page=page - 1)
+                    output.save(str(temporary), garbage=1, deflate=True, no_new_id=True)
+                slice_sha256 = sha256_file(temporary)
+                temporary.replace(pdf_output)
+            finally:
+                temporary.unlink(missing_ok=True)
         manifest = SliceManifest(
             ticker=ticker,
             fy=fy,
@@ -174,7 +224,7 @@ def slice_report(
             selection_source=source_name,
             source_pdf=str(pdf_path.resolve()),
             source_sha256=source_sha256,
-            slice_sha256=sha256_file(pdf_output),
+            slice_sha256=slice_sha256,
             page_roles=selection,
             page_map={str(index): page for index, page in enumerate(selected_pages, 1)},
         )
@@ -187,3 +237,65 @@ def slice_report(
             {"error": str(error), "raw_response": getattr(error, "raw_response", None)},
         )
         raise
+
+
+def slice_reports(settings: AppSettings, options: SliceOptions) -> bool:
+    """Slice distinct matching reports concurrently; return whether all jobs succeeded."""
+    selected = normalize_ticker(options.ticker) if options.ticker else None
+    paths = [options.pdf] if options.pdf else sorted(settings.raw_reports_dir.glob("*/*.pdf"))
+    jobs: dict[tuple[str, int, ReportKind], Path] = {}
+    failed = False
+    for path in paths:
+        if selected and options.pdf is None and path.parent.name.upper() != selected:
+            continue
+        try:
+            target = report_metadata(path, selected)
+        except ValueError as error:
+            logger.error("REVIEW: {}", error)
+            failed = True
+            continue
+        ticker, fy, kind = target
+        if options.fy is not None and fy != options.fy:
+            continue
+        if target in jobs:
+            logger.warning("REVIEW: duplicate raw PDFs for {} {} ({})", ticker, fy, kind)
+            continue  # Two jobs must never write the same slice concurrently.
+        jobs[target] = path
+    if options.pages and len(jobs) != 1:
+        raise ValueError("--pages requires exactly one matching report")
+    if not jobs and not failed:
+        if selected or options.fy is not None or options.pdf:
+            raise FileNotFoundError("No matching raw PDF reports")
+        logger.info("No raw PDF reports found in {}", settings.raw_reports_dir)
+
+    pending = []
+    for (ticker, fy, kind), path in jobs.items():
+        digest = sha256_file(path)
+        base = _base_path(settings.report_slices_dir, ticker, fy, kind)
+        if not options.pages and not options.overwrite and slice_is_current(base, digest):
+            logger.info("{} {}: SKIP unchanged", ticker, fy)
+        else:
+            pending.append((path, ticker, fy, digest))
+    if not pending:
+        return not failed
+    profile = (
+        None
+        if options.pages
+        else resolve_extract_profile(settings.extract, options.profile, options.model)
+    )
+    run = partial(
+        slice_report, output_dir=settings.report_slices_dir, pages=options.pages, profile=profile
+    )
+    with ThreadPoolExecutor(max_workers=options.workers) as pool:
+        futures = [
+            (pool.submit(run, path, ticker=ticker, source_sha256=digest), ticker, fy)
+            for path, ticker, fy, digest in pending
+        ]
+        for future, ticker, fy in futures:
+            try:
+                output, manifest = future.result()
+                logger.info("{} {}: {} pages -> {}", ticker, fy, len(manifest.page_map), output)
+            except Exception as error:
+                failed = True
+                logger.warning("[{} {}] REVIEW: {}", ticker, fy, error)
+    return not failed
