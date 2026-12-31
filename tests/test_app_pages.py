@@ -450,6 +450,7 @@ def test_asset_detail_negative_missing_metrics_and_native_prices(
     headers = {subheader.value for subheader in at.subheader}
     metrics = {metric.label: metric.value for metric in at.metric}
     assert metrics["Model Median P/E"] == "20.0x"
+    assert "Market Cap (EUR)" in metrics
     assert "Current Fair Value" not in metrics
     assert {
         "💰 Valuation Metrics",
@@ -469,6 +470,7 @@ def test_asset_detail_negative_missing_metrics_and_native_prices(
     assert "Z_NEGATIVE" in at.title[0].value
     latest_close = next(metric for metric in at.metric if metric.label == "Latest Close (EUR)")
     assert latest_close.value == "N/A"
+    assert metric_value(at, "Market Cap (EUR)") == "N/A"
     assert any("Latest Close (native)" in caption.value for caption in at.caption)
     assert any("No fundamental data available" in info.value for info in at.info)
 
@@ -541,6 +543,7 @@ def test_screener_legend_explains_overview_then_optional_details(
         "⏱️ Tactical Class — 50-session Z-score",
         "🥶 Oversold (z ≤ -2)",
         "🌋 Overbought (z ≥ 2)",
+        "🏢 Market Cap",
         "💸 Payout",
         "💧 Cash Conv.",
         "🏰 Debt/EBIT",
@@ -561,12 +564,16 @@ def test_screener_selected_details_follow_tickers_across_filter_changes(
     details = at.dataframe[2].value
     assert details.columns.tolist() == [
         "ticker",
+        "market_cap_native",
+        "market_cap_eur",
         "total_payout_ratio",
         "cash_conversion_ratio",
         "net_debt_to_ebit",
         "close_30d",
     ]
     assert details["ticker"].tolist() == ["Z_NEGATIVE"]
+    assert details["market_cap_native"].tolist() == ["4,100.00 AUD"]
+    assert details["market_cap_eur"].tolist() == ["N/A"]
     assert len(details["close_30d"].iloc[0]) == 30
     assert pd.isna(details["close_30d"].iloc[0]).all()
     assert len(at.get("plotly_chart")) >= 4
