@@ -83,7 +83,7 @@ def test_research_has_no_ui_imports() -> None:
         "src.core.admin_engine",
         "src.core.portfolio_reader",
         "pymupdf",
-        "fitz",
+        "fitz",  # "fitz" is PyMuPDF's legacy top-level module alias
         "openai",
     )
     violations: list[str] = []

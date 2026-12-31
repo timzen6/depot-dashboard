@@ -1,53 +1,24 @@
-"""Shared credential resolution and strict-JSON transport for optional LLM stages."""
+"""Shared strict-JSON transport and request fan-out for optional LLM stages."""
 
 import hashlib
+from collections.abc import Iterable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from functools import cache
 from pathlib import Path
 from typing import Any, TypeVar
 
 from pydantic import BaseModel
 
-from src.config.settings import ExtractCredentials, ExtractSettings, ResolvedExtractProfile
+from src.config.settings import ExtractSettings
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
+KeyT = TypeVar("KeyT")
 
 
 class JSONResponseError(ValueError):
     def __init__(self, message: str, raw_response: str | None) -> None:
         super().__init__(message)
         self.raw_response = raw_response
-
-
-def resolve_extract_identity(
-    settings: ExtractSettings, name: str | None = None, model: str | None = None
-) -> tuple[str, str]:
-    """Resolve the cache identity without requiring provider credentials."""
-    selected = name or settings.default_profile
-    if selected not in settings.profiles:
-        raise ValueError(f"Unknown extract profile: {selected!r}")
-    return selected, model or settings.profiles[selected].model
-
-
-def resolve_extract_profile(
-    settings: ExtractSettings,
-    name: str | None = None,
-    model: str | None = None,
-    env_path: Path = Path(".env"),
-) -> ResolvedExtractProfile:
-    """Resolve credentials in-process without mutating the parent environment."""
-    selected, resolved_model = resolve_extract_identity(settings, name, model)
-    profile = settings.profiles[selected]
-    credentials = ExtractCredentials(_env_file=env_path)  # type: ignore[call-arg]
-    api_key = credentials.__pydantic_extra__.get(profile.api_key_env.lower())
-    if api_key is None or not api_key.get_secret_value():
-        raise ValueError(f"Set {profile.api_key_env} in {env_path} before extraction")
-    return ResolvedExtractProfile(
-        name=selected,
-        base_url=profile.base_url,
-        model=resolved_model,
-        api_key=api_key,
-        reasoning_effort=profile.reasoning_effort,
-    )
 
 
 def _wire_schema(value: Any) -> Any:
@@ -67,12 +38,12 @@ def _openai_client(base_url: str, api_key: str) -> Any:
 
 
 def request_json(
-    profile: ResolvedExtractProfile, instructions: str, content: Any, schema: type[ModelT]
+    settings: ExtractSettings, instructions: str, content: Any, schema: type[ModelT]
 ) -> ModelT:
     """Call one OpenAI-compatible strict-JSON endpoint and validate its response."""
-    client = _openai_client(profile.base_url, profile.api_key.get_secret_value())
+    client = _openai_client(settings.base_url, settings.require_api_key())
     kwargs: dict[str, Any] = dict(
-        model=profile.model,
+        model=settings.model,
         messages=[
             {"role": "system", "content": instructions},
             {"role": "user", "content": content},
@@ -86,8 +57,8 @@ def request_json(
             },
         },
     )
-    if profile.reasoning_effort is not None:
-        kwargs["reasoning_effort"] = profile.reasoning_effort
+    if settings.reasoning_effort is not None:
+        kwargs["reasoning_effort"] = settings.reasoning_effort
     response = client.chat.completions.create(**kwargs)
     raw = response.choices[0].message.content
     if isinstance(raw, list):
@@ -102,6 +73,32 @@ def request_json(
         return schema.model_validate_json(raw)
     except ValueError as error:
         raise JSONResponseError(str(error), raw) from error
+
+
+def run_parallel_requests(
+    settings: ExtractSettings,
+    instructions: str,
+    schema: type[ModelT],
+    payloads: Iterable[tuple[KeyT, Any]],
+    workers: int,
+) -> Iterator[tuple[KeyT, Future[ModelT]]]:
+    """Fan out requests while payload preparation and result handling stay on the caller's thread.
+
+    Payloads are pulled only as workers free up, so rendered pages do not pile up in memory.
+    """
+    pool = ThreadPoolExecutor(max_workers=workers)
+    running: dict[Future[ModelT], KeyT] = {}
+    try:
+        for key, content in payloads:
+            running[pool.submit(request_json, settings, instructions, content, schema)] = key
+            if len(running) >= workers:
+                future = next(as_completed(running))
+                yield running.pop(future), future
+        for future in as_completed(running):
+            yield running[future], future
+    finally:
+        # Never block an interrupt on in-flight requests; queued ones are dropped.
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def sha256_file(path: Path) -> str:

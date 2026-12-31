@@ -98,75 +98,52 @@ def _report_settings(golden: bool) -> "AppSettings":
     )
 
 
-def _seed_golden_cohort(base_settings: "AppSettings") -> None:
-    from src.core.file_manager import write_json_atomic
-    from src.etl.extraction_models import EvidenceFile, SliceManifest
-    from src.etl.llm_client import sha256_file
-    from src.etl.pdf_slicer import report_metadata, slice_is_current
+def _seed_golden_cohort(settings: "AppSettings") -> None:
+    """Copy missing benchmark PDFs; slicing and extraction derive everything else."""
+    from src.etl.pdf_slicer import report_metadata
 
-    golden_raw = base_settings.golden_reports_dir / "raw"
-    golden_slices = base_settings.golden_reports_dir / "slices"
-    sources = sorted(base_settings.raw_reports_dir.glob("*/*.pdf"))
+    golden_raw = settings.golden_reports_dir / "raw"
+    sources = sorted(settings.raw_reports_dir.glob("*/*.pdf"))
     for ticker, fy in GOLDEN_COHORT:
         target = (ticker, fy, "annual_report")
-        raw_pdf = next(
-            (
-                path
-                for path in sorted((golden_raw / ticker).glob("*.pdf"))
-                if report_metadata(path) == target
-            ),
-            None,
-        )
-        if raw_pdf is None:
-            source = next((path for path in sources if report_metadata(path) == target), None)
-            if source is None:
-                continue
-            raw_pdf = golden_raw / ticker / source.name
-            raw_pdf.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, raw_pdf)
-
-        base = base_settings.report_slices_dir / ticker / f"{fy}_annual_report"
-        artifacts = tuple(
-            base.with_suffix(suffix) for suffix in (".pdf", ".slice.json", ".evidence.json")
-        )
-        if not all(path.exists() for path in artifacts):
+        if any(report_metadata(path) == target for path in (golden_raw / ticker).glob("*.pdf")):
             continue
-        try:
-            if not slice_is_current(base, sha256_file(raw_pdf)):
-                continue
-            manifest = SliceManifest.model_validate_json(artifacts[1].read_text(encoding="utf-8"))
-            if (manifest.ticker, manifest.fy, manifest.kind) != target:
-                continue
-            if EvidenceFile.load_linked(artifacts[2]) is None:
-                continue
-        except ValueError:
-            continue
-
-        output = golden_slices / ticker / f"{fy}_annual_report"
-        output.parent.mkdir(parents=True, exist_ok=True)
-        for suffix in (".pdf", ".slice.json", ".evidence.json"):
-            shutil.copy2(base.with_suffix(suffix), output.with_suffix(suffix))
-        manifest = manifest.model_copy(update={"source_pdf": str(raw_pdf.resolve())})
-        write_json_atomic(output.with_suffix(".slice.json"), manifest.model_dump(mode="json"))
+        if source := next((path for path in sources if report_metadata(path) == target), None):
+            (golden_raw / ticker).mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, golden_raw / ticker / source.name)
 
 
 def cmd_slice_report(args: argparse.Namespace) -> None:
-    from src.etl.pdf_slicer import SliceOptions, slice_reports
+    from src.etl.pdf_slicer import slice_reports
 
     if args.golden and args.pdf is None:
         _seed_golden_cohort(load_config().settings)
-    settings = _report_settings(args.golden)
-    options = SliceOptions.model_validate(vars(args))
-    if not slice_reports(settings, options):
+    if not slice_reports(
+        _report_settings(args.golden),
+        ticker=args.ticker,
+        fy=args.fy,
+        pdf=args.pdf,
+        pages=args.pages,
+        model=args.model,
+        workers=args.workers,
+        overwrite=args.overwrite,
+    ):
         raise SystemExit(1)
 
 
 def cmd_extract_report(args: argparse.Namespace) -> None:
-    from src.etl.report_extractor import ExtractOptions, extract_reports
+    from src.etl.report_extractor import extract_reports
 
-    settings = _report_settings(args.golden)
-    options = ExtractOptions.model_validate(vars(args))
-    paths = extract_reports(settings, options)
+    paths = extract_reports(
+        _report_settings(args.golden),
+        ticker=args.ticker,
+        fy=args.fy,
+        currency=args.currency,
+        model=args.model,
+        workers=args.workers,
+        force_vision=args.force_vision,
+        overwrite=args.overwrite,
+    )
     if any(path.name.endswith(".failed.json") for path in paths):
         raise SystemExit(1)
 
@@ -393,7 +370,6 @@ def main() -> None:
     parser_slice.add_argument("--fy", type=int)
     parser_slice.add_argument("--pdf", type=Path)
     parser_slice.add_argument("--pages", help="1-based inclusive ranges, e.g. 59-60,66")
-    parser_slice.add_argument("--profile")
     parser_slice.add_argument("--model")
     parser_slice.add_argument("--workers", type=int, default=4, metavar="N")
     parser_slice.add_argument("--overwrite", action="store_true")
@@ -403,7 +379,6 @@ def main() -> None:
     parser_extract.add_argument("--ticker")
     parser_extract.add_argument("--fy", type=int)
     parser_extract.add_argument("--currency")
-    parser_extract.add_argument("--profile")
     parser_extract.add_argument("--model")
     parser_extract.add_argument("--workers", type=int, default=4, metavar="N")
     parser_extract.add_argument("--force-vision", action="store_true")

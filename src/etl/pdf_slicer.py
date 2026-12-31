@@ -6,24 +6,24 @@ The page index keeps the LLM input small; manual selections bypass routing.
 from __future__ import annotations
 
 import re
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date
+from itertools import count
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
-from pydantic import BaseModel, ConfigDict, Field
 
 from src.core.curated_models import normalize_ticker
 from src.core.file_manager import write_json_atomic
 from src.etl.extraction_models import PageSelection, ReportKind, SliceManifest
-from src.etl.llm_client import request_json, resolve_extract_profile, sha256_file
+from src.etl.llm_client import run_parallel_requests, sha256_file
 
 if TYPE_CHECKING:
-    from src.config.settings import AppSettings, ResolvedExtractProfile
+    from collections.abc import Iterator
+    from concurrent.futures import Future
 
-PendingSlice = tuple[Path, str, int, ReportKind, str]
+    from src.config.settings import AppSettings
 
 CUE_A = r"consolidated|balance sheet|financial position|income|operations"
 CUE_B = r"profit or loss|cash flow|earnings per share|summary|highlights"
@@ -35,17 +35,7 @@ Select <= 12 unique pages total; prefer 1-2 per core statement and 1-2 share not
 Skip TOCs, MD&A, indexes, non-GAAP, standalone accounts, OCI/equity and supplementary summaries."""
 
 
-class SliceOptions(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    ticker: str | None = None
-    fy: int | None = None
-    pdf: Path | None = None
-    pages: str | None = None
-    profile: str | None = None
-    model: str | None = None
-    workers: int = Field(default=4, gt=0)
-    overwrite: bool = False
+SliceJob = tuple[tuple[str, int, ReportKind], Path, Path, str]  # target, source, base, sha256
 
 
 def build_page_index(document: Any) -> str:
@@ -147,190 +137,102 @@ def slice_is_current(base: Path, source_sha256: str) -> bool:
     )
 
 
-def _page_index(pdf_path: Path) -> str:
-    import pymupdf
-
-    with pymupdf.open(str(pdf_path)) as source:  # type: ignore[no-untyped-call]
-        return build_page_index(source)
-
-
-def _write_failure(base: Path, error: Exception) -> None:
+def _write_failure(base: Path, ticker: str, fy: int, error: Exception) -> None:
     write_json_atomic(
         base.with_suffix(".slice_failed.json"),
         {"error": str(error), "raw_response": getattr(error, "raw_response", None)},
     )
+    logger.warning("[{} {}] REVIEW: {}", ticker, fy, error)
 
 
-def slice_report(
+def _routed_pages(selection: PageSelection, kind: ReportKind) -> tuple[PageSelection, list[int]]:
+    # Spend the 12-page budget on statements and EPS notes first.
+    core = (
+        selection.income_statement
+        + selection.balance_sheet
+        + selection.cash_flow
+        + selection.diluted_shares_note
+    )
+    summary = selection.multi_year_summary
+    kept = set(list(dict.fromkeys(core + summary))[:12])
+    selection = selection.model_copy(
+        update={"multi_year_summary": [page for page in summary if page in kept]}
+    )
+    if kind == "annual_report":
+        # Name any missing roles so reviewers can spot excerpts or supply --pages.
+        missing = [
+            role
+            for role in ("income_statement", "balance_sheet", "cash_flow")
+            if not getattr(selection, role)
+        ]
+        if missing:
+            raise ValueError(
+                f"Router found no {', '.join(missing)} "
+                "(excerpt PDF? Use full financial report or --pages)"
+            )
+    return selection, sorted(set(core) | kept)
+
+
+def _write_slice(
     pdf_path: Path,
-    output_dir: Path,
-    *,
-    ticker: str | None = None,
-    pages: str | None = None,
-    profile: ResolvedExtractProfile | None = None,
-    source_sha256: str | None = None,
-    _selection: PageSelection | None = None,
-) -> tuple[Path, SliceManifest]:
+    base: Path,
+    target: tuple[str, int, ReportKind],
+    source_sha256: str,
+    pages: str | None,
+    routed: PageSelection | None,
+) -> None:
     import pymupdf
 
-    ticker, fy, kind = report_metadata(pdf_path, ticker)
-    base = _base_path(output_dir, ticker, fy, kind)
+    ticker, fy, kind = target
+    if routed is None:
+        selection = PageSelection(**dict.fromkeys(PageSelection.model_fields, []))
+        selected_pages = parse_pages(pages or "")
+    else:
+        selection, selected_pages = _routed_pages(routed, kind)
     pdf_output = base.with_suffix(".pdf")
-    source_sha256 = source_sha256 or sha256_file(pdf_path)
-    try:
-        with pymupdf.open(str(pdf_path)) as source:  # type: ignore[no-untyped-call]
-            source_name: Literal["llm", "manual"] = "manual" if pages else "llm"
-            if pages:
-                selected_pages = parse_pages(pages)
-                selection = PageSelection(**dict.fromkeys(PageSelection.model_fields, []))
-            else:
-                if _selection is None:
-                    if profile is None:
-                        raise ValueError(
-                            "An extract profile is required for automatic page routing"
-                        )
-                    selection = request_json(
-                        profile, ROUTER_PROMPT, build_page_index(source), PageSelection
-                    )
-                else:
-                    selection = _selection
-                # Spend the 12-page budget on statements and EPS notes first.
-                core = (
-                    selection.income_statement
-                    + selection.balance_sheet
-                    + selection.cash_flow
-                    + selection.diluted_shares_note
-                )
-                summary = selection.multi_year_summary
-                kept = set(list(dict.fromkeys(core + summary))[:12])
-                selection = selection.model_copy(
-                    update={"multi_year_summary": [page for page in summary if page in kept]}
-                )
-                selected_pages = sorted(set(core) | kept)
-                if kind == "annual_report":
-                    # Name any missing roles so reviewers can spot excerpts or supply --pages.
-                    missing = [
-                        role
-                        for role in ("income_statement", "balance_sheet", "cash_flow")
-                        if not getattr(selection, role)
-                    ]
-                    if missing:
-                        raise ValueError(
-                            f"Router found no {', '.join(missing)} "
-                            "(excerpt PDF? Use full financial report or --pages)"
-                        )
-            if (
-                not selected_pages
-                or len(selected_pages) > 12
-                or any(page < 1 or page > source.page_count for page in selected_pages)
-            ):
-                raise ValueError("Selected pages must be valid, non-empty, and at most 12")
-            base.parent.mkdir(parents=True, exist_ok=True)
-            with NamedTemporaryFile(dir=base.parent, suffix=".pdf.tmp", delete=False) as stream:
-                temporary = Path(stream.name)
-            try:
-                with pymupdf.open() as output:  # type: ignore[no-untyped-call]
-                    for page in selected_pages:
-                        output.insert_pdf(source, from_page=page - 1, to_page=page - 1)
-                    output.save(str(temporary), garbage=1, deflate=True, no_new_id=True)
-                slice_sha256 = sha256_file(temporary)
-                temporary.replace(pdf_output)
-            finally:
-                temporary.unlink(missing_ok=True)
-        manifest = SliceManifest(
-            ticker=ticker,
-            fy=fy,
-            kind=kind,
-            selection_source=source_name,
-            source_pdf=str(pdf_path.resolve()),
-            source_sha256=source_sha256,
-            slice_sha256=slice_sha256,
-            page_roles=selection,
-            page_map={str(index): page for index, page in enumerate(selected_pages, 1)},
-        )
-        write_json_atomic(base.with_suffix(".slice.json"), manifest.model_dump(mode="json"))
-        base.with_suffix(".slice_failed.json").unlink(missing_ok=True)
-        return pdf_output, manifest
-    except Exception as error:
-        _write_failure(base, error)
-        raise
-
-
-def _route_pages(
-    pending: list[PendingSlice],
-    output_dir: Path,
-    profile: ResolvedExtractProfile,
-    workers: int,
-) -> tuple[dict[Path, PageSelection], bool]:
-    """Build PDF indexes serially; only router requests run in workers."""
-    selections: dict[Path, PageSelection] = {}
-    prepared: list[tuple[PendingSlice, str]] = []
-    failed = False
-    for job in pending:
-        path, ticker, fy, kind, _ = job
+    with pymupdf.open(str(pdf_path)) as source:  # type: ignore[no-untyped-call]
+        if (
+            not selected_pages
+            or len(selected_pages) > 12
+            or any(page < 1 or page > source.page_count for page in selected_pages)
+        ):
+            raise ValueError("Selected pages must be valid, non-empty, and at most 12")
+        base.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=base.parent, suffix=".pdf.tmp", delete=False) as stream:
+            temporary = Path(stream.name)
         try:
-            page_index = _page_index(path)
-        except Exception as error:
-            failed = True
-            _write_failure(_base_path(output_dir, ticker, fy, kind), error)
-            logger.warning("[{} {}] REVIEW: {}", ticker, fy, error)
-        else:
-            prepared.append((job, page_index))
-    if not prepared:
-        return selections, failed
-
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        future_to_job = {
-            pool.submit(request_json, profile, ROUTER_PROMPT, page_index, PageSelection): job
-            for job, page_index in prepared
-        }
-        for future in as_completed(future_to_job):
-            job = future_to_job[future]
-            path, ticker, fy, kind, _ = job
-            try:
-                selections[path] = future.result()
-            except Exception as error:
-                failed = True
-                _write_failure(_base_path(output_dir, ticker, fy, kind), error)
-                logger.warning("[{} {}] REVIEW: {}", ticker, fy, error)
-    return selections, failed
+            with pymupdf.open() as output:  # type: ignore[no-untyped-call]
+                for page in selected_pages:
+                    output.insert_pdf(source, from_page=page - 1, to_page=page - 1)
+                output.save(str(temporary), garbage=1, deflate=True, no_new_id=True)
+            slice_sha256 = sha256_file(temporary)
+            temporary.replace(pdf_output)
+        finally:
+            temporary.unlink(missing_ok=True)
+    manifest = SliceManifest(
+        ticker=ticker,
+        fy=fy,
+        kind=kind,
+        selection_source="manual" if routed is None else "llm",
+        source_pdf=str(pdf_path.resolve()),
+        source_sha256=source_sha256,
+        slice_sha256=slice_sha256,
+        page_roles=selection,
+        page_map={str(index): page for index, page in enumerate(selected_pages, 1)},
+    )
+    write_json_atomic(base.with_suffix(".slice.json"), manifest.model_dump(mode="json"))
+    base.with_suffix(".slice_failed.json").unlink(missing_ok=True)
+    logger.info("{} {}: {} pages -> {}", ticker, fy, len(selected_pages), pdf_output)
 
 
-def _write_pending_slices(
-    pending: list[PendingSlice],
-    output_dir: Path,
-    pages: str | None,
-    selections: dict[Path, PageSelection],
-) -> bool:
-    """Write slices serially so PyMuPDF never crosses worker threads."""
-    failed = False
-    for path, ticker, fy, _, digest in pending:
-        if pages is None and path not in selections:
-            continue
-        try:
-            output, manifest = slice_report(
-                path,
-                output_dir,
-                ticker=ticker,
-                pages=pages,
-                source_sha256=digest,
-                _selection=selections.get(path),
-            )
-            logger.info("{} {}: {} pages -> {}", ticker, fy, len(manifest.page_map), output)
-        except Exception as error:
-            failed = True
-            logger.warning("[{} {}] REVIEW: {}", ticker, fy, error)
-    return not failed
-
-
-def slice_reports(settings: AppSettings, options: SliceOptions) -> bool:
-    """Slice reports with serial PDF work and concurrent LLM routing."""
-    selected = normalize_ticker(options.ticker) if options.ticker else None
-    paths = [options.pdf] if options.pdf else sorted(settings.raw_reports_dir.glob("*/*.pdf"))
+def _find_reports(
+    raw_dir: Path, selected: str | None, fy: int | None, pdf: Path | None
+) -> tuple[dict[tuple[str, int, ReportKind], Path], bool]:
+    paths = [pdf] if pdf else sorted(raw_dir.glob("*/*.pdf"))
     jobs: dict[tuple[str, int, ReportKind], Path] = {}
     failed = False
     for path in paths:
-        if selected and options.pdf is None and path.parent.name.upper() != selected:
+        if selected and pdf is None and path.parent.name.upper() != selected:
             continue
         try:
             target = report_metadata(path, selected)
@@ -338,39 +240,92 @@ def slice_reports(settings: AppSettings, options: SliceOptions) -> bool:
             logger.error("REVIEW: {}", error)
             failed = True
             continue
-        ticker, fy, kind = target
-        if options.fy is not None and fy != options.fy:
+        if fy is not None and target[1] != fy:
             continue
         if target in jobs:
-            logger.warning("REVIEW: duplicate raw PDFs for {} {} ({})", ticker, fy, kind)
+            logger.warning("REVIEW: duplicate raw PDFs for {} {} ({})", *target)
             continue  # Duplicate targets have ambiguous source content.
         jobs[target] = path
-    if options.pages and len(jobs) != 1:
+    return jobs, failed
+
+
+def _finish_slice(job: SliceJob, pages: str | None, response: Future[PageSelection] | None) -> bool:
+    target, path, base, digest = job
+    try:
+        routed = response.result() if response else None
+        _write_slice(path, base, target, digest, pages, routed)
+    except Exception as error:
+        _write_failure(base, target[0], target[1], error)
+        return False
+    return True
+
+
+def slice_reports(
+    settings: AppSettings,
+    *,
+    ticker: str | None = None,
+    fy: int | None = None,
+    pdf: Path | None = None,
+    pages: str | None = None,
+    model: str | None = None,
+    workers: int = 4,
+    overwrite: bool = False,
+) -> bool:
+    """Slice reports with serial PDF work and concurrent LLM routing."""
+    if workers < 1:
+        raise ValueError("workers must be positive")
+    selected = normalize_ticker(ticker) if ticker else None
+    jobs, failed = _find_reports(settings.raw_reports_dir, selected, fy, pdf)
+    if pages and len(jobs) != 1:
         raise ValueError("--pages requires exactly one matching report")
     if not jobs and not failed:
-        if selected or options.fy is not None or options.pdf:
+        if selected or fy is not None or pdf:
             raise FileNotFoundError("No matching raw PDF reports")
         logger.info("No raw PDF reports found in {}", settings.raw_reports_dir)
 
-    pending: list[PendingSlice] = []
-    for (ticker, fy, kind), path in jobs.items():
+    pending: list[SliceJob] = []
+    for target, path in jobs.items():
         digest = sha256_file(path)
-        base = _base_path(settings.report_slices_dir, ticker, fy, kind)
-        if not options.pages and not options.overwrite and slice_is_current(base, digest):
-            logger.info("{} {}: SKIP unchanged", ticker, fy)
+        base = _base_path(settings.report_slices_dir, *target)
+        if not pages and not overwrite and slice_is_current(base, digest):
+            logger.info("{} {}: SKIP unchanged", target[0], target[1])
         else:
-            pending.append((path, ticker, fy, kind, digest))
+            pending.append((target, path, base, digest))
     if not pending:
         return not failed
 
-    selections: dict[Path, PageSelection] = {}
-    if not options.pages:
-        profile = resolve_extract_profile(settings.extract, options.profile, options.model)
-        selections, route_failed = _route_pages(
-            pending, settings.report_slices_dir, profile, options.workers
-        )
-        failed = failed or route_failed
-    writes_succeeded = _write_pending_slices(
-        pending, settings.report_slices_dir, options.pages, selections
-    )
-    return writes_succeeded and not failed
+    progress = count(1)
+
+    def finish(job: SliceJob, response: Future[PageSelection] | None) -> None:
+        nonlocal failed
+        failed |= not _finish_slice(job, pages, response)
+        ticker, year, _ = job[0]
+        logger.info("[{}/{}] [{} {}] Finished", next(progress), len(pending), ticker, year)
+
+    if pages:
+        finish(pending[0], None)
+        return not failed
+
+    extract = settings.extract.model_copy(update={"model": model or settings.extract.model})
+    extract.require_api_key()
+
+    def page_indexes() -> Iterator[tuple[SliceJob, str]]:
+        nonlocal failed
+        import pymupdf
+
+        for job in pending:
+            try:
+                with pymupdf.open(str(job[1])) as source:  # type: ignore[no-untyped-call]
+                    index = build_page_index(source)
+            except Exception as error:
+                failed = True
+                _write_failure(job[2], job[0][0], job[0][1], error)
+                next(progress)
+                continue
+            yield job, index
+
+    for job, future in run_parallel_requests(
+        extract, ROUTER_PROMPT, PageSelection, page_indexes(), workers
+    ):
+        finish(job, future)
+    return not failed

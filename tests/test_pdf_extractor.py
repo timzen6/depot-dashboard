@@ -9,19 +9,27 @@ from typing import Any
 
 import pytest
 from loguru import logger
-from pydantic import SecretStr, ValidationError
+from pydantic import ValidationError
 
 from src.config.settings import AppSettings, ExtractSettings
 from src.core.curated_models import (
     CURATED_PRIMITIVES,
     CuratedAnnualFile,
+    CuratedAnnualReport,
     load_curated_file,
     promote_curated_reports,
 )
 from src.core.file_manager import write_json_atomic
 from src.etl.curated_builder import build_curated
-from src.etl.extraction_models import EvidenceFile, ReportExtraction, SliceLink
-from src.etl.llm_client import resolve_extract_profile
+from src.etl.extraction_models import (
+    PRIMITIVE_RULES,
+    SLICE_LINK_FIELDS,
+    EvidenceFile,
+    PageSelection,
+    ReportExtraction,
+    SliceManifest,
+)
+from src.etl.llm_client import sha256_file
 from src.etl.pdf_slicer import report_metadata
 from src.main import cmd_verify_curated
 
@@ -43,6 +51,26 @@ def evidence(*rows: dict[str, Any], **overrides: Any) -> EvidenceFile:
     return EvidenceFile.model_validate(
         link | payload | dict(page_map={"1": 42}, extraction={"reports": rows}) | overrides
     )
+
+
+def manifest(item: EvidenceFile) -> SliceManifest:
+    roles = PageSelection(**dict.fromkeys(PageSelection.model_fields, []))
+    source = dict(selection_source="manual", source_pdf="source.pdf", source_sha256="source")
+    return SliceManifest.model_validate(
+        item.model_dump(include=set(SLICE_LINK_FIELDS)) | source | dict(page_roles=roles)
+    )
+
+
+def write_artifacts(slices: Path, item: EvidenceFile) -> None:
+    base = slices / "TEST" / f"{item.fy}_{item.kind}"
+    write_json_atomic(base.with_suffix(".slice.json"), manifest(item).model_dump(mode="json"))
+    write_json_atomic(base.with_suffix(".evidence.json"), item.model_dump(mode="json"))
+
+
+def test_primitive_contract() -> None:
+    assert tuple(PRIMITIVE_RULES) == CURATED_PRIMITIVES
+    for model in (CuratedAnnualReport, ReportExtraction):
+        assert set(CURATED_PRIMITIVES) <= model.model_fields.keys()
 
 
 @pytest.mark.parametrize("count", [1, 2, 3])
@@ -128,11 +156,7 @@ def test_reconciliation_keeps_distinct_period_ends(tmp_path: Path) -> None:
     anchor = evidence(report(2022, report_date="2022-09-30", ebit=cell(5)))
     comparative = evidence(report(2022, revenue=cell(12)), fy=2023)
     for item in (summary, anchor, comparative):
-        base = slices / "TEST" / f"{item.fy}_{item.kind}"
-        write_json_atomic(
-            base.with_suffix(".slice.json"), item.model_dump(include=set(SliceLink.model_fields))
-        )
-        write_json_atomic(base.with_suffix(".evidence.json"), item.model_dump(mode="json"))
+        write_artifacts(slices, item)
 
     build_curated(slices, curated, tmp_path, "TEST")
     anchor_row, comparative_row = load_curated_file(curated / "TEST.json").reports
@@ -171,10 +195,7 @@ def test_incremental_ledger(tmp_path: Path, overwrite: bool) -> None:
     summary = evidence(report(2019, total_assets=cell(3)), fy=2025, kind="multi_year_summary")
     annual = evidence(report(2019, revenue=cell(2)), report(2020, revenue=cell(4)), report(2022))
     for item in (summary, annual):
-        base = slices / "TEST" / f"{item.fy}_{item.kind}"
-        link = item.model_dump(include=set(SliceLink.model_fields))
-        write_json_atomic(base.with_suffix(".slice.json"), link)
-        write_json_atomic(base.with_suffix(".evidence.json"), item.model_dump(mode="json"))
+        write_artifacts(slices, item)
     messages: list[str] = []
     sink = logger.add(lambda message: messages.append(str(message)), level="WARNING")
     try:
@@ -206,20 +227,30 @@ def test_verify_curated_requires_ticker_unless_golden(
 
 
 def test_dotenv_credentials(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("MISTRAL_API_KEY", "parent")
-    monkeypatch.setenv("OPENAI_API_KEY", "fallback")
+    monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
     path = tmp_path / ".env"
     path.write_text('export MISTRAL_API_KEY="file#key" # comment\n')
     before = dict(os.environ)
-    profile = resolve_extract_profile(ExtractSettings(), env_path=path)
-    assert profile.api_key == SecretStr("file#key") and profile.reasoning_effort == "low"
-    assert "file#key" not in profile.model_dump_json()
-    with pytest.raises(ValueError, match="Unknown extract profile: 'requesty'"):
-        resolve_extract_profile(ExtractSettings(), "requesty", env_path=path)
+    settings = ExtractSettings(_env_file=path)
+    assert settings.require_api_key() == "file#key" and settings.reasoning_effort == "low"
+    assert "file#key" not in repr(settings) + settings.model_dump_json()
     assert dict(os.environ) == before
-    path.write_text("OPENAI_API_KEY=fallback\n")
+    path.write_text('OPENAI_API_KEY=fallback\nMISTRAL_API_KEY=" "\n')
     with pytest.raises(ValueError, match="MISTRAL_API_KEY"):
-        resolve_extract_profile(ExtractSettings(), env_path=path)
+        ExtractSettings(_env_file=path).require_api_key()
+
+
+def test_current_evidence_is_invalidated_by_currency_or_model(tmp_path: Path) -> None:
+    pytest.importorskip("pymupdf")
+    from src.etl.report_extractor import _is_current
+
+    pdf, path = tmp_path / "slice.pdf", tmp_path / "slice.evidence.json"
+    pdf.write_bytes(b"pdf")
+    item = evidence(report(2022), slice_sha256=sha256_file(pdf))
+    write_json_atomic(path, item.model_dump(mode="json"))
+    assert _is_current(manifest(item), pdf, path, False, "EUR", "test")
+    assert not _is_current(manifest(item), pdf, path, False, "USD", "test")
+    assert not _is_current(manifest(item), pdf, path, False, "EUR", "new-model")
 
 
 @pytest.mark.parametrize(

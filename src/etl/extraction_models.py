@@ -9,28 +9,52 @@ from collections.abc import Iterator
 from datetime import date
 from math import isfinite
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, NamedTuple, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
-from src.core.curated_models import CURATED_PRIMITIVES, CuratedAnnualReport, normalize_ticker
+from src.core.curated_models import CuratedAnnualReport, normalize_ticker
 
 ReportKind = Literal["annual_report", "multi_year_summary"]
-OUTFLOWS = {"capital_expenditure", "cash_dividends_paid", "repurchase_of_capital_stock"}
-UNSIGNED_MAGNITUDES = {
-    "total_assets",
-    "total_current_liabilities",
-    "total_debt",
-    "cash_and_equivalents",
-    "diluted_average_shares",
-}
+SLICE_LINK_FIELDS = ("ticker", "fy", "kind", "slice_sha256", "page_map")
 NON_CONTROLLING = r"\b(non[- ]controlling|minority interests?|nci)\b"
-EXCLUDED_LABELS = {
-    "ebit": r"\b(core|adjusted|underlying|non[- ]gaap)\b",
-    "net_income": NON_CONTROLLING,
-    "cash_dividends_paid": NON_CONTROLLING,
-    "capital_expenditure": r"\bacquisition",
-    "total_debt": r"\bnet[-\s]+debt\b",
+Ticker = Annotated[str, AfterValidator(normalize_ticker)]
+
+
+class PrimitiveRule(NamedTuple):
+    """Accounting guards applied to one primitive's extracted cells."""
+
+    sign: Literal["signed", "outflow", "unsigned", "gross_debt"] = "signed"
+    multi_row: bool = False
+    allow_shares_unit: bool = False
+    excluded_pattern: str | None = None
+
+
+PRIMITIVE_RULES: dict[str, PrimitiveRule] = {
+    "revenue": PrimitiveRule(),
+    "ebit": PrimitiveRule(excluded_pattern=r"\b(core|adjusted|underlying|non[- ]gaap)\b"),
+    "net_income": PrimitiveRule(excluded_pattern=NON_CONTROLLING),
+    "operating_cash_flow": PrimitiveRule(),
+    "capital_expenditure": PrimitiveRule(
+        "outflow", multi_row=True, excluded_pattern=r"\bacquisition"
+    ),
+    "cash_dividends_paid": PrimitiveRule("outflow", excluded_pattern=NON_CONTROLLING),
+    "repurchase_of_capital_stock": PrimitiveRule("outflow"),
+    "diluted_average_shares": PrimitiveRule("unsigned", allow_shares_unit=True),
+    "total_assets": PrimitiveRule("unsigned"),
+    "total_current_liabilities": PrimitiveRule("unsigned"),
+    "total_equity": PrimitiveRule(),
+    "total_debt": PrimitiveRule(
+        "gross_debt", multi_row=True, excluded_pattern=r"\bnet[-\s]+debt\b"
+    ),
+    "cash_and_equivalents": PrimitiveRule("unsigned"),
 }
 
 
@@ -93,9 +117,9 @@ class ReportExtraction(BaseModel):
         return normalize_currency(value)
 
     def cells(self) -> Iterator[tuple[str, list[EvidenceCell]]]:
-        for name in CURATED_PRIMITIVES:
+        for name, rule in PRIMITIVE_RULES.items():
             raw = getattr(self, name)
-            yield name, raw if isinstance(raw, list) else ([raw] if raw is not None else [])
+            yield name, [] if raw is None else raw if rule.multi_row else [raw]
 
     def _total(self, name: str, cells: list[EvidenceCell]) -> float | None:
         if not cells:
@@ -106,49 +130,38 @@ class ReportExtraction(BaseModel):
             * cell.table_sign
             for cell in cells
         )
-        if name in UNSIGNED_MAGNITUDES and name != "total_debt":
+        if PRIMITIVE_RULES[name].sign == "unsigned":
             total = abs(total)
         return 0.0 if total == 0 else total
 
     @model_validator(mode="after")
     def validate_accounting(self) -> Self:
         for name, cells in self.cells():
+            rule = PRIMITIVE_RULES[name]
+            currencies = {self.currency, "SHARES"} if rule.allow_shares_unit else {self.currency}
             for cell in cells:
                 label = cell.raw_label
-                currencies = (
-                    {self.currency, "SHARES"}
-                    if name == "diluted_average_shares"
-                    else {self.currency}
-                )
                 if cell.column_currency not in currencies:
                     raise ValueError(f"{name}: statement/column currency mismatch")
                 if re.search(
                     r"\b(standalone|non[- ]consolidated|parent company only)\b", label, re.I
                 ):
                     raise ValueError(f"{name}: standalone statement {label!r}")
-                excluded = EXCLUDED_LABELS.get(name)
-                if excluded and re.search(excluded, label, re.I):
+                if rule.excluded_pattern and re.search(rule.excluded_pattern, label, re.I):
                     raise ValueError(f"{name}: excluded line item {label!r}")
-                if name == "total_debt" and cell.table_sign != 1:
+                if rule.sign == "gross_debt" and cell.table_sign != 1:
                     raise ValueError(f"{name}: gross debt components must use table_sign=1")
             total = self._total(name, cells)
             if total is None:
                 continue
             if not isfinite(total):
                 raise ValueError(f"{name}: normalized total must be finite")
-            if name in OUTFLOWS and total > 0:
+            if rule.sign == "outflow" and total > 0:
                 raise ValueError(f"{name}: outflow must be non-positive")
-            if name == "total_debt" and total < 0:
-                raise ValueError(f"{name}: gross debt must not be negative")
         return self
 
     def to_curated_report(self) -> CuratedAnnualReport:
-        totals: dict[str, float | None] = {}
-        for name, cells in self.cells():
-            total = self._total(name, cells)
-            if name in UNSIGNED_MAGNITUDES and name != "total_debt" and total is not None:
-                total = abs(total)
-            totals[name] = total
+        totals: dict[str, Any] = {name: self._total(name, cells) for name, cells in self.cells()}
         return CuratedAnnualReport(
             report_date=self.report_date,
             currency=self.currency,
@@ -180,34 +193,29 @@ class PageSelection(BaseModel):
     multi_year_summary: list[int]
 
 
-class SliceLink(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="ignore")
+class SliceManifest(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
 
-    ticker: str
+    ticker: Ticker
     fy: int
     kind: ReportKind
     slice_sha256: str
     page_map: dict[str, int]
-
-    @field_validator("ticker")
-    @classmethod
-    def normalize_slice_ticker(cls, value: str) -> str:
-        return normalize_ticker(value)
-
-
-class SliceManifest(SliceLink):
-    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
-
     selection_source: Literal["llm", "manual"]
     source_pdf: str
     source_sha256: str
     page_roles: PageSelection
 
 
-class EvidenceFile(SliceLink):
+class EvidenceFile(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
 
-    profile: str
+    ticker: Ticker
+    fy: int
+    kind: ReportKind
+    slice_sha256: str
+    page_map: dict[str, int]
+    profile: str = "mistral"
     model: str
     mode: Literal["text", "vision", "hybrid"]
     expected_currency: str
@@ -250,8 +258,8 @@ class EvidenceFile(SliceLink):
         manifest_path = path.with_name(path.name.removesuffix(".evidence.json") + ".slice.json")
         if not manifest_path.exists():
             return None
-        link = SliceLink.model_validate_json(manifest_path.read_text(encoding="utf-8"))
+        manifest = SliceManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
         evidence = cls.model_validate_json(path.read_text(encoding="utf-8"))
-        if link.model_dump() != evidence.model_dump(include=set(SliceLink.model_fields)):
+        if any(getattr(manifest, name) != getattr(evidence, name) for name in SLICE_LINK_FIELDS):
             raise ValueError(f"Stale evidence for {path}; rerun extract-report")
         return evidence

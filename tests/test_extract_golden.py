@@ -12,7 +12,7 @@ from src.core.curated_models import CURATED_PRIMITIVES, CuratedAnnualReport, loa
 from src.etl.curated_builder import build_curated
 from src.etl.extraction_models import SliceManifest
 from src.etl.llm_client import sha256_file
-from src.etl.pdf_slicer import SliceOptions, report_metadata, slice_reports
+from src.etl.pdf_slicer import report_metadata, slice_reports
 
 
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
@@ -122,7 +122,7 @@ def test_golden_offline(
 def test_golden_live(
     golden_settings: AppSettings, golden_ticker: str | None, tmp_path: Path
 ) -> None:
-    from src.etl.report_extractor import ExtractOptions, extract_reports
+    from src.etl.report_extractor import extract_reports
 
     ticker, reports = _load_expected(golden_settings, golden_ticker)
     raw = golden_settings.golden_reports_dir / "raw"
@@ -131,8 +131,8 @@ def test_golden_live(
     settings = golden_settings.model_copy(
         update={"raw_reports_dir": raw, "report_slices_dir": tmp_path / "slices"}
     )
-    assert slice_reports(settings, SliceOptions(ticker=ticker)), "Golden PDF slicing failed"
-    evidence = extract_reports(settings, ExtractOptions(ticker=ticker))
+    assert slice_reports(settings, ticker=ticker), "Golden PDF slicing failed"
+    evidence = extract_reports(settings, ticker=ticker)
     assert len(evidence) == len(pdfs), "Missing golden extraction results"
     assert not (failed := [path for path in evidence if path.name.endswith(".failed.json")]), failed
     rebuilt = build_curated(
