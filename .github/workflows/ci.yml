@@ -28,7 +28,7 @@ jobs:
           enable-cache: true
 
       - name: Sync dependencies
-        run: uv sync --locked
+        run: uv sync --locked --all-extras
 
       - name: Run quality gate
         env:
