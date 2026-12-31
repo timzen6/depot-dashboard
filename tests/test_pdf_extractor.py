@@ -227,14 +227,36 @@ def test_verify_curated_requires_ticker_unless_golden(
 
 
 def test_dotenv_credentials(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
+    for name, value in {
+        "MODEL": "unrelated-tool-model",
+        "BASE_URL": "https://wrong.example",
+        "REASONING_EFFORT": "none",
+    }.items():
+        monkeypatch.setenv(name, value)
+    for name in (
+        "MISTRAL_API_KEY",
+        "MISTRAL_BASE_URL",
+        "MISTRAL_MODEL",
+        "MISTRAL_REASONING_EFFORT",
+    ):
+        monkeypatch.delenv(name, raising=False)
     path = tmp_path / ".env"
-    path.write_text('export MISTRAL_API_KEY="file#key" # comment\n')
+    path.write_text(
+        'export MISTRAL_API_KEY="file#key" # comment\n'
+        'MODEL="unrelated-tool-model"\n'
+        'BASE_URL="https://wrong.example"\n'
+        'REASONING_EFFORT="none"\n'
+    )
     before = dict(os.environ)
     settings = ExtractSettings(_env_file=path)
-    assert settings.require_api_key() == "file#key" and settings.reasoning_effort == "low"
+    assert settings.require_api_key() == "file#key"
+    assert settings.reasoning_effort == "low"
+    assert settings.base_url == "https://api.mistral.ai/v1"
+    assert settings.model == "mistral-5-0-flash"
     assert "file#key" not in repr(settings) + settings.model_dump_json()
     assert dict(os.environ) == before
+    monkeypatch.setenv("MISTRAL_MODEL", "namespaced-model")
+    assert ExtractSettings(_env_file=path).model == "namespaced-model"
     path.write_text('OPENAI_API_KEY=fallback\nMISTRAL_API_KEY=" "\n')
     with pytest.raises(ValueError, match="MISTRAL_API_KEY"):
         ExtractSettings(_env_file=path).require_api_key()

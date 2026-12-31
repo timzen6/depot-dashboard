@@ -29,10 +29,15 @@ CUE_A = r"consolidated|balance sheet|financial position|income|operations"
 CUE_B = r"profit or loss|cash flow|earnings per share|summary|highlights"
 ROUTER_CUE = re.compile(f"{CUE_A}|{CUE_B}", re.IGNORECASE)
 TITLE = r"(?i)balance sheet|position|statement|profit or loss|earnings per|summary|highlights"
-ROUTER_PROMPT = """Select consolidated statement pages and true multi-year total tables.
-Return original 1-based pages for income, balance sheet, cash flow, diluted shares and summary.
-Select <= 12 unique pages total; prefer 1-2 per core statement and 1-2 share notes.
-Skip TOCs, MD&A, indexes, non-GAAP, standalone accounts, OCI/equity and supplementary summaries."""
+ROUTER_PROMPT = (
+    "Select consolidated statement pages and true multi-year total tables.\n"
+    "Return original 1-based pages for income, balance sheet, cash flow, diluted shares and "
+    "summary.\n"
+    "Select <= 12 unique pages total; prefer 1-2 per core statement and 1-2 share notes.\n"
+    "Skip TOCs, MD&A, indexes, non-GAAP, standalone accounts, standalone OCI (keep combined "
+    "Statement of Comprehensive Income when no separate Income Statement exists) and Changes in "
+    "Equity and supplementary summaries."
+)
 
 
 SliceJob = tuple[tuple[str, int, ReportKind], Path, Path, str]  # target, source, base, sha256

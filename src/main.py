@@ -102,13 +102,19 @@ def _seed_golden_cohort(settings: "AppSettings") -> None:
     """Copy missing benchmark PDFs; slicing and extraction derive everything else."""
     from src.etl.pdf_slicer import report_metadata
 
+    def _try_metadata(path: Path) -> tuple[str, int, str] | None:
+        try:
+            return report_metadata(path)
+        except ValueError:
+            return None
+
     golden_raw = settings.golden_reports_dir / "raw"
     sources = sorted(settings.raw_reports_dir.glob("*/*.pdf"))
     for ticker, fy in GOLDEN_COHORT:
         target = (ticker, fy, "annual_report")
-        if any(report_metadata(path) == target for path in (golden_raw / ticker).glob("*.pdf")):
+        if any(_try_metadata(path) == target for path in golden_raw.glob("*/*.pdf")):
             continue
-        if source := next((path for path in sources if report_metadata(path) == target), None):
+        if source := next((path for path in sources if _try_metadata(path) == target), None):
             (golden_raw / ticker).mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, golden_raw / ticker / source.name)
 

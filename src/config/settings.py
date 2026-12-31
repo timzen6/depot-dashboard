@@ -29,15 +29,17 @@ class UniverseConfig(BaseModel):
 class ExtractSettings(BaseSettings):
     """OpenAI-compatible endpoint for optional annual-report extraction."""
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_prefix="MISTRAL_", env_file=".env", env_file_encoding="utf-8", extra="ignore"
+    )
 
     base_url: str = "https://api.mistral.ai/v1"
     model: str = "mistral-5-0-flash"
     reasoning_effort: Literal["low", "medium", "high", "max"] | None = "low"
-    mistral_api_key: SecretStr | None = Field(default=None, repr=False)
+    api_key: SecretStr | None = Field(default=None, repr=False)
 
     def require_api_key(self) -> str:
-        key = self.mistral_api_key.get_secret_value() if self.mistral_api_key else ""
+        key = self.api_key.get_secret_value() if self.api_key else ""
         if not key.strip():
             raise ValueError("Set MISTRAL_API_KEY in .env before extraction")
         return key
