@@ -1,6 +1,7 @@
 """Shared credential resolution and strict-JSON transport for optional LLM stages."""
 
 import hashlib
+from functools import cache
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -69,14 +70,21 @@ def _wire_schema(value: Any) -> Any:
     return value
 
 
+@cache
+def _openai_client(base_url: str, api_key: str) -> Any:
+    from openai import OpenAI
+
+    return OpenAI(api_key=api_key, base_url=base_url)
+
+
 def request_json(
     profile: ResolvedExtractProfile, instructions: str, content: Any, schema: type[ModelT]
 ) -> ModelT:
     """Call one OpenAI-compatible strict-JSON endpoint and validate its response."""
-    from openai import OpenAI
+    from openai import BadRequestError
 
-    client = OpenAI(api_key=profile.api_key, base_url=profile.base_url)
-    response = client.chat.completions.create(
+    client = _openai_client(profile.base_url, profile.api_key)
+    kwargs = dict(
         model=profile.model,
         messages=[
             {"role": "system", "content": instructions},
@@ -91,6 +99,12 @@ def request_json(
             },
         },
     )
+    try:
+        response = client.chat.completions.create(**kwargs, temperature=0)
+    except BadRequestError as error:
+        if "temperature is controlled by reasoning_effort" not in str(error):
+            raise
+        response = client.chat.completions.create(**kwargs)
     raw = response.choices[0].message.content
     if isinstance(raw, list):
         raw = "".join(

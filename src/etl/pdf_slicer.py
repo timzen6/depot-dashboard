@@ -12,34 +12,47 @@ from src.core.report_extraction_models import PageSelection, SliceManifest
 from src.etl.llm_client import request_json, sha256_file
 
 ReportKind = Literal["annual_report", "multi_year_summary"]
+CUE_A = r"consolidated|balance sheet|financial position|income|operations"
+CUE_B = r"profit or loss|cash flow|earnings per share|summary|highlights"
+ROUTER_CUE = re.compile(f"{CUE_A}|{CUE_B}", re.IGNORECASE)
+TITLE = r"(?i)balance sheet|position|statement|profit or loss|earnings per|summary|highlights"
 ROUTER_PROMPT = """Select consolidated statement pages and true multi-year total tables.
-Return original 1-based PDF pages for income statement, balance sheet, cash flow,
-diluted-share note and summary. Skip TOCs, MD&A, indexes, non-GAAP reconciliations,
-standalone accounts, OCI and equity. Summary pages must contain consolidated totals,
-not supplementary breakdowns. Include 1-2 diluted-share notes only when needed."""
+Return original 1-based pages for income, balance sheet, cash flow, diluted shares and summary.
+Select <= 12 unique pages total; prefer 1-2 per core statement and 1-2 share notes.
+Skip TOCs, MD&A, indexes, non-GAAP, standalone accounts, OCI/equity and supplementary summaries."""
 
 
 def build_page_index(document: Any) -> str:
     """Expose visual headings rather than relying on PDF stream order."""
-    lines = [f"outline p.{entry[2]}: {entry[1]}" for entry in document.get_toc(simple=True)]
+    toc = document.get_toc(simple=True)
+    bookmarks = {entry[2] for entry in toc}
+    lines = [f"outline p.{entry[2]}: {entry[1]}" for entry in toc]
     for number, page in enumerate(document, 1):
-        blocks = sorted(page.get_text("blocks"), key=lambda block: (block[1], block[0]))
-        texts: list[str] = []
-        for block in blocks:
+        blocks: list[tuple[Any, str]] = []
+        for block in sorted(page.get_text("blocks"), key=lambda b: (b[1], b[0])):
             text = " ".join(str(block[4]).split())
-            if not text:
+            if block[6] != 0 or not text:
                 continue
             if block[1] < 50 and block[0] < 100 and "table of contents" in text.lower():
                 continue
-            texts.append(text)
-        full_text = page.get_text("text")
-        cue = (
-            ", diluted_shares_cue"
-            if "diluted" in full_text.lower() and "share" in full_text.lower()
-            else ""
-        )
+            blocks.append((block, text))
+        full_text = "\n".join(text for _, text in blocks)
         nums = len(re.findall(r"\d+(?:[.,]\d+)*", full_text))
-        lines.append(f"p.{number} [nums={nums}{cue}]: {' | '.join(texts)[:250]}")
+        if nums < 6 and number not in bookmarks and not ROUTER_CUE.search(full_text):
+            continue
+        lower = full_text.lower()
+        cue = ", diluted_shares_cue" if "diluted" in lower and "share" in lower else ""
+        titles = [
+            text
+            for block, text in blocks
+            if block[1] > 100
+            and 1 < len(text.split()) <= 12
+            and len(re.findall(r"\d+(?:[.,]\d+)*", text)) <= 2
+            and "accompanying notes" not in text.lower()
+            and (text.isupper() or re.search(TITLE, text))
+        ]
+        excerpt = [" | ".join(text for _, text in blocks)[:200], *titles]
+        lines.append(f"p.{number} [nums={nums}{cue}]: {' | '.join(excerpt)[:320]}")
     return "\n".join(lines)
 
 
@@ -98,11 +111,12 @@ def slice_report(
     ticker: str | None = None,
     pages: str | None = None,
     profile: ResolvedExtractProfile | None = None,
+    source_sha256: str | None = None,
 ) -> tuple[Path, SliceManifest]:
     ticker, fy, kind = report_metadata(pdf_path, ticker)
     base = _base_path(output_dir, ticker, fy, kind)
     pdf_output = base.with_suffix(".pdf")
-    source_sha256 = sha256_file(pdf_path)
+    source_sha256 = source_sha256 or sha256_file(pdf_path)
     try:
         with pymupdf.open(str(pdf_path)) as source:  # type: ignore[no-untyped-call]
             source_name: Literal["llm", "manual"] = "manual" if pages else "llm"
@@ -115,6 +129,12 @@ def slice_report(
                 selection = request_json(
                     profile, ROUTER_PROMPT, build_page_index(source), PageSelection
                 )
+                s = selection
+                core = s.income_statement + s.balance_sheet + s.cash_flow + s.diluted_shares_note
+                summary = s.multi_year_summary
+                kept = set(list(dict.fromkeys(core + summary))[:12])
+                summary = [page for page in summary if page in kept]
+                selection = s.model_copy(update={"multi_year_summary": summary})
                 selected_pages = sorted(
                     {page for role in selection.model_dump().values() for page in role}
                 )
@@ -134,7 +154,7 @@ def slice_report(
             with pymupdf.open() as output:  # type: ignore[no-untyped-call]
                 for page in selected_pages:
                     output.insert_pdf(source, from_page=page - 1, to_page=page - 1)
-                output.save(str(temporary), garbage=4, deflate=True, no_new_id=True)
+                output.save(str(temporary), garbage=1, deflate=True, no_new_id=True)
             temporary.replace(pdf_output)
         manifest = SliceManifest(
             ticker=ticker,

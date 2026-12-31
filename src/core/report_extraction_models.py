@@ -103,7 +103,7 @@ class EvidenceFile(SliceLink):
 
     profile: str
     model: str
-    mode: Literal["text", "vision"]
+    mode: Literal["text", "vision", "hybrid"]
     expected_currency: str
     extraction: ExtractionBatch
 

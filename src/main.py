@@ -10,6 +10,8 @@ Supports:
 
 import argparse
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 
 import polars as pl
@@ -93,25 +95,35 @@ def cmd_slice_report(args: argparse.Namespace) -> None:
     if args.pages and len(jobs) != 1:
         raise ValueError("--pages requires exactly one matching report")
     resolved: ResolvedExtractProfile | None = None
+    pending: list[tuple[Path, str, int, str]] = []
     for path, ticker, fy, kind in jobs:
+        digest = sha256_file(path)
         base = settings.report_slices_dir / ticker / f"{fy}_{kind}"
-        if not args.pages and not args.overwrite and slice_is_current(base, sha256_file(path)):
+        if not args.pages and not args.overwrite and slice_is_current(base, digest):
             print(f"{ticker} {fy}: SKIP unchanged")
             continue
         if args.pages is None and resolved is None:
             resolved = resolve_extract_profile(settings.extract, args.profile, args.model)
-        try:
-            output, manifest = slice_report(
-                path,
-                settings.report_slices_dir,
-                ticker=selected,
-                pages=args.pages,
-                profile=resolved,
-            )
-            print(f"{ticker} {fy}: {len(manifest.page_map)} pages -> {output}")
-        except Exception as error:
-            failed = True
-            logger.warning("[{} {}] REVIEW: {}", ticker, fy, error)
+        pending.append((path, ticker, fy, digest))
+    run = partial(
+        slice_report,
+        output_dir=settings.report_slices_dir,
+        ticker=selected,
+        pages=args.pages,
+        profile=resolved,
+    )
+    with ThreadPoolExecutor(max_workers=args.workers) as pool:
+        futures = [
+            (pool.submit(run, path, source_sha256=digest), ticker, fy)
+            for path, ticker, fy, digest in pending
+        ]
+        for future, ticker, fy in futures:
+            try:
+                output, manifest = future.result()
+                print(f"{ticker} {fy}: {len(manifest.page_map)} pages -> {output}")
+            except Exception as error:
+                failed = True
+                logger.warning("[{} {}] REVIEW: {}", ticker, fy, error)
     if not jobs and not failed:
         if selected or args.fy is not None or args.pdf:
             raise FileNotFoundError("No matching raw PDF reports")
@@ -345,6 +357,7 @@ def main() -> None:
     parser_slice.add_argument("--pages", help="1-based inclusive ranges, e.g. 59-60,66")
     parser_slice.add_argument("--profile")
     parser_slice.add_argument("--model")
+    parser_slice.add_argument("--workers", type=int, default=4, metavar="N")
     parser_slice.add_argument("--overwrite", action="store_true")
     parser_slice.set_defaults(func=cmd_slice_report)
 

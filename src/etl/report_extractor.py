@@ -66,18 +66,27 @@ def _base_path(manifest_path: Path) -> Path:
     return manifest_path.with_name(manifest_path.name.removesuffix(".slice.json"))
 
 
-def _is_current(manifest: SliceManifest, pdf: Path, evidence: Path, mode: str) -> bool:
+def _is_current(manifest: SliceManifest, pdf: Path, evidence: Path, force_vision: bool) -> bool:
     if not pdf.exists() or not evidence.exists() or sha256_file(pdf) != manifest.slice_sha256:
         return False
     try:
         existing = EvidenceFile.model_validate_json(evidence.read_text(encoding="utf-8"))
     except ValueError:
         return False
-    return existing.slice_sha256 == manifest.slice_sha256 and existing.mode == mode
+    if existing.slice_sha256 != manifest.slice_sha256:
+        return False
+    if force_vision:
+        return existing.mode == "vision"
+    if existing.mode in {"text", "hybrid"}:
+        return True
+    return page_inputs(pdf, manifest, False, render_images=False)[1] == "vision"
 
 
-def page_inputs(pdf: Path, manifest: SliceManifest, force_vision: bool) -> list[dict[str, Any]]:
+def page_inputs(
+    pdf: Path, manifest: SliceManifest, force_vision: bool, render_images: bool = True
+) -> tuple[list[dict[str, Any]], Literal["text", "vision", "hybrid"]]:
     inputs: list[dict[str, Any]] = []
+    modes: set[Literal["text", "vision"]] = set()
     with pymupdf.open(str(pdf)) as document:  # type: ignore[no-untyped-call]
         keys = sorted(int(key) for key in manifest.page_map)
         if keys != list(range(1, document.page_count + 1)):
@@ -89,16 +98,20 @@ def page_inputs(pdf: Path, manifest: SliceManifest, force_vision: bool) -> list[
             numeric_tokens = len(re.findall(r"\d+(?:[.,]\d+)*", text))
             label = f"Slice page {key} = Original page {original}"
             if not force_vision and len("".join(text.split())) >= 250 and numeric_tokens >= 5:
+                modes.add("text")
                 inputs.append({"type": "text", "text": f"{label}\n{text}"})
                 continue
-            encoded = base64.b64encode(page.get_pixmap(dpi=150).tobytes("png")).decode()
-            inputs.extend(
-                [
-                    {"type": "text", "text": label},
-                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{encoded}"}},
-                ]
-            )
-    return inputs
+            modes.add("vision")
+            if render_images:
+                encoded = base64.b64encode(page.get_pixmap(dpi=150).tobytes("png")).decode()
+                url = f"data:image/png;base64,{encoded}"
+                inputs.extend(
+                    [
+                        {"type": "text", "text": label},
+                        {"type": "image_url", "image_url": {"url": url}},
+                    ]
+                )
+    return inputs, next(iter(modes)) if len(modes) == 1 else "hybrid"
 
 
 PROMPT = """Extract every visible annual fiscal-year column from consolidated statements.
@@ -124,9 +137,8 @@ def extract_slice(
     pdf = base.with_suffix(".pdf")
     evidence_path = base.with_suffix(".evidence.json")
     failed_path = base.with_suffix(".failed.json")
-    mode: Literal["text", "vision"] = "vision" if force_vision else "text"
     try:
-        content = page_inputs(pdf, manifest, force_vision)
+        content, actual_mode = page_inputs(pdf, manifest, force_vision)
         extraction = request_json(profile, PROMPT, content, ExtractionBatch)
         evidence = EvidenceFile(
             ticker=manifest.ticker,
@@ -136,7 +148,7 @@ def extract_slice(
             page_map=manifest.page_map,
             profile=profile.name,
             model=profile.model,
-            mode=mode,
+            mode=actual_mode,
             expected_currency=expected_currency,
             extraction=extraction,
         )
@@ -170,7 +182,6 @@ def extract_reports(settings: AppSettings, options: ExtractOptions) -> list[Path
     if options.workers < 1:
         raise ValueError("workers must be positive")
     selected = normalize_ticker(options.ticker) if options.ticker else None
-    mode = "vision" if options.force_vision else "text"
     pending: list[tuple[Path, SliceManifest, str]] = []
     currencies: dict[str, str] = {}
     matched = 0
@@ -184,7 +195,7 @@ def extract_reports(settings: AppSettings, options: ExtractOptions) -> list[Path
         base = _base_path(path)
         evidence = base.with_suffix(".evidence.json")
         if not options.overwrite and _is_current(
-            manifest, base.with_suffix(".pdf"), evidence, mode
+            manifest, base.with_suffix(".pdf"), evidence, options.force_vision
         ):
             logger.info("[{} {}] SKIP: current evidence", manifest.ticker, manifest.fy)
             continue
