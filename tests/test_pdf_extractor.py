@@ -102,7 +102,15 @@ def test_normalization(count: int) -> None:
         ("total_assets", cell(raw_label="Parent company only")),
         ("net_income", cell(raw_label="Minority interest")),
         ("cash_dividends_paid", cell(raw_label="Dividends to NCI", table_sign=-1)),
+        (
+            "cash_dividends_paid",
+            cell(raw_label="Non-controlling interests", table_sign=-1),
+        ),
         ("capital_expenditure", [cell(raw_label="Acquisition", table_sign=-1)]),
+        (
+            "capital_expenditure",
+            [cell(raw_label="Acquisition of subsidiaries", table_sign=-1)],
+        ),
         ("repurchase_of_capital_stock", cell(raw_label="Transactions on treasury shares")),
         ("capital_expenditure", [cell()]),
         ("total_debt", [cell(table_sign=-1)]),
@@ -118,6 +126,24 @@ def test_rejects_bad_evidence(field: str, value: Any) -> None:
     else:
         with pytest.raises(ValidationError, match=field):
             evidence(report(2021), report(2022, **{field: value}))
+
+
+def test_allows_ifrs_capex_and_combined_dividends() -> None:
+    (row,) = evidence(
+        report(
+            2022,
+            capital_expenditure=[
+                cell(raw_label="Acquisitions of: Property, plant and equipment", table_sign=-1),
+                cell(raw_label="Acquisition of intangible assets", table_sign=-1),
+            ],
+            cash_dividends_paid=cell(
+                raw_label="Dividends paid, including to non-controlling interests",
+                table_sign=-1,
+            ),
+        )
+    ).to_curated_reports()
+    assert row.capital_expenditure == -20000
+    assert row.cash_dividends_paid == -10000
 
 
 def test_zero_outflows_normalize_to_positive_zero() -> None:

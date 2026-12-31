@@ -43,9 +43,20 @@ PRIMITIVE_RULES: dict[str, PrimitiveRule] = {
     "net_income": PrimitiveRule(excluded_pattern=NON_CONTROLLING),
     "operating_cash_flow": PrimitiveRule(),
     "capital_expenditure": PrimitiveRule(
-        "outflow", multi_row=True, excluded_pattern=r"\bacquisition"
+        "outflow",
+        multi_row=True,
+        excluded_pattern=(
+            r"\bacquisitions?\b(?!\s+of:?\s+"
+            r"(?:property|plant|equipment|pp&e|tangible|intangible|fixed)\b)"
+        ),
     ),
-    "cash_dividends_paid": PrimitiveRule("outflow", excluded_pattern=NON_CONTROLLING),
+    "cash_dividends_paid": PrimitiveRule(
+        "outflow",
+        excluded_pattern=(
+            r"^(?!.*\bincluding\b).*"
+            r"\b(non[- ]controlling|minority interests?|nci)\b"
+        ),
+    ),
     "repurchase_of_capital_stock": PrimitiveRule("outflow"),
     "diluted_average_shares": PrimitiveRule("unsigned", allow_shares_unit=True),
     "total_assets": PrimitiveRule("unsigned"),
