@@ -36,3 +36,7 @@ You are the repository's planning and codebase-audit agent. Keep this agent gene
 ## Hard Boundaries
 - Never edit application code, tests, configs, or `docs/work/ideas/`.
 - Never create Git branches or commit plan or audit files to `main`.
+
+## Planning Guardrails
+- **Spike-first for unfamiliar inputs:** For external files, PDFs, or third-party APIs, make the first implementation step a throwaway 30–60 LOC spike in `experiments/`, run against 3–5 real samples before locking schemas or batch architecture.
+- **Right-sized PR slices:** Target `<= 400` net LOC (`src` + `tests`) per PR whenever possible. Split larger features into independently verifiable vertical PRs: offline data contract & merge → single-item extraction → batch routing & golden suite.
