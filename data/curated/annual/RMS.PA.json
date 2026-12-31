@@ -1,0 +1,42 @@
+{
+  "reports": [
+    {
+      "available_from": null,
+      "capital_expenditure": -1067000000.0,
+      "cash_and_equivalents": 11642000000.0,
+      "cash_dividends_paid": -2705000000.0,
+      "currency": "EUR",
+      "diluted_average_shares": 104931312.0,
+      "ebit": 6150000000.0,
+      "net_income": 4603000000.0,
+      "operating_cash_flow": 5139000000.0,
+      "report_date": "2024-12-31",
+      "repurchase_of_capital_stock": -37000000.0,
+      "revenue": 15170000000.0,
+      "total_assets": 23084000000.0,
+      "total_current_liabilities": 3629000000.0,
+      "total_debt": 2174000000.0,
+      "total_equity": 17334000000.0,
+      "verified": true
+    },
+    {
+      "available_from": null,
+      "capital_expenditure": -1161000000.0,
+      "cash_and_equivalents": 12239000000.0,
+      "cash_dividends_paid": -2796000000.0,
+      "currency": "EUR",
+      "diluted_average_shares": 105036704.0,
+      "ebit": 6569000000.0,
+      "net_income": 4524000000.0,
+      "operating_cash_flow": 5374000000.0,
+      "report_date": "2025-12-31",
+      "repurchase_of_capital_stock": -8000000.0,
+      "revenue": 16002000000.0,
+      "total_assets": 24322000000.0,
+      "total_current_liabilities": 3186000000.0,
+      "total_debt": 2346000000.0,
+      "total_equity": 18846000000.0,
+      "verified": true
+    }
+  ]
+}
