@@ -3,14 +3,28 @@
 Pure rendering functions for reusable Streamlit widgets.
 """
 
+import math
+
 import plotly.express as px
 import polars as pl
 import streamlit as st
 
 from src.app.logic.portfolio import PortfolioKPIs
 from src.app.views.colors import COLOR_SCALE_CONTRAST
-from src.app.views.constants import get_valid_portfolios
+from src.app.views.constants import CURRENCY_SYMBOLS, get_valid_portfolios
 from src.config.models import Portfolio
+
+
+def format_market_cap(value: float | None, currency: str | None) -> str:
+    """Format positive capitalization compactly without hiding invalid values."""
+    if value is None or not math.isfinite(value) or value <= 0 or not currency:
+        return "N/A"
+    symbol = CURRENCY_SYMBOLS.get(currency, currency)
+    for threshold, suffix in ((1e12, "T"), (1e9, "B"), (1e6, "M")):
+        if value >= threshold:
+            unit = f"{suffix} {symbol}" if len(symbol) > 1 else f"{suffix}{symbol}"
+            return f"{value / threshold:,.2f} {unit}"
+    return f"{value:,.2f} {symbol}"
 
 
 def portfolio_selection(

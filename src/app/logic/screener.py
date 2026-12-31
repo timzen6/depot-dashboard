@@ -21,22 +21,49 @@ def prepare_screener_snapshot(
     tickers = metadata.select("ticker")
     # Convert only observations that will be displayed. Retain gaps within the sparkline.
     recent = (
-        prices.select("ticker", "date", "close", "currency")
+        prices.select(
+            "ticker",
+            "date",
+            "close",
+            "currency",
+            (
+                pl.col("market_cap").cast(pl.Float64)
+                if "market_cap" in prices.columns
+                else pl.lit(None, dtype=pl.Float64).alias("market_cap")
+            ),
+        )
         .join(tickers, on="ticker", how="semi")
         .sort(["ticker", "date"])
         .group_by("ticker")
         .tail(30)
-        .pipe(fx_engine.convert_to_target, "close", "currency", strict=True)
+        .with_columns(
+            pl.when(pl.col("market_cap").is_finite() & (pl.col("market_cap") > 0))
+            .then(pl.col("market_cap"))
+            .otherwise(pl.lit(None, dtype=pl.Float64))
+            .alias("market_cap")
+        )
+        .pipe(
+            fx_engine.convert_multiple_to_target,
+            ["close", "market_cap"],
+            "currency",
+            strict=True,
+        )
         .with_columns(
             pl.when(pl.col("close_EUR").is_finite() & (pl.col("close_EUR") > 0))
             .then(pl.col("close_EUR"))
             .alias("close_EUR"),
+            pl.when(pl.col("market_cap_EUR").is_finite() & (pl.col("market_cap_EUR") > 0))
+            .then(pl.col("market_cap_EUR"))
+            .alias("market_cap_EUR"),
         )
         .group_by("ticker")
         .agg(
             pl.col("close_EUR").last().alias("close"),
             pl.col("close_EUR_reason").last().alias("close_fx_reason"),
             pl.col("close_EUR").alias("close_30d"),
+            pl.col("currency").last().alias("currency"),
+            pl.col("market_cap").last().alias("market_cap"),
+            pl.col("market_cap_EUR").last().alias("market_cap_EUR"),
         )
     )
     snapshot = (

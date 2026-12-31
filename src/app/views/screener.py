@@ -6,7 +6,7 @@ Timing badges use the same classes as the Entry overview.
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 import plotly.express as px
@@ -26,6 +26,7 @@ from src.app.views.colors import (
     SCREENER_VALUATION_COLORS,
     Colors,
 )
+from src.app.views.common import format_market_cap
 from src.app.views.constants import get_valid_portfolios
 from src.app.views.tables import key_to_selected_tickers, prepare_ticker_selection
 
@@ -276,6 +277,8 @@ def render_screener_legend() -> None:
 
         st.markdown("**Optional details — select comparison rows**")
         st.markdown(
+            "- **🏢 Market Cap:** latest close times diluted shares, shown in native currency "
+            "and strict EUR; N/A when unavailable.\n"
             "- **💸 Payout:** dividends plus buybacks as a percentage of free cash flow; red "
             "above 100%, blank when FCF is missing or non-positive.\n"
             "- **💧 Cash Conv.:** free cash flow divided by net income; red below 80%, green at "
@@ -387,15 +390,36 @@ def render_stats_table(df_prices_latest: pl.DataFrame) -> list[str]:
     return key_to_selected_tickers(selection_key, tickers)
 
 
+def _format_native_market_cap(row: dict[str, Any]) -> str:
+    return format_market_cap(row["market_cap"], row["currency"])
+
+
+def _format_eur_market_cap(value: float | None) -> str:
+    return format_market_cap(value, "EUR")
+
+
 def render_selected_details(rows: pl.DataFrame) -> None:
     columns = [
         "ticker",
+        "market_cap_native",
+        "market_cap_eur",
         "total_payout_ratio",
         "cash_conversion_ratio",
         "net_debt_to_ebit",
         "close_30d",
     ]
-    display = rows.select(columns).to_pandas()
+    display = (
+        rows.with_columns(
+            pl.struct("market_cap", "currency")
+            .map_elements(_format_native_market_cap, return_dtype=pl.String)
+            .alias("market_cap_native"),
+            pl.col("market_cap_EUR")
+            .map_elements(_format_eur_market_cap, return_dtype=pl.String, skip_nulls=False)
+            .alias("market_cap_eur"),
+        )
+        .select(columns)
+        .to_pandas()
+    )
     styler = display.style.apply(
         lambda values: values.map(color_total_payout_warning), subset=["total_payout_ratio"]
     ).apply(
@@ -407,6 +431,12 @@ def render_selected_details(rows: pl.DataFrame) -> None:
         column_order=columns,
         column_config={
             "ticker": st.column_config.TextColumn("Ticker"),
+            "market_cap_native": st.column_config.TextColumn(
+                "🏢 Market Cap (native)", help="Latest close times diluted average shares."
+            ),
+            "market_cap_eur": st.column_config.TextColumn(
+                "🏢 Market Cap (EUR)", help="Strict EUR conversion; N/A when unavailable."
+            ),
             "close_30d": st.column_config.LineChartColumn(
                 "📈 30d (€)", width="medium", color="auto"
             ),

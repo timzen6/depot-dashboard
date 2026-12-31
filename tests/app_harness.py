@@ -61,6 +61,7 @@ def _price_row(ticker: str, day: date, index: int) -> dict[str, object]:
         "peg_ratio": 1.2,
         "pegy_ratio": 1.5,
         "diluted_average_shares": 100.0,
+        "market_cap": close * 100.0,
         "rolling_dividend_sum": 2.0,
         "implied_eps_growth": 0.08,
     }
@@ -92,6 +93,7 @@ def _prices() -> pl.DataFrame:
                 "close": negative_close,
                 "adj_close": negative_close,
                 "currency": "AUD",
+                "market_cap": negative_close * 100.0,
                 "pe_ratio": -5.0,
                 "forward_pe": None,
                 "fcf_yield": None,

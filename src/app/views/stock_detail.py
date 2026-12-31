@@ -23,7 +23,7 @@ from src.app.views.colors import (
     STRATEGY_FACTOR_COLOR_MAP,
     Colors,
 )
-from src.app.views.common import make_pie_chart, style_pie_chart
+from src.app.views.common import format_market_cap, make_pie_chart, style_pie_chart
 from src.app.views.constants import (
     COUNTRY_FLAGS,
     CURRENCY_SYMBOLS,
@@ -261,11 +261,17 @@ def render_latest_price_info(
     high_eur, _ = convert(latest["high"])
     low_eur, _ = convert(latest["low"])
     ath_eur, _ = convert(ath)
+    market_cap: float | None = latest.get("market_cap")
+    market_cap_eur = None
+    if market_cap is not None and math.isfinite(market_cap) and market_cap > 0:
+        market_cap_eur, _ = convert(market_cap)
 
     cols = st.columns(5)
     with cols[0]:
         st.metric(label="Latest Close (EUR)", value=format_eur(latest_eur))
         st.caption(native_caption("Latest Close", latest["close"]))
+        st.metric(label="Market Cap (EUR)", value=format_market_cap(market_cap_eur, "EUR"))
+        st.caption(f"Market Cap (native): {format_market_cap(market_cap, currency_label)}")
 
     with cols[1]:
         st.metric(label="Open (EUR)", value=format_eur(open_eur))

@@ -555,6 +555,7 @@ def test_screener_strict_eur_gap_keeps_native_currency_and_nulls_valuation(
                 "date": date(2026, 1, 8),
                 "currency": "AUD",
                 "close": 100.0,
+                "market_cap": 100_000_000_000.0,
                 "dividend_yield": 0.01,
                 "fcf_yield": 0.05,
                 "pe_ratio": 20.0,
@@ -604,6 +605,9 @@ def test_screener_strict_eur_gap_keeps_native_currency_and_nulls_valuation(
 
     assert row["close"] is None
     assert row["close_30d"] == [None]
+    assert row["currency"] == "AUD"
+    assert row["market_cap"] == 100_000_000_000.0
+    assert row["market_cap_EUR"] is None
     assert row["pe_status"] == row["fcf_status"] == "neutral"
     assert row["forward_pe"] == 18.0
     assert row["median_pe"] is None
@@ -717,6 +721,7 @@ def test_screener_restored_columns_styles_and_selected_details(
             "date": [date(2026, 1, 8)],
             "currency": ["USD"],
             "close": [100.0],
+            "market_cap": [100_000_000_000.0],
         }
     )
     fundamentals = pl.DataFrame(
@@ -773,6 +778,9 @@ def test_screener_restored_columns_styles_and_selected_details(
     row = snapshot.row(0, named=True)
 
     assert row["close"] == 80.0
+    assert row["currency"] == "USD"
+    assert row["market_cap"] == 100_000_000_000.0
+    assert row["market_cap_EUR"] == 80_000_000_000.0
     assert row["median_pe"] == 20.0
     assert row["forward_pe"] == 18.0
     assert row["ebit_margin"] == 20.0
@@ -853,10 +861,20 @@ def test_screener_restored_columns_styles_and_selected_details(
     details, details_kwargs = rendered[1]
     assert details.data.columns.tolist() == details_kwargs["column_order"]
     assert "tactical_badge" not in details.data.columns
+    assert details.data["market_cap_native"].tolist() == ["100.00 B$"]
+    assert details.data["market_cap_eur"].tolist() == ["80.00 B€"]
     assert [
         details_kwargs["column_config"][column]["label"]
         for column in details_kwargs["column_order"]
-    ] == ["Ticker", "💸 Payout", "💧 Cash Conv.", "🏰 Debt/EBIT", "📈 30d (€)"]
+    ] == [
+        "Ticker",
+        "🏢 Market Cap (native)",
+        "🏢 Market Cap (EUR)",
+        "💸 Payout",
+        "💧 Cash Conv.",
+        "🏰 Debt/EBIT",
+        "📈 30d (€)",
+    ]
 
 
 def test_timing_snapshot_guards_sparse_flat_and_nonfinite_series() -> None:
@@ -978,6 +996,7 @@ def test_asset_detail_latest_prices_are_eur_first_with_native_fx_reason(
                 "high": 101.0,
                 "low": 98.0,
                 "volume": 1_000.0,
+                "market_cap": 100_000_000_000.0,
             }
         ]
     )
@@ -989,10 +1008,50 @@ def test_asset_detail_latest_prices_are_eur_first_with_native_fx_reason(
     assert metrics["High (EUR)"] == "N/A"
     assert metrics["Low (EUR)"] == "N/A"
     assert metrics["All-Time High (EUR)"] == "N/A"
+    assert metrics["Market Cap (EUR)"] == "N/A"
     assert any("Latest Close (native): 100.00" in caption for caption in captions)
+    assert any("Market Cap (native): 100.00 B" in caption for caption in captions)
     assert sum(expected_reason in caption for caption in captions) == 1
     assert captions[-1].startswith("EUR values unavailable for")
     assert all(" | EUR unavailable:" not in caption for caption in captions)
+
+
+def test_asset_detail_market_cap_shows_native_and_strict_eur(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    metrics = {}
+    captions = []
+    monkeypatch.setattr(
+        stock_detail_view.st,
+        "columns",
+        lambda count: [nullcontext() for _ in range(count)],
+    )
+    monkeypatch.setattr(
+        stock_detail_view.st,
+        "metric",
+        lambda label, value, **kwargs: metrics.__setitem__(label, value),
+    )
+    monkeypatch.setattr(stock_detail_view.st, "caption", captions.append)
+    prices = pl.DataFrame(
+        [
+            {
+                "ticker": "TEST",
+                "date": date(2026, 1, 8),
+                "currency": "USD",
+                "close": 100.0,
+                "open": 99.0,
+                "high": 101.0,
+                "low": 98.0,
+                "volume": 1_000.0,
+                "market_cap": 100_000_000_000.0,
+            }
+        ]
+    )
+
+    stock_detail_view.render_latest_price_info(prices, make_usd_engine([(date(2026, 1, 8), 1.25)]))
+
+    assert metrics["Market Cap (EUR)"] == "80.00 B€"
+    assert "Market Cap (native): 100.00 B$" in captions
 
 
 def test_yearly_dividend_total_is_unavailable_when_any_fx_conversion_fails() -> None:
