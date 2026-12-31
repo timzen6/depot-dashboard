@@ -1,4 +1,3 @@
-set dotenv-load := true
 set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
 
 base_branch := env("BASE_BRANCH", "origin/main")
@@ -28,6 +27,14 @@ verify: check test
 test *args:
     uv run pytest -q --tb=short {{args}}
 
+# Rebuild the saved golden reports without network calls
+test-golden *args:
+    uv run pytest -v -rs -m golden tests/test_extract_golden.py {{args}}
+
+# Slice and extract the golden PDFs with the configured LLM provider
+test-golden-live *args:
+    uv run --extra extract pytest -v -rs -m golden_live tests/test_extract_golden.py {{args}}
+
 # --- Project-specific recipes (do not backport to py-project-template) ---
 
 # Update asset metadata (e.g. just meta --full)
@@ -41,6 +48,28 @@ fundamentals *flags:
 # Audit fresh 20Y yfinance histories without modifying local data
 audit-history *flags:
     uv run qc audit-history {{flags}}
+
+# Slice raw annual reports into reviewable statement PDFs, then stop
+slice-report *flags:
+    uv run --extra extract qc slice-report {{flags}}
+
+# Extract structured evidence from existing slices, then stop
+extract-report *flags:
+    uv run --extra extract qc extract-report {{flags}}
+
+# Merge persisted evidence into the curated annual ledger offline
+build-curated *flags:
+    uv run qc build-curated {{flags}}
+
+# Seed and rebuild the golden reports through curated JSON
+prepare-golden:
+    uv run --extra extract qc slice-report --golden
+    uv run --extra extract qc extract-report --golden
+    uv run qc build-curated --golden
+
+# Promote reviewed fiscal years to verified=true
+verify-curated *flags:
+    uv run qc verify-curated {{flags}}
 
 # Run metadata + ETL pipeline (e.g. just etl --full)
 etl *flags:

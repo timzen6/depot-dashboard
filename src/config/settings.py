@@ -4,11 +4,12 @@ Centralizes all application settings and ticker universe definitions.
 """
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from loguru import logger
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from src.config.models import PortfoliosConfig
 
@@ -25,12 +26,35 @@ class UniverseConfig(BaseModel):
         return self.stocks + self.price_only
 
 
+class ExtractSettings(BaseSettings):
+    """OpenAI-compatible endpoint for optional annual-report extraction."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="MISTRAL_", env_file=".env", env_file_encoding="utf-8", extra="ignore"
+    )
+
+    base_url: str = "https://api.mistral.ai/v1"
+    model: str = "mistral-5-0-flash"
+    reasoning_effort: Literal["low", "medium", "high", "max"] | None = "low"
+    api_key: SecretStr | None = Field(default=None, repr=False)
+
+    def require_api_key(self) -> str:
+        key = self.api_key.get_secret_value() if self.api_key else ""
+        if not key.strip():
+            raise ValueError("Set MISTRAL_API_KEY in .env before extraction")
+        return key
+
+
 class AppSettings(BaseModel):
     """Application-level settings."""
 
     base_dir: Path = Field(default=Path("data/prod"))
     archive_dir: Path = Field(default=Path("data/archive"))
     curated_dir: Path = Field(default=Path("data/curated/annual"))
+    raw_reports_dir: Path = Field(default=Path("data/raw/reports"))
+    report_slices_dir: Path = Field(default=Path("data/report_slices"))
+    golden_reports_dir: Path = Field(default=Path("data/golden_reports"))
+    extract: ExtractSettings = Field(default_factory=ExtractSettings)
     initial_price_start_date: str = Field(default="2021-01-01")
 
     etf_config_dir: Path = Field(default=Path("config/etfs"))

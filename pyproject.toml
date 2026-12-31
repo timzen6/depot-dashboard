@@ -12,6 +12,7 @@ dependencies = [
     "polars>=1.36.1",
     "pandas>=2.0.0",
     "pydantic>=2.0.0",
+    "pydantic-settings>=2.0",
     "streamlit>=1.62.0",
     "plotly>=5.18.0",
     "yfinance>=0.2.35",
@@ -21,6 +22,12 @@ dependencies = [
     "python-dateutil>=2.8.2",
     "tenacity>=8.2.0",
     "mcp>=1.0.0,<2",
+]
+
+[project.optional-dependencies]
+extract = [
+    "openai>=1.0",
+    "pymupdf>=1.24",
 ]
 
 [dependency-groups]
@@ -72,10 +79,19 @@ module = [
     "plotly.*",
     "pandas.*",
     "tqdm.*",
+    "openai",
+    "openai.*",
+    "pymupdf",
+    "pymupdf.*",
 ]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
+addopts = '-m "not golden and not golden_live"'
+markers = [
+    "golden: rebuilds and compares the saved golden report evidence offline",
+    "golden_live: slices and extracts the golden PDFs with a live LLM provider",
+]
 testpaths = ["tests"]
 python_files = "test_*.py"
 python_functions = "test_*"

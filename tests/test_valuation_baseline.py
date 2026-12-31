@@ -1173,7 +1173,9 @@ def test_unknown_yaml_key_is_not_silently_ignored(tmp_path: Path) -> None:
 def test_landing_yaml_edits_refresh_cached_dashboard_baselines(tmp_path: Path) -> None:
     config_path = tmp_path / "config.yaml"
     config_path.write_text(
-        f"universe: {{stocks: [TEST], price_only: []}}\nsettings: {{base_dir: '{tmp_path}'}}\n",
+        f"universe: {{stocks: [TEST], price_only: []}}\n"
+        f"settings: {{base_dir: '{tmp_path}', "
+        f"curated_dir: '{tmp_path / 'curated' / 'annual'}'}}\n",
         encoding="utf-8",
     )
     (tmp_path / "metadata").mkdir()

@@ -17,7 +17,7 @@
       ]
     },
     "plan": {
-      "model": "requesty/gpt-6.2-sol@eu",
+      "model": "requesty/gpt-6.2-sol@eu#medium",
       "permissions": [
         { "action": "task", "resource": "reviewer", "effect": "deny" }
       ]
@@ -25,7 +25,7 @@
     "build-deep": {
       "description": "Frontier fallback builder; use /build-deep to select the agent and model together",
       "mode": "primary",
-      "model": "requesty/gpt-6.2-sol@eu",
+      "model": "requesty/gpt-6.2-sol@eu#medium",
       "permissions": [
         { "action": "task", "resource": "reviewer", "effect": "deny" }
       ]

@@ -49,7 +49,9 @@ def make_config(
     price_only = PRICE_ONLY_TICKERS if price_only_tickers is None else price_only_tickers
     return Config(
         universe=UniverseConfig(stocks=[UNIVERSE_STOCK], price_only=price_only),
-        settings=AppSettings(base_dir=tmp_path / "store"),
+        settings=AppSettings(
+            base_dir=tmp_path / "store", curated_dir=tmp_path / "curated" / "annual"
+        ),
         portfolios=PortfoliosConfig(
             portfolios={
                 "user": {

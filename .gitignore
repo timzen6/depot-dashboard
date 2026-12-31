@@ -210,6 +210,7 @@ __marimo__/
 data/*
 data/test_wi02/*
 data/raw/*
+data/report_slices/*
 data/staging/*
 data/production/*
 !data/curated/
@@ -223,6 +224,10 @@ data/curated/*
 
 playground
 .aider*
+
+config/portfolios/*
+config/landing_page.yaml
+!config/portfolios/portfolios_example.yaml
 
 # macOS
 .DS_Store

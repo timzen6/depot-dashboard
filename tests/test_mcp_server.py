@@ -318,7 +318,9 @@ def test_invalid_landing_config_maps_to_data_error(
 ) -> None:
     config_dir = tmp_path / "config"
     config_dir.mkdir(parents=True)
-    (config_dir / "config.yaml").write_text("settings: {base_dir: market}\n", encoding="utf-8")
+    (config_dir / "config.yaml").write_text(
+        "settings: {base_dir: market, curated_dir: curated}\n", encoding="utf-8"
+    )
     (config_dir / "landing_page.yaml").write_text("invalid_key: true\n", encoding="utf-8")
     monkeypatch.setattr(server, "reader", ResearchReader(tmp_path))
 
@@ -339,7 +341,8 @@ def test_reader_loads_real_parquet_relative_to_root_from_another_cwd(
     metadata_dir.mkdir(parents=True)
     prices_dir.mkdir(parents=True)
     (config_dir / "config.yaml").write_text(
-        "settings: {base_dir: market, archive_dir: archive, etf_config_dir: etfs}\n",
+        "settings: {base_dir: market, curated_dir: curated, archive_dir: archive, "
+        "etf_config_dir: etfs}\n",
         encoding="utf-8",
     )
     (config_dir / "landing_page.yaml").write_text("watchlist_tickers: [ONE]\n", encoding="utf-8")

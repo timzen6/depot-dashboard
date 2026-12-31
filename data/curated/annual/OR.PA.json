@@ -1,0 +1,61 @@
+{
+  "reports": [
+    {
+      "available_from": null,
+      "capital_expenditure": -1488700000.0,
+      "cash_and_equivalents": 4288100000.0000005,
+      "cash_dividends_paid": -3425600000.0,
+      "currency": "EUR",
+      "diluted_average_shares": 537021039.0,
+      "ebit": 8143300000.0,
+      "net_income": 6184000000.0,
+      "operating_cash_flow": 7604600000.0,
+      "report_date": "2023-12-31",
+      "repurchase_of_capital_stock": -503300000.0,
+      "revenue": 41182500000.0,
+      "total_assets": 51855100000.0,
+      "total_current_liabilities": 14899700000.0,
+      "total_debt": 6838200000.0,
+      "total_equity": 29081600000.0,
+      "verified": true
+    },
+    {
+      "available_from": null,
+      "capital_expenditure": -1641700000.0,
+      "cash_and_equivalents": 4052300000.0,
+      "cash_dividends_paid": -3614900000.0,
+      "currency": "EUR",
+      "diluted_average_shares": 536078431.0,
+      "ebit": 8687500000.0,
+      "net_income": 6408700000.0,
+      "operating_cash_flow": 8286000000.0,
+      "report_date": "2024-12-31",
+      "repurchase_of_capital_stock": -497500000.0,
+      "revenue": 43486800000.0,
+      "total_assets": 56353400000.0,
+      "total_current_liabilities": 14636000000.0,
+      "total_debt": 6568400000.0,
+      "total_equity": 33137800000.000004,
+      "verified": true
+    },
+    {
+      "available_from": null,
+      "capital_expenditure": -1495300000.0,
+      "cash_and_equivalents": 9865000000.0,
+      "cash_dividends_paid": -3917000000.0,
+      "currency": "EUR",
+      "diluted_average_shares": 535366634.0,
+      "ebit": 8891900000.0,
+      "net_income": 6127200000.0,
+      "operating_cash_flow": 8656900000.0,
+      "report_date": "2025-12-31",
+      "repurchase_of_capital_stock": -501500000.0,
+      "revenue": 44052000000.0,
+      "total_assets": 61821200000.0,
+      "total_current_liabilities": 15366500000.0,
+      "total_debt": 10118600000.0,
+      "total_equity": 35003800000.0,
+      "verified": true
+    }
+  ]
+}

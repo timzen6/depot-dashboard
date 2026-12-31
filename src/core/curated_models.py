@@ -5,14 +5,17 @@ canonical primitives (null means not reported), `verified`, `report_date`, and `
 `available_from` is optional publication metadata. Unknown fields fail validation.
 """
 
-import json
+import re
+from collections.abc import Collection, Mapping
 from datetime import date
 from pathlib import Path
-from typing import Any
 
 import polars as pl
+from loguru import logger
 from polars.datatypes import DataTypeClass
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from src.core.file_manager import write_json_atomic
 
 CURATED_PRIMITIVES = (
     "revenue",
@@ -32,6 +35,14 @@ CURATED_PRIMITIVES = (
 
 FileStamp = tuple[str, int, int]
 CuratedFileStamp = tuple[FileStamp, ...]
+
+
+def normalize_ticker(ticker: str) -> str:
+    """Return an upper-case ticker that is safe to use as one filename component."""
+    normalized = ticker.strip().upper()
+    if not re.fullmatch(r"[A-Z0-9][A-Z0-9.-]*", normalized):
+        raise ValueError(f"Invalid ticker: {ticker!r}")
+    return normalized
 
 
 class CuratedAnnualReport(BaseModel):
@@ -66,6 +77,46 @@ class CuratedAnnualReport(BaseModel):
             raise ValueError("currency must not be blank")
         return value
 
+    def require_same_currency(self, ticker: str, incoming: "CuratedAnnualReport") -> None:
+        if self.currency.upper() != incoming.currency.upper():
+            raise ValueError(
+                f"[{ticker} FY{self.report_date.year}] "
+                f"cannot merge {self.currency} and {incoming.currency} reports"
+            )
+
+    def merge_extracted(
+        self, ticker: str, incoming: "CuratedAnnualReport", *, overwrite: bool
+    ) -> "CuratedAnnualReport":
+        """Apply field changes against the original verification state for this year."""
+        self.require_same_currency(ticker, incoming)
+        context = f"[{ticker} FY{self.report_date.year}]"
+        updates = {}
+        for field in CURATED_PRIMITIVES:
+            old, new = getattr(self, field), getattr(incoming, field)
+            if new is None or new == old:
+                continue
+            if self.verified and old is not None and not overwrite:
+                logger.warning(
+                    "{} {}: keeping verified {} vs extracted {} (pass --overwrite to replace)",
+                    context,
+                    field,
+                    old,
+                    new,
+                )
+                continue
+            if old is not None:
+                logger.warning("{} {}: replacing {} -> {}", context, field, old, new)
+            elif self.verified:
+                logger.warning("{} {}: backfilling {} (verification reset)", context, field, new)
+            updates[field] = new
+        return self.model_copy(
+            update={
+                **updates,
+                "verified": self.verified and not updates,
+                "available_from": self.available_from or incoming.available_from,
+            }
+        )
+
 
 class CuratedAnnualFile(BaseModel):
     """Contents of one ticker file, with ticker identity supplied by its filename."""
@@ -80,6 +131,52 @@ class CuratedAnnualFile(BaseModel):
         if len(dates) != len(set(dates)):
             raise ValueError("report_date values must be unique within a ticker file")
         return self
+
+    def merge_extracted(
+        self, ticker: str, incoming: Mapping[date, CuratedAnnualReport], *, overwrite: bool
+    ) -> "CuratedAnnualFile":
+        """Merge only identical period ends; date corrections require reviewed ledger edits."""
+        ledger = {report.report_date: report for report in self.reports}
+        for day, report in incoming.items():
+            prior = ledger.get(day)
+            ledger[day] = (
+                prior.merge_extracted(ticker, report, overwrite=overwrite) if prior else report
+            )
+        return CuratedAnnualFile(reports=[ledger[day] for day in sorted(ledger)])
+
+
+def load_curated_file(path: Path) -> CuratedAnnualFile:
+    """Load one ticker file, treating a missing file as an empty collection."""
+    if not path.exists():
+        return CuratedAnnualFile(reports=[])
+    return CuratedAnnualFile.model_validate_json(path.read_text(encoding="utf-8"))
+
+
+def write_curated_file(path: Path, curated_file: CuratedAnnualFile) -> None:
+    write_json_atomic(path, curated_file.model_dump(mode="json"))
+
+
+def promote_curated_reports(path: Path, years: Collection[int] | None = None) -> list[int]:
+    current = load_curated_file(path)
+    selected = [
+        report for report in current.reports if years is None or report.report_date.year in years
+    ]
+    if not selected:
+        raise ValueError("No curated reports match the requested fiscal years")
+    dates = {report.report_date for report in selected if not report.verified}
+    if dates:
+        write_curated_file(
+            path,
+            CuratedAnnualFile(
+                reports=[
+                    report.model_copy(update={"verified": True})
+                    if report.report_date in dates
+                    else report
+                    for report in current.reports
+                ]
+            ),
+        )
+    return sorted({day.year for day in dates})
 
 
 CURATED_ANNUAL_SCHEMA: dict[str, DataTypeClass] = {
@@ -112,9 +209,8 @@ def load_curated_annual(directory: Path) -> pl.DataFrame:
 
     frames: list[pl.DataFrame] = []
     for path in sorted(directory.glob("*.json")):
-        payload: Any = json.loads(path.read_text(encoding="utf-8"))
-        curated_file = CuratedAnnualFile.model_validate(payload)
-        frames.append(curated_reports_frame(path.stem, curated_file.reports))
+        curated_file = load_curated_file(path)
+        frames.append(curated_reports_frame(normalize_ticker(path.stem), curated_file.reports))
     if not frames:
         return pl.DataFrame(schema=CURATED_ANNUAL_SCHEMA)
     return pl.concat(frames, how="vertical")
