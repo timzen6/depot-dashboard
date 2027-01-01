@@ -28,7 +28,7 @@ class ETLPipeline:
     """Orchestrates ETL operations with dependency injection for testability."""
 
     # Hard constraint for initial price data fetch
-    INITIAL_START_DATE = date(2021, 1, 1)
+    INITIAL_START_DATE = date(2010, 1, 1)
     CURRENCY_OVERRIDE = {
         "WSRI.PA": "EUR",
     }
