@@ -14,7 +14,7 @@ import polars as pl
 import streamlit as st
 from plotly.subplots import make_subplots
 
-from src.analysis.fx import FXEngine
+from src.analysis.fx import VALUATION_FX_RATE_AGE_DAYS, FXEngine
 from src.app.logic.common import get_strategy_factor_profiles
 from src.app.logic.stock_detail import aggregate_yearly_price_metrics
 from src.app.logic.valuation_scenarios import ValuationSnapshot
@@ -271,6 +271,7 @@ def render_latest_price_info(
             amount=amount,
             source_currency=currency,
             strict=True,
+            max_staleness_days=VALUATION_FX_RATE_AGE_DAYS,
         )
 
     def format_eur(value: float | None) -> str:
@@ -394,6 +395,7 @@ def render_fcf_yield_chart(
         amount_cols=["close"],
         source_currency_col="currency",
         strict=True,
+        max_staleness_days=VALUATION_FX_RATE_AGE_DAYS,
     )
 
     if start_date:
@@ -569,24 +571,36 @@ def render_price_chart(
             amount_cols=["open", "high", "low", "close"],
             source_currency_col="currency",
             strict=True,
+            max_staleness_days=VALUATION_FX_RATE_AGE_DAYS,
         )
+    close_column = "close_EUR" if use_euro else "close"
     display_symbol = "€" if use_euro else symbol
 
     if simple_display_mode:
-        if use_euro:
-            df_price = df_price.with_columns(
-                # add 200 day moving average
-                pl.col("close_EUR").rolling_mean(window_size=200).alias("MA200"),
-                pl.col("close_EUR").alias("Closing Price"),
+        df_price = df_price.with_columns(
+            # Compute the average before filtering so the selected window keeps its history.
+            pl.col(close_column).rolling_mean(window_size=200).alias("MA200"),
+            pl.col(close_column).alias("Closing Price"),
+        )
+    if start_date:
+        df_price = df_price.filter(pl.col("date") >= start_date)
+    if use_euro:
+        valid_eur = df_price.filter(
+            pl.col("close_EUR").is_not_null()
+            & pl.col("close_EUR").is_finite()
+            & (pl.col("close_EUR") > 0)
+        )
+        if valid_eur.is_empty():
+            reason = (
+                df_price.select(pl.col("close_EUR_reason").drop_nulls().first()).item()
+                if not df_price.is_empty()
+                else None
             )
-        else:
-            df_price = df_price.with_columns(
-                # add 200 day moving average
-                pl.col("close").rolling_mean(window_size=200).alias("MA200"),
-                pl.col("close").alias("Closing Price"),
-            )
-        if start_date:
-            df_price = df_price.filter(pl.col("date") >= start_date)
+            message = f"No valid EUR price data available for {ticker} in the selected date range"
+            st.info(f"{message}: {reason}" if reason else f"{message}.")
+            return
+
+    if simple_display_mode:
         fig = px.line(
             df_price,
             x="date",
@@ -622,21 +636,18 @@ def render_price_chart(
         subplot_titles=(f"{ticker} Price", "Volume"),
         row_heights=[0.7, 0.3],
     )
-    if start_date:
-        df_price = df_price.filter(pl.col("date") >= start_date)
 
     # Candlestick chart
     open_col = "open_EUR" if use_euro else "open"
     high_col = "high_EUR" if use_euro else "high"
     low_col = "low_EUR" if use_euro else "low"
-    close_col = "close_EUR" if use_euro else "close"
     fig.add_trace(
         go.Candlestick(
             x=df_price["date"],
             open=df_price[open_col],
             high=df_price[high_col],
             low=df_price[low_col],
-            close=df_price[close_col],
+            close=df_price[close_column],
             name="OHLC",
         ),
         row=1,
@@ -993,6 +1004,7 @@ def render_valuation_data(
         amount_cols=["rolling_dividend_sum"],
         source_currency_col="currency",
         strict=True,
+        max_staleness_days=VALUATION_FX_RATE_AGE_DAYS,
     )
     yearly_price_metrics = aggregate_yearly_price_metrics(
         df_price.pipe(
@@ -1000,6 +1012,7 @@ def render_valuation_data(
             amount_cols=["close", "dividend"],
             source_currency_col="currency",
             strict=True,
+            max_staleness_days=VALUATION_FX_RATE_AGE_DAYS,
         )
     )
     st.subheader("💰 Valuation Metrics")
@@ -1247,6 +1260,7 @@ def render_quality_data(stock_data: StockData, fx_engine: FXEngine) -> None:
         amount_cols=["free_cash_flow"],
         source_currency_col="currency",
         strict=True,
+        max_staleness_days=VALUATION_FX_RATE_AGE_DAYS,
     )
     fcf_fx_reason = df_fund.tail(1).select("free_cash_flow_EUR_reason").item()
     if fcf_fx_reason:

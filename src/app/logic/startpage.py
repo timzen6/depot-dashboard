@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Literal
 import polars as pl
 from loguru import logger
 
+from src.analysis.fx import VALUATION_FX_RATE_AGE_DAYS
 from src.app.logic.portfolio import prepare_portfolio
 from src.config.models import PortfolioType
 from src.core.company_names import normalize_company_names
@@ -127,6 +128,7 @@ def _latest_price_snapshot(
                 "close",
                 "currency",
                 strict=True,
+                max_staleness_days=VALUATION_FX_RATE_AGE_DAYS,
             )
         )
     )

@@ -110,12 +110,6 @@ def _baseline_row(
 
 
 def _leg_ineligibility_reason(row: dict[str, Any], metric: Metric) -> str | None:
-    value = _finite_float(row.get("current_value"))
-    if value is None:
-        return f"missing or non-finite {'P/E' if metric == 'pe_ratio' else 'FCF yield'}"
-    if value <= 0:
-        return "non-positive earnings/P/E" if metric == "pe_ratio" else "non-positive FCF yield"
-
     raw_flags = row.get("diagnostic_flags")
     flags = {str(flag) for flag in raw_flags} if isinstance(raw_flags, list | tuple) else set()
     flag_reasons = (
@@ -131,6 +125,12 @@ def _leg_ineligibility_reason(row: dict[str, Any], metric: Metric) -> str | None
     for flag, reason in flag_reasons:
         if flag in flags:
             return reason
+
+    value = _finite_float(row.get("current_value"))
+    if value is None:
+        return f"missing or non-finite {'P/E' if metric == 'pe_ratio' else 'FCF yield'}"
+    if value <= 0:
+        return "non-positive earnings/P/E" if metric == "pe_ratio" else "non-positive FCF yield"
     if not bool(row.get("current_eligible", False)):
         return f"current {'P/E' if metric == 'pe_ratio' else 'FCF yield'} is ineligible"
     return None
@@ -141,28 +141,24 @@ def _prepare_leg(
     ticker: str,
     metric: Metric,
     price_date: date | None,
-    close_eur: float | None,
     price_reason: str | None,
-    fx_reason: str | None,
 ) -> ValuationLeg:
     row = _baseline_row(baselines, ticker, metric, price_date)
     if row is None:
-        return ValuationLeg(reason=price_reason or fx_reason or "missing baseline for quote date")
+        return ValuationLeg(reason=price_reason or "missing baseline for quote date")
 
-    raw_lag = row.get("current_data_lag_days")
-    leg = ValuationLeg(
-        metric=_finite_float(row.get("current_value")),
+    lag = _finite_float(row.get("current_data_lag_days"))
+    eligible = bool(row.get("current_eligible", False))
+    ineligibility_reason = _leg_ineligibility_reason(row, metric)
+    metric_value = _finite_float(row.get("current_value"))
+    return ValuationLeg(
+        metric=metric_value if eligible and ineligibility_reason is None else None,
         source=str(row["current_source"]) if row.get("current_source") else None,
-        current_eligible=bool(row.get("current_eligible", False)),
+        current_eligible=eligible,
+        reason=price_reason or ineligibility_reason,
         report_date=_as_date(row.get("current_report_date")),
-        data_lag_days=int(raw_lag) if isinstance(raw_lag, int | float) else None,
+        data_lag_days=int(lag) if lag is not None else None,
     )
-    reason: str | None
-    if _positive_float(close_eur) is None:
-        reason = price_reason or fx_reason or "missing EUR close"
-    else:
-        reason = _leg_ineligibility_reason(row, metric)
-    return replace(leg, reason=reason)
 
 
 def _forward_pe(latest: dict[str, Any], data: MarketDataset, ticker: str) -> float | None:
@@ -211,31 +207,28 @@ def prepare_valuation_snapshot(
         )
 
     close_eur = None
+    eur_conversion_reason = None
     positive_native_close = _positive_float(close_native)
     positive_fx_rate = _positive_float(fx_rate)
     if positive_native_close is not None and positive_fx_rate is not None and fx_reason is None:
         converted = positive_native_close / positive_fx_rate
         close_eur = _positive_float(converted)
         if close_eur is None:
-            price_reason = "invalid EUR close after conversion"
+            eur_conversion_reason = "invalid EUR close after conversion"
 
     pe = _prepare_leg(
         data.valuation_baselines,
         ticker,
         "pe_ratio",
         price_date,
-        close_eur,
         price_reason,
-        fx_reason,
     )
     fcf = _prepare_leg(
         data.valuation_baselines,
         ticker,
         "fcf_yield",
         price_date,
-        close_eur,
         price_reason,
-        fx_reason,
     )
 
     positive_close_eur = _positive_float(close_eur)
@@ -271,7 +264,7 @@ def prepare_valuation_snapshot(
         fx_rate_to_native=fx_rate,
         fx_rate_date=fx_rate_date,
         fx_reason=fx_reason,
-        price_reason=price_reason,
+        price_reason=price_reason or eur_conversion_reason,
         pe=pe,
         fcf=fcf,
         forward_pe=_forward_pe(latest, data, ticker),

@@ -365,13 +365,75 @@ def test_analyst_ratio_cards_preserve_formatting_thresholds_and_na(
     assert metrics["PEGY Ratio"] == (expected_pegy, expected_pegy_delta)
 
 
-def test_price_history_lookbacks_are_calendar_based_and_intersected() -> None:
+def test_price_history_lookbacks_anchor_to_sidebar_end_and_clamp() -> None:
     leap_end = date(2024, 2, 29)
+    historical_end = date(2022, 6, 15)
 
     assert resolve_price_history_start("3Y", date(2020, 1, 1), leap_end) == date(2021, 2, 28)
     assert resolve_price_history_start("5Y", date(2018, 1, 1), leap_end) == date(2019, 2, 28)
     assert resolve_price_history_start("3Y", date(2022, 1, 1), leap_end) == date(2022, 1, 1)
     assert resolve_price_history_start("Max", date(2022, 1, 1), leap_end) is None
+    assert resolve_price_history_start("1M", date(2020, 1, 1), historical_end) == date(2022, 5, 15)
+    assert resolve_price_history_start("6M", date(2020, 1, 1), historical_end) == date(2021, 12, 11)
+    assert resolve_price_history_start("YTD", date(2020, 1, 1), historical_end) == date(2021, 6, 8)
+    assert resolve_price_history_start("1M", date(2022, 6, 1), historical_end) == date(2022, 6, 1)
+
+
+def test_asset_detail_eur_prices_use_fourteen_day_fx_and_preserve_gaps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    figures, _ = _capture_charts(monkeypatch)
+    metrics: dict[str, str] = {}
+    infos: list[str] = []
+    monkeypatch.setattr(
+        stock_detail.st,
+        "metric",
+        lambda label, value, **kwargs: metrics.__setitem__(label, value),
+    )
+    monkeypatch.setattr(stock_detail.st, "info", infos.append)
+    prices = pl.DataFrame(
+        {
+            "ticker": ["TEST", "TEST", "EURJPY=X"],
+            "date": [date(2026, 1, 15), date(2026, 1, 20), date(2026, 1, 5)],
+            "currency": ["JPY"] * 3,
+            "open": [14_900.0, 14_900.0, 150.0],
+            "high": [15_100.0, 15_100.0, 150.0],
+            "low": [14_800.0, 14_800.0, 150.0],
+            "close": [15_000.0, 15_000.0, 150.0],
+            "volume": [1_000.0, 1_000.0, 0.0],
+            "market_cap": [15_000_000.0, 15_000_000.0, None],
+        }
+    )
+    engine = FXEngine(prices)
+    asset_prices = prices.filter(pl.col("ticker") == "TEST")
+
+    stock_detail.render_latest_price_info(asset_prices.head(1), engine)
+    stock_detail.render_price_chart(
+        asset_prices,
+        "TEST",
+        simple_display_mode=True,
+        fx_engine=engine,
+    )
+
+    assert metrics["Latest Close (EUR)"] == "100.00 €"
+    assert len(figures) == 1
+    closing_price = next(trace for trace in figures[0].data if trace.name == "Closing Price")
+    assert list(closing_price.y)[0] == pytest.approx(100.0)
+    assert math.isnan(list(closing_price.y)[1])
+    assert figures[0].layout.yaxis.title.text == "Price (€)"
+
+    stock_detail.render_price_chart(
+        asset_prices,
+        "TEST",
+        simple_display_mode=True,
+        fx_engine=engine,
+        start_date=date(2026, 1, 20),
+    )
+
+    assert len(figures) == 1
+    assert len(infos) == 1
+    assert "No valid EUR price data" in infos[0]
+    assert "14 calendar days" in infos[0]
 
 
 def test_market_cap_eur_history_preserves_native_fx_and_share_gaps(

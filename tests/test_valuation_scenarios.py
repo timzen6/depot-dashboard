@@ -19,7 +19,7 @@ def _baseline(
     ticker: str,
     metric: str,
     price_date: date,
-    value: float,
+    value: float | None,
     *,
     eligible: bool = True,
     flags: list[str] | None = None,
@@ -43,10 +43,11 @@ def _data(
     currency: str = "EUR",
     close: float = 100.0,
     price_date: date = date(2026, 1, 15),
-    pe: float = 20.0,
-    fcf: float = 0.05,
+    pe: float | None = 20.0,
+    fcf: float | None = 0.05,
     pe_eligible: bool = True,
     fcf_eligible: bool = True,
+    pe_flags: list[str] | None = None,
     fcf_flags: list[str] | None = None,
     fx_ticker: str | None = None,
     fx_date: date | None = None,
@@ -72,7 +73,14 @@ def _data(
             }
         )
     baselines = [
-        _baseline(ticker, "pe_ratio", price_date, pe, eligible=pe_eligible),
+        _baseline(
+            ticker,
+            "pe_ratio",
+            price_date,
+            pe,
+            eligible=pe_eligible,
+            flags=pe_flags,
+        ),
         _baseline(
             ticker,
             "fcf_yield",
@@ -158,10 +166,61 @@ def test_fx_staler_than_fourteen_days_withholds_eur_outputs() -> None:
     assert snapshot.close_eur is None
     assert snapshot.fx_reason is not None
     assert "14 calendar days" in snapshot.fx_reason
-    result = solve_valuation_scenario(snapshot, "price_eur", 100.0)
+    assert snapshot.pe.metric == 20.0
+    assert snapshot.pe.source == "TTM"
+    assert snapshot.pe.reason is None
+    assert snapshot.fcf.metric == 0.05
+    assert snapshot.fcf.source == "TTM"
+    assert snapshot.fcf.reason is None
+    assert snapshot.implied_eps_eur is None
+    assert snapshot.implied_fcf_per_share_eur is None
+    result = solve_valuation_scenario(snapshot, "pe", 25.0)
     assert result.target_price_eur is None
-    assert result.reason is not None
-    assert "14 calendar days" in result.reason
+    assert result.reason == snapshot.fx_reason
+
+
+@pytest.mark.parametrize(
+    ("flag", "expected_reason"),
+    [
+        ("currency_mismatch", "currency mismatch"),
+        ("stale_fundamentals", "stale fundamentals"),
+    ],
+)
+def test_diagnostic_flags_precede_missing_value_fallback(
+    flag: str,
+    expected_reason: str,
+) -> None:
+    data = _data(pe=None, pe_eligible=False, pe_flags=[flag])
+
+    snapshot = prepare_valuation_snapshot(data, "TEST", FXEngine(data.prices))
+
+    assert snapshot.pe.reason == expected_reason
+    assert snapshot.pe.metric is None
+
+
+def test_ineligible_numeric_leg_withholds_display_metric() -> None:
+    data = _data(pe=20.0, pe_eligible=False)
+
+    snapshot = prepare_valuation_snapshot(data, "TEST", FXEngine(data.prices))
+
+    assert snapshot.pe.reason == "current P/E is ineligible"
+    assert snapshot.pe.metric is None
+    assert snapshot.implied_eps_eur is None
+
+
+@pytest.mark.parametrize(
+    ("value", "dtype"),
+    [(True, pl.Boolean), (float("nan"), pl.Float64), (float("inf"), pl.Float64)],
+)
+def test_invalid_data_lag_is_not_coerced_to_int(value: object, dtype: pl.DataType) -> None:
+    data = _data()
+    data.valuation_baselines = data.valuation_baselines.with_columns(
+        pl.lit(value, dtype=dtype).alias("current_data_lag_days")
+    )
+
+    snapshot = prepare_valuation_snapshot(data, "TEST", FXEngine(data.prices))
+
+    assert snapshot.pe.data_lag_days is None
 
 
 def test_negative_fcf_disables_only_fcf_leg() -> None:
@@ -170,6 +229,7 @@ def test_negative_fcf_disables_only_fcf_leg() -> None:
 
     assert snapshot.implied_eps_eur == 5.0
     assert snapshot.implied_fcf_per_share_eur is None
+    assert snapshot.fcf.metric is None
     assert snapshot.fcf.reason == "non-positive FCF yield"
     direct = solve_valuation_scenario(snapshot, "price_eur", 120.0)
     assert direct.target_price_eur == 120.0

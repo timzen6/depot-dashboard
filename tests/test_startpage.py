@@ -18,6 +18,7 @@ from src.app.logic.startpage import (
     prepare_recent_reports,
     prepare_startpage_watchlist,
 )
+from src.app.logic.valuation_scenarios import prepare_valuation_snapshot
 from src.app.views import startpage as startpage_view
 from src.app.views.valuation_scenarios import scenario_widget_key
 from src.research.dataset import MarketDataset
@@ -107,6 +108,26 @@ def test_valid_latest_close_keeps_strict_eur_value(
 
     row = result.table.row(0, named=True)
     assert row["price_eur"] == pytest.approx(expected)
+    assert row["price_diagnostic"] is None
+
+
+def test_watchlist_and_valuation_snapshot_share_fourteen_day_fx_window() -> None:
+    prices = pl.DataFrame(
+        {
+            "ticker": ["TEST", "EURJPY=X"],
+            "date": [date(2026, 1, 15), date(2026, 1, 5)],
+            "close": [15_000.0, 150.0],
+            "currency": ["JPY", "JPY"],
+        }
+    )
+    data = _dashboard_for_prices(prices, ["TEST"])
+    engine = FXEngine(prices)
+
+    row = prepare_startpage_watchlist(data, engine, ["TEST"]).table.row(0, named=True)
+    snapshot = prepare_valuation_snapshot(data, "TEST", engine)
+
+    assert snapshot.close_eur == pytest.approx(100.0)
+    assert row["price_eur"] == pytest.approx(snapshot.close_eur)
     assert row["price_diagnostic"] is None
 
 

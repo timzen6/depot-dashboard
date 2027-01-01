@@ -36,8 +36,6 @@ def resolve_price_history_start(
     selection: str | None,
     sidebar_start: date,
     sidebar_end: date,
-    *,
-    today: date | None = None,
 ) -> date | None:
     """Resolve plot-local lookbacks inside the sidebar's hard outer bounds."""
     if selection is None or selection == "Max":
@@ -48,7 +46,7 @@ def resolve_price_history_start(
         days = {"1M": 31, "3M": 93, "6M": 186, "YTD": 372}.get(selection)
         if days is None:
             raise ValueError(f"Unknown price history preset: {selection}")
-        start = (today or date.today()) - timedelta(days=days)
+        start = sidebar_end - timedelta(days=days)
     return max(start, sidebar_start)
 
 
