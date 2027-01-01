@@ -53,7 +53,7 @@ def run_page(
         key = "dcf_stock_selection" if "Reverse_DCF" in page else "entry_analysis_selection"
         at.session_state[f"{key}_selected_tickers"] = [selected_stock]
     if select_first_watchlist:
-        at.session_state["startpage_watchlist"] = {"selection": {"rows": [0]}}
+        at.session_state["startpage_watchlist_selected_tickers"] = ["TEST"]
     at.run()
     assert_clean(at)
     return at
@@ -223,7 +223,7 @@ def test_watchlist_details_are_hidden_until_a_row_is_selected(
     assert any("Quality Core Dashboard" in title.value for title in at.title)
     assert all("pe_model_good" not in dataframe.proto.column_order for dataframe in at.dataframe)
 
-    at.session_state["startpage_watchlist"] = {"selection": {"rows": [0], "columns": []}}
+    at.session_state["startpage_watchlist_selected_tickers"] = ["TEST"]
     at.run()
 
     assert_clean(at)
@@ -262,9 +262,7 @@ def test_informational_fcf_notes_do_not_raise_warnings(
     assert watchlist_table(at)["details"].tolist() == [""]
     assert not at.warning
 
-    at.session_state["startpage_watchlist"] = {
-        "selection": {"rows": [0], "columns": [], "cells": []}
-    }
+    at.session_state["startpage_watchlist_selected_tickers"] = ["TEST"]
     at.run()
 
     assert_clean(at)
@@ -339,6 +337,60 @@ def test_startpage_shows_curated_and_model_anchors_with_diagnostics(
     assert pe_details["pe_curated_good"].tolist() == [21.0]
     assert pe_details["pe_curated_fair"].tolist() == [22.0]
     assert pe_details["pe_curated_rationale"].tolist() == ["Documented review"]
+
+
+def test_startpage_ticker_selection_and_scenario_state_survive_reorder(
+    mock_app_data: AppHarness,
+) -> None:
+    data = mock_app_data.data
+    data.prices = pl.concat(
+        [
+            data.prices,
+            data.prices.filter(pl.col("ticker") == "TEST").with_columns(
+                pl.lit("TEST_2").alias("ticker")
+            ),
+        ]
+    )
+    data.metadata = pl.concat(
+        [
+            data.metadata,
+            data.metadata.filter(pl.col("ticker") == "TEST").with_columns(
+                pl.lit("TEST_2").alias("ticker"),
+                pl.lit("Second Corp").alias("short_name"),
+                pl.lit("Second Corp").alias("name"),
+            ),
+        ]
+    )
+    data.valuation_baselines = pl.concat(
+        [
+            data.valuation_baselines,
+            data.valuation_baselines.with_columns(pl.lit("TEST_2").alias("ticker")),
+        ]
+    )
+    mock_app_data.landing_config = LandingPageConfig(watchlist_tickers=["TEST", "TEST_2"])
+    at = run_page("00_Startpage.py")
+    select_dataframe_rows(at, watchlist_element(at), [0])
+
+    first_key = "val_scen_startpage_TEST_0_price_eur_value"
+    at.number_input(key=first_key).set_value(123.0).run()
+    assert_clean(at)
+    assert at.number_input(key=first_key).value == 123.0
+
+    mock_app_data.landing_config = LandingPageConfig(watchlist_tickers=["TEST_2", "TEST"])
+    at.run()
+    assert_clean(at)
+    assert at.session_state["startpage_watchlist_selected_tickers"] == ["TEST"]
+    assert at.number_input(key=first_key).value == 123.0
+    assert any("Test Corp · TEST" in subheader.value for subheader in at.subheader)
+
+    select_dataframe_rows(at, watchlist_element(at), [0])
+    second_key = "val_scen_startpage_TEST_2_0_price_eur_value"
+    assert at.number_input(key=second_key).value is None
+    active_scenario_keys = [
+        widget.key for widget in at.number_input if widget.key.startswith("val_scen_startpage_")
+    ]
+    assert active_scenario_keys
+    assert all(key.startswith("val_scen_startpage_TEST_2_") for key in active_scenario_keys)
 
 
 @pytest.mark.parametrize("include_etf", [False, True], ids=["stocks-only", "etf-without-yaml"])
@@ -479,6 +531,52 @@ def test_asset_detail_negative_missing_metrics_and_native_prices(
     assert metric_value(at, "Market Cap (EUR)") == "N/A"
     assert any("Latest Close (native)" in caption.value for caption in at.caption)
     assert any("No fundamental data available" in info.value for info in at.info)
+
+
+def test_asset_detail_history_controls_and_deduplicated_valuation_cards(
+    mock_app_data: AppHarness,
+) -> None:
+    at = run_page("pages/02_Asset_Detail.py")
+
+    assert metric_value(at, "Current P/E") == "24.0×"
+    tabs = {tab.label: tab for tab in at.tabs}
+    valuation_labels = {metric.label for metric in tabs["💰 Valuation"].metric}
+    assert "Current P/E Ratio" not in valuation_labels
+    assert "Current FCF Yield" not in valuation_labels
+    assert {"Price", "Market Cap"}.issubset(tabs)
+    assert at.pills(key="price_history_lookback_TEST").value == "3Y"
+    assert at.pills(key="market_cap_currency_TEST").value == "EUR"
+
+    at.toggle(key="price_history_log_scale_TEST").set_value(True).run()
+    assert_clean(at)
+    tabs = {tab.label: tab for tab in at.tabs}
+    for label in ("Price", "Market Cap"):
+        specs = [json.loads(chart.proto.spec) for chart in tabs[label].get("plotly_chart")]
+        assert any(spec["layout"].get("yaxis", {}).get("type") == "log" for spec in specs)
+
+    at.pills(key="market_cap_currency_TEST").set_value("USD").run()
+    assert_clean(at)
+    market_cap_tab = next(tab for tab in at.tabs if tab.label == "Market Cap")
+    market_cap_spec = json.loads(market_cap_tab.get("plotly_chart")[0].proto.spec)
+    assert "(USD)" in market_cap_spec["layout"]["title"]["text"]
+
+
+def test_asset_detail_scenario_survives_empty_history_and_marks_snapshot_date(
+    mock_app_data: AppHarness,
+) -> None:
+    at = run_page("pages/02_Asset_Detail.py")
+    at.date_input(key="asset_detail_date_range").set_value(
+        (date(2024, 1, 7), date(2024, 1, 7))
+    ).run()
+
+    assert_clean(at)
+    assert any("No data available for TEST" in info.value for info in at.info)
+    assert any("as of 2026-12-25" in caption.value for caption in at.caption)
+    assert metric_value(at, "Close (EUR)") != "N/A"
+    input_key = "val_scen_asset_detail_TEST_0_price_eur_value"
+    at.number_input(key=input_key).set_value(110.0).run()
+    assert_clean(at)
+    assert metric_value(at, "Implied Limit (€)") == "110.00 €"
 
 
 def test_screener_sector_filter_and_clear(mock_app_data: AppHarness) -> None:

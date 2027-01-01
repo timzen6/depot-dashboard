@@ -15,6 +15,7 @@ from src.app.logic.startpage import (
     prepare_recent_reports,
     prepare_startpage_watchlist,
 )
+from src.app.logic.valuation_scenarios import prepare_valuation_snapshots
 from src.app.views.startpage import (
     render_portfolio_overview_table,
     render_recent_reports_section,
@@ -75,5 +76,6 @@ st.header("📅 Recent Earnings")
 render_recent_reports_section(reports)
 
 watchlist = prepare_startpage_watchlist(data, dashboard.fx_engine, watchlist_tickers)
+valuation_snapshots = prepare_valuation_snapshots(data, dashboard.fx_engine, watchlist_tickers)
 st.header("📋 Stocks to Watch")
-render_stocks_to_watch_table(watchlist)
+render_stocks_to_watch_table(watchlist, valuation_snapshots)

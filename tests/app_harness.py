@@ -142,7 +142,7 @@ def _baseline_row(
             "ticker": "TEST",
             "metric": metric,
             "as_of_date": date(2026, 12, 31),
-            "price_date": date(2026, 12, 31),
+            "price_date": date(2026, 12, 25),
             "price_currency": "USD",
             "current_value": current_value,
             "current_report_date": date(2026, 12, 15),

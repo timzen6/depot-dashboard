@@ -17,6 +17,7 @@ from plotly.subplots import make_subplots
 from src.analysis.fx import FXEngine
 from src.app.logic.common import get_strategy_factor_profiles
 from src.app.logic.stock_detail import aggregate_yearly_price_metrics
+from src.app.logic.valuation_scenarios import ValuationSnapshot
 from src.app.views.colors import (
     COLOR_SCALE_CONTRAST,
     COLOR_SCALE_GREEN_RED,
@@ -156,15 +157,10 @@ def render_title_section(
     ticker: str,
     metadata: dict[str, str],
     strategy_engine: StrategyEngine,
-    valuation_source: str,
-    data_lag_days: int,
+    snapshot: ValuationSnapshot,
+    sidebar_end_date: date,
 ) -> None:
-    """Render the title section with ticker and company name.
-
-    Args:
-        ticker: Stock ticker symbol
-        metadata: Metadata dictionary with company info
-    """
+    """Render company context and the latest unfiltered valuation snapshot."""
     company_name = metadata.get("short_name", "")
     if not company_name:
         company_name = metadata.get("name", "")
@@ -188,6 +184,30 @@ def render_title_section(
             f"{sector} {sector_emoji} | {metadata.get('industry', 'N/A')} |"
             f" {country_flag or country_name}"
         )
+        valuation_source = snapshot.pe.source or "N/A"
+        data_lag_days = snapshot.pe.data_lag_days
+        current_pe = snapshot.pe.metric
+        current_pe_label = (
+            f"{current_pe:.1f}×" if current_pe is not None and math.isfinite(current_pe) else "N/A"
+        )
+        current_fcf = snapshot.fcf.metric
+        current_fcf_label = (
+            f"{current_fcf * 100:.1f}%"
+            if current_fcf is not None and math.isfinite(current_fcf)
+            else "N/A"
+        )
+        snapshot_caption = (
+            f"P/E: {valuation_source} · FCF Yield: {current_fcf_label} "
+            f"({snapshot.fcf.source or 'N/A'})"
+        )
+        reasons = list(
+            dict.fromkeys(reason for reason in (snapshot.pe.reason, snapshot.fcf.reason) if reason)
+        )
+        if reasons:
+            snapshot_caption += f" · {'; '.join(reasons)}"
+        if snapshot.price_date is not None and sidebar_end_date < snapshot.price_date:
+            snapshot_caption += f" · as of {snapshot.price_date.isoformat()}"
+
         subcol1, subcol2 = st.columns(2)
         with subcol1:
             st.metric(
@@ -206,13 +226,18 @@ def render_title_section(
                 )
         with subcol2:
             st.metric(
-                value=data_lag_days,
+                value=data_lag_days if data_lag_days is not None else "N/A",
                 label="Data Lag (Days) ⏱",
                 delta_color="inverse",
-                # warn if data lag is more than 180 days
-                delta="  ⚠️ Warning: Data Lag  " if data_lag_days > 180 else None,
+                delta=(
+                    "  ⚠️ Warning: Data Lag  "
+                    if data_lag_days is not None and data_lag_days > 180
+                    else None
+                ),
                 delta_arrow="off",
             )
+            st.metric("Current P/E", current_pe_label)
+            st.caption(snapshot_caption)
             next_dividend_date = metadata.get("dividend_date")
             if next_dividend_date:
                 st.metric(
@@ -301,6 +326,7 @@ def render_pe_ratio_chart(
     ticker: str,
     start_date: date | None = None,
     model_reference: dict[str, Any] | None = None,
+    use_log: bool = False,
     *,
     height: int = 400,
 ) -> None:
@@ -337,6 +363,7 @@ def render_pe_ratio_chart(
                 line_color=color,
             )
     fig.update_layout(template="plotly_white", height=height, legend_title_text="")
+    fig.update_yaxes(type="log" if use_log else "linear")
     st.plotly_chart(fig, use_container_width=True)
     if model_reference is not None:
         st.caption(
@@ -522,6 +549,7 @@ def render_price_chart(
     fx_engine: FXEngine,
     use_euro: bool = True,
     start_date: date | None = None,
+    use_log: bool = False,
 ) -> None:
     """Render price history with volume as candlestick chart.
 
@@ -570,7 +598,10 @@ def render_price_chart(
             color_discrete_sequence=COLOR_SCALE_CONTRAST,
         )
         fig.update_layout(legend_title_text="")
-        fig.update_yaxes(title_text=f"Price ({display_symbol})")
+        fig.update_yaxes(
+            title_text=f"Price ({display_symbol})",
+            type="log" if use_log else "linear",
+        )
         st.plotly_chart(
             fig,
             use_container_width=True,
@@ -635,8 +666,76 @@ def render_price_chart(
     )
 
     fig.update_xaxes(rangeslider_visible=False)
+    fig.update_yaxes(type="log" if use_log else "linear", row=1, col=1)
 
     st.plotly_chart(fig, use_container_width=True)
+
+
+def render_market_cap_chart(
+    df_price: pl.DataFrame,
+    ticker: str,
+    native_currency: str,
+    *,
+    use_euro: bool,
+    use_log: bool,
+) -> None:
+    """Render estimated market cap with explicit null gaps and strict EUR conversion."""
+    value_column = "market_cap_EUR" if use_euro else "market_cap"
+    currency = "EUR" if use_euro else native_currency
+    st.caption(
+        "Estimate: close × point-in-time diluted shares. Missing share counts, prices, "
+        "or FX rates older than 14 calendar days remain gaps."
+    )
+    valid = (
+        df_price.filter(
+            pl.col(value_column).is_not_null()
+            & pl.col(value_column).is_finite()
+            & (pl.col(value_column) > 0)
+        )
+        if value_column in df_price.columns
+        else pl.DataFrame()
+    )
+    if valid.is_empty():
+        reason = (
+            df_price.select(pl.col("market_cap_EUR_reason").drop_nulls().first()).item()
+            if use_euro and "market_cap_EUR_reason" in df_price.columns and not df_price.is_empty()
+            else None
+        )
+        st.info(
+            "No valid market cap data in the selected window." + (f" {reason}" if reason else "")
+        )
+        return
+
+    fig = go.Figure(
+        go.Scatter(
+            x=df_price["date"],
+            y=df_price[value_column],
+            mode="lines",
+            name=f"Market Cap ({currency})",
+            line=dict(color=Colors.blue),
+            connectgaps=False,
+        )
+    )
+    fig.update_layout(
+        title=f"{ticker} Market Cap History ({currency})",
+        template="plotly_white",
+        height=400,
+        hovermode="x unified",
+        legend_title_text="",
+    )
+    fig.update_yaxes(
+        title_text=f"Market Cap ({currency})",
+        type="log" if use_log else "linear",
+    )
+    st.plotly_chart(
+        fig,
+        use_container_width=True,
+        key=f"{ticker}_market_cap_{currency}",
+    )
+    if use_euro and "market_cap_EUR_reason" in df_price.columns:
+        reason = df_price.select(pl.col("market_cap_EUR_reason").drop_nulls().first()).item()
+        if reason:
+            st.caption(f"EUR conversion gaps: {reason}")
 
 
 def render_quality_chart(df_fund: pl.DataFrame) -> None:
@@ -907,20 +1006,6 @@ def render_valuation_data(
     col1, col2 = st.columns([1, 3])
     with col1:
         sub_col1, sub_col2 = st.columns(2)
-        with sub_col1:
-            if "pe_ratio" in df_price.columns:
-                current_pe = latest_price_metrics.select("pe_ratio").item()
-                st.metric(
-                    "Current P/E Ratio",
-                    f"{current_pe:.1f}" if current_pe is not None else "N/A",
-                )
-        with sub_col2:
-            latest_fcf_yield = latest_price_metrics.select("fcf_yield").item()
-            if latest_fcf_yield is not None:
-                st.metric(
-                    "Current FCF Yield",
-                    f"{latest_fcf_yield * 100:.1f}%",
-                )
         with sub_col1:
             forward_pe = stock_data.metadata.get("forward_pe", None)
             if forward_pe is not None:

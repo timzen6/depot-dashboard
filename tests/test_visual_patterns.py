@@ -1,4 +1,4 @@
-"""Focused regressions for shared compact-table visual and selection patterns."""
+"""Focused regressions for shared compact-table visual patterns."""
 
 from datetime import date
 from unittest.mock import Mock
@@ -6,7 +6,6 @@ from unittest.mock import Mock
 import pandas as pd
 import polars as pl
 import pytest
-from streamlit.testing.v1 import AppTest
 
 import src.app.views.startpage as startpage_view
 from src.app.views.constants import assign_info_emojis
@@ -115,38 +114,3 @@ def test_valuation_styler_transmits_only_visible_columns_and_applies_valuation_s
     assert "#f59e0b" in html
     assert "#fca5a5" in html
     assert "#93c5fd" not in html
-
-
-def test_row_selection_clears_on_same_count_reorder_and_filter_changes() -> None:
-    at = AppTest.from_string(
-        """
-import streamlit as st
-from src.app.views.tables import reconcile_row_selection
-
-reconcile_row_selection(
-    "table",
-    "stored_identities",
-    st.session_state["current_identities"],
-)
-"""
-    )
-    at.session_state["current_identities"] = ["A", "B"]
-    at.session_state["table"] = {
-        "selection": {"rows": [0], "columns": [], "cells": []},
-    }
-    at.run()
-    assert not at.exception
-    assert at.session_state["table"]["selection"]["rows"] == [0]
-
-    at.session_state["current_identities"] = ["B", "A"]
-    at.run()
-    assert not at.exception
-    assert at.session_state["table"]["selection"]["rows"] == []
-
-    at.session_state["table"] = {
-        "selection": {"rows": [0], "columns": [], "cells": []},
-    }
-    at.session_state["current_identities"] = ["B"]
-    at.run()
-    assert not at.exception
-    assert at.session_state["table"]["selection"]["rows"] == []

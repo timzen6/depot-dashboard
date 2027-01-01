@@ -4,22 +4,33 @@ The watchlist keeps identity, current values, and semantic color in the main tab
 anchors, sources, diagnostics, and historical evidence appear only for the selected row.
 """
 
+from __future__ import annotations
+
 import math
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import polars as pl
 import streamlit as st
 
-from src.app.logic.startpage import AnchorPrefix, RecentReportsData, StartpageWatchlistData
 from src.app.views.constants import assign_info_emojis
 from src.app.views.tables import (
-    reconcile_row_selection,
-    selected_row_indices,
+    key_to_selected_tickers,
+    prepare_ticker_selection,
     style_valuation_cells,
 )
+from src.app.views.valuation_scenarios import render_valuation_scenarios
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from src.app.logic.startpage import (
+        AnchorPrefix,
+        RecentReportsData,
+        StartpageWatchlistData,
+    )
+    from src.app.logic.valuation_scenarios import ValuationSnapshot
 
 _WATCHLIST_KEY = "startpage_watchlist"
-_WATCHLIST_IDENTITIES_KEY = "startpage_watchlist_identities"
 _REPORT_TABLE_HEIGHT = 240
 _WATCHLIST_COLUMNS = (
     "ticker_emoji",
@@ -207,6 +218,7 @@ def _render_active_valuation(row: dict[str, Any], prefix: AnchorPrefix) -> None:
 def _render_selected_watchlist_details(
     watchlist: StartpageWatchlistData,
     row: dict[str, Any],
+    snapshot: ValuationSnapshot,
 ) -> None:
     ticker = str(row["ticker"])
     with st.container(border=True):
@@ -234,13 +246,18 @@ def _render_selected_watchlist_details(
                 "fcf",
             )
 
+        st.divider()
+        st.markdown("**EUR valuation scenarios**")
+        render_valuation_scenarios(snapshot, surface="startpage")
+
 
 @st.fragment()
 def render_stocks_to_watch_table(
     watchlist: StartpageWatchlistData,
+    valuation_snapshots: Mapping[str, ValuationSnapshot],
 ) -> None:
     if watchlist.table.is_empty():
-        reconcile_row_selection(_WATCHLIST_KEY, _WATCHLIST_IDENTITIES_KEY, [])
+        key_to_selected_tickers(_WATCHLIST_KEY, [])
         st.info("No watchlist tickers configured.")
         return
 
@@ -256,11 +273,8 @@ def render_stocks_to_watch_table(
         .otherwise(pl.lit(""))
         .alias("details")
     )
-    reconcile_row_selection(
-        _WATCHLIST_KEY,
-        _WATCHLIST_IDENTITIES_KEY,
-        df_with_icons.get_column("ticker").to_list(),
-    )
+    visible_tickers = df_with_icons.get_column("ticker").to_list()
+    widget_key, on_select = prepare_ticker_selection(_WATCHLIST_KEY, visible_tickers)
     df_display = df_with_icons.to_pandas()
     styler = style_valuation_cells(
         df_display,
@@ -272,8 +286,8 @@ def render_stocks_to_watch_table(
         hide_index=True,
         column_order=_WATCHLIST_COLUMNS,
         height="content",
-        key=_WATCHLIST_KEY,
-        on_select="rerun",
+        key=widget_key,
+        on_select=on_select,
         selection_mode="single-row",
         column_config={
             "ticker_emoji": st.column_config.TextColumn("", width="small", help="Company emoji"),
@@ -307,11 +321,13 @@ def render_stocks_to_watch_table(
         },
     )
 
-    selected_rows = selected_row_indices(_WATCHLIST_KEY, df_with_icons.height)
-    if selected_rows:
+    selected_tickers = key_to_selected_tickers(_WATCHLIST_KEY, visible_tickers)
+    if selected_tickers:
+        selected_ticker = selected_tickers[0]
         _render_selected_watchlist_details(
             watchlist,
-            df_with_icons.row(selected_rows[0], named=True),
+            df_with_icons.filter(pl.col("ticker") == selected_ticker).row(0, named=True),
+            valuation_snapshots[selected_ticker],
         )
     else:
         st.caption(

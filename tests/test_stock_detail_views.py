@@ -8,6 +8,11 @@ import polars as pl
 import pytest
 
 from src.analysis.fx import FXEngine
+from src.app.logic.stock_detail import (
+    MARKET_CAP_HISTORY_SCHEMA,
+    prepare_market_cap_history,
+    resolve_price_history_start,
+)
 from src.app.views import stock_detail
 from src.core.stock_data import StockData
 
@@ -358,3 +363,91 @@ def test_analyst_ratio_cards_preserve_formatting_thresholds_and_na(
 
     assert metrics["PEG Ratio"] == (expected_peg, expected_peg_delta)
     assert metrics["PEGY Ratio"] == (expected_pegy, expected_pegy_delta)
+
+
+def test_price_history_lookbacks_are_calendar_based_and_intersected() -> None:
+    leap_end = date(2024, 2, 29)
+
+    assert resolve_price_history_start("3Y", date(2020, 1, 1), leap_end) == date(2021, 2, 28)
+    assert resolve_price_history_start("5Y", date(2018, 1, 1), leap_end) == date(2019, 2, 28)
+    assert resolve_price_history_start("3Y", date(2022, 1, 1), leap_end) == date(2022, 1, 1)
+    assert resolve_price_history_start("Max", date(2022, 1, 1), leap_end) is None
+
+
+def test_market_cap_eur_history_preserves_native_fx_and_share_gaps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prices = pl.DataFrame(
+        {
+            "ticker": ["TEST", "TEST", "TEST", "TEST", "EURUSD=X", "EURUSD=X"],
+            "date": [
+                date(2026, 1, 15),
+                date(2026, 1, 16),
+                date(2026, 1, 17),
+                date(2026, 2, 1),
+                date(2026, 1, 15),
+                date(2026, 1, 17),
+            ],
+            "currency": ["USD"] * 6,
+            "market_cap": [100.0, None, 300.0, 400.0, None, None],
+            "close": [10.0, 10.0, 10.0, 10.0, 1.25, 1.25],
+        }
+    )
+    engine = FXEngine(prices)
+    history = prepare_market_cap_history(prices.filter(pl.col("ticker") == "TEST"), engine)
+
+    assert history["market_cap"].to_list() == [100.0, None, 300.0, 400.0]
+    eur_values = history["market_cap_EUR"].to_list()
+    assert eur_values[0] == pytest.approx(80.0)
+    assert eur_values[1] is None
+    assert eur_values[2] == pytest.approx(240.0)
+    assert eur_values[3] is None
+    assert "14 calendar days" in history["market_cap_EUR_reason"].to_list()[3]
+
+    figures: list[Any] = []
+    monkeypatch.setattr(stock_detail.st, "plotly_chart", lambda fig, **kwargs: figures.append(fig))
+    monkeypatch.setattr(stock_detail.st, "caption", lambda *args, **kwargs: None)
+    stock_detail.render_market_cap_chart(
+        history,
+        "TEST",
+        "USD",
+        use_euro=True,
+        use_log=True,
+    )
+
+    assert len(figures) == 1
+    trace = figures[0].data[0]
+    assert trace.connectgaps is False
+    trace_values = list(trace.y)
+    assert trace_values[0] == pytest.approx(80.0)
+    assert math.isnan(trace_values[1])
+    assert trace_values[2] == pytest.approx(240.0)
+    assert figures[0].layout.yaxis.type == "log"
+
+
+def test_market_cap_empty_projection_has_schema_and_info_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    empty_fx_prices = pl.DataFrame(
+        schema={"ticker": pl.String, "date": pl.Date, "close": pl.Float64}
+    )
+    empty = prepare_market_cap_history(pl.DataFrame(), FXEngine(empty_fx_prices))
+    assert empty.schema == MARKET_CAP_HISTORY_SCHEMA
+
+    infos: list[str] = []
+    monkeypatch.setattr(stock_detail.st, "info", infos.append)
+    monkeypatch.setattr(stock_detail.st, "caption", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        stock_detail.st,
+        "plotly_chart",
+        lambda *args, **kwargs: pytest.fail("empty market cap must not render a chart"),
+    )
+    stock_detail.render_market_cap_chart(
+        empty,
+        "TEST",
+        "USD",
+        use_euro=True,
+        use_log=False,
+    )
+
+    assert infos == ["No valid market cap data in the selected window."]
