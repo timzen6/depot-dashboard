@@ -72,7 +72,6 @@ class DcfBaseline:
     profit_margin: float
     revenue_growth: float | None
     revenue_growth_5y_avg: float | None
-    mean_revenue_growth: float | None
     cash_conversion_ratio: float | None
     mean_cash_conversion_ratio: float | None
     current_price: float | None
@@ -231,7 +230,9 @@ def get_dcf_baseline(dataset: MarketDataset, fx_engine: FXEngine, ticker: str) -
     margin = latest_fundamentals["net_profit_margin"]
     if revenue is None or margin is None:
         raise ValueError(f"No finite base-year revenue and margin for {ticker}")
-    means = annual.select(pl.col(*HISTORY_METRICS).mean()).row(0, named=True)
+    means = annual.select(pl.col("net_profit_margin", "cash_conversion_ratio").mean()).row(
+        0, named=True
+    )
 
     sector = None
     if {"ticker", "sector"}.issubset(dataset.metadata.columns):
@@ -269,7 +270,6 @@ def get_dcf_baseline(dataset: MarketDataset, fx_engine: FXEngine, ticker: str) -
         profit_margin=margin,
         revenue_growth=_finite(latest_fundamentals["revenue_growth"]),
         revenue_growth_5y_avg=_finite(latest_fundamentals["revenue_growth_5y_avg"]),
-        mean_revenue_growth=_finite(means["revenue_growth"]),
         earnings_per_share=_finite(latest_fundamentals["diluted_eps"]),
         current_price=current_price,
         current_price_date=price_date,

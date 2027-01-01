@@ -569,7 +569,13 @@ def display_input_form(
 
     # Flat default: the margin starts at the current level (no assumed expansion)
     default_margin_pct = _clamp(round(data.profit_margin * 100), 0.0, margin_max)
-    default_growth_pct = _clamp(round((data.mean_revenue_growth or 0.0) * 100), 0.0, growth_max)
+    # Prefer geometric multi-year growth; latest YoY is only a short-history fallback.
+    growth_anchor = data.revenue_growth_5y_avg
+    if growth_anchor is None or not math.isfinite(growth_anchor):
+        growth_anchor = data.revenue_growth
+    if growth_anchor is None or not math.isfinite(growth_anchor):
+        growth_anchor = 0.0
+    default_growth_pct = _clamp(round(growth_anchor * 100), 0.0, growth_max)
     mean_cc = (
         data.mean_cash_conversion_ratio if data.mean_cash_conversion_ratio is not None else 1.0
     )

@@ -66,10 +66,9 @@ def test_multi_ticker_context_filters_categories_and_caps_annual_history() -> No
         ("TWO", "2024-12-31", None, None),
         ("TWO", "2025-12-31", 0.125, 0.075),
     ]
-    assert (
-        "3–5 contiguous valid positive-revenue annual changes"
-        in fundamentals["metric_descriptions"]["revenue_growth_5y_avg"]
-    )
+    description = fundamentals["metric_descriptions"]["revenue_growth_5y_avg"]
+    assert "3–5 contiguous valid positive-revenue annual changes" in description
+    assert "ending at each report date" in description
     timing = context["timing"]
     one, two = [dict(zip(timing["columns"], row, strict=True)) for row in timing["data"]]
     assert (one["ticker"], two["ticker"]) == ("ONE", "TWO")
