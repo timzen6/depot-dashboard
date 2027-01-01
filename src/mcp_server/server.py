@@ -229,8 +229,10 @@ def get_stock_context(
 def get_dcf_baseline(ticker: str) -> dict[str, Any]:
     """Return Step 1 of reverse DCF: base-year data, five-year history, and anchors.
 
-    Annual growth, margins, cash conversion, and FCF yields are decimal ratios.
-    ``current_price_eur`` is strict-EUR only; when conversion fails it is null and
+    ``revenue_growth`` is single-year YoY and ``revenue_growth_5y_avg`` is the
+    contiguous 3–5Y geometric CAGR; both are decimal ratios. Margins, cash conversion,
+    and FCF yields are also decimal ratios. ``current_price_eur`` is strict-EUR only;
+    when conversion fails it is null and
     ``current_price_eur_fx_reason`` explains why. Native values remain unchanged.
     """
     normalized = _normalize_tickers([ticker])[0]

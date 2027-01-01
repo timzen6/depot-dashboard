@@ -166,7 +166,12 @@ def test_two_step_named_bear_base_bull_reverse_dcf(client: None) -> None:
     baseline = server.get_dcf_baseline("TWO")
     assert baseline["ticker"] == "TWO"
     assert baseline["base_year_date"] == "2026-12-31"
+    assert baseline["revenue_growth"] == 0.05
     assert baseline["revenue_growth_5y_avg"] == 0.04
+    assert {key for key in baseline if "revenue_growth" in key} == {
+        "revenue_growth",
+        "revenue_growth_5y_avg",
+    }
     assert len(baseline["annual_history"]) == 5
     assert baseline["current_price_eur"] == pytest.approx(baseline["current_price"] / 1.25)
     assert {"current_pe", "model_p50", "sector_pe"} <= set(baseline)

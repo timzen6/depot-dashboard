@@ -73,7 +73,7 @@ METRIC_DESCRIPTIONS = {
         ),
         "revenue_growth_5y_avg": (
             "Geometric annual growth over the longest chain of 3–5 contiguous valid "
-            "positive-revenue annual changes ending at the latest report, as a decimal ratio. "
+            "positive-revenue annual changes ending at each report date, as a decimal ratio. "
             "Null when fewer than three consecutive changes are available."
         ),
     },

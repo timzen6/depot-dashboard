@@ -51,7 +51,6 @@ def make_stock_data(**overrides: Any) -> DcfBaseline:
         "profit_margin": 0.10,
         "revenue_growth": 0.05,
         "revenue_growth_5y_avg": 0.04,
-        "mean_revenue_growth": 0.05,
         "cash_conversion_ratio": 0.90,
         "mean_cash_conversion_ratio": 0.90,
         "current_price": 50.0,
@@ -903,6 +902,5 @@ def test_dcf_baseline_uses_five_annual_reports_and_finite_means() -> None:
     assert baseline.annual_history[-2].date == date(2025, 12, 31)
     assert baseline.annual_history[-2].revenue_growth is None
     assert baseline.revenue_growth_5y_avg == 0.04
-    assert baseline.mean_revenue_growth == pytest.approx(0.0375)
     assert baseline.mean_profit_margin == pytest.approx(0.10)
     assert baseline.mean_cash_conversion_ratio == pytest.approx(0.90)
