@@ -562,11 +562,12 @@ def _growth_frame(
     currencies: list[str | None] | None = None,
     net_income: list[float | None] | None = None,
     eps: list[float | None] | None = None,
+    report_dates: list[date] | None = None,
 ) -> pl.DataFrame:
     return pl.DataFrame(
         {
             "ticker": [ticker] * len(years),
-            "report_date": [date(year, 12, 31) for year in years],
+            "report_date": report_dates or [date(year, 12, 31) for year in years],
             "currency": currencies or ["USD"] * len(years),
             "revenue": revenues,
             "net_income": net_income or [10.0] * len(years),
@@ -637,7 +638,7 @@ def test_rolling_growth_skips_fiscal_gaps_without_bridging_or_carrying_forward()
     assert rows[2030]["revenue_growth_5y_avg"] is None
 
 
-def test_duplicate_fiscal_years_do_not_create_or_double_count_comparisons() -> None:
+def test_duplicate_report_dates_do_not_create_or_double_count_comparisons() -> None:
     result = _calculate_growth(
         _growth_frame(
             [2019, 2020, 2021, 2021, 2022, 2023],
@@ -650,6 +651,25 @@ def test_duplicate_fiscal_years_do_not_create_or_double_count_comparisons() -> N
     assert duplicate_rows["revenue_growth_5y_avg"].to_list() == [None, None, None]
     assert result.tail(1)["revenue_growth"].item() == pytest.approx(0.1)
     assert result.tail(1)["revenue_growth_5y_avg"].item() is None
+
+
+def test_growth_supports_52_53_week_years_crossing_calendar_year() -> None:
+    result = _calculate_growth(
+        _growth_frame(
+            [2020, 2021, 2023, 2023],
+            [100.0, 110.0, 121.0, 133.1],
+            report_dates=[
+                date(2020, 12, 27),
+                date(2021, 12, 26),
+                date(2023, 1, 1),
+                date(2023, 12, 31),
+            ],
+        )
+    ).sort("report_date")
+
+    assert result["revenue_growth"].to_list()[0] is None
+    assert result["revenue_growth"].to_list()[1:] == pytest.approx([0.1, 0.1, 0.1])
+    assert result.tail(1)["revenue_growth_5y_avg"].item() == pytest.approx(0.1)
 
 
 @pytest.mark.parametrize("bad_currency", ["EUR", None, ""])
@@ -705,6 +725,19 @@ def test_negative_revenue_has_yoy_but_no_compounding_factor() -> None:
     assert row["revenue_growth"] == pytest.approx(-2.1)
     assert row["revenue_growth_5y_avg"] is None
     assert result.tail(1)["revenue_growth_5y_avg"].item() is None
+
+
+def test_tiny_negative_revenue_factor_is_not_rounded_to_zero_for_compounding() -> None:
+    result = _calculate_growth(
+        _growth_frame(
+            [2018, 2019, 2020, 2021, 2022],
+            [1e14, 1e15, 1e16, 1e17, -1.0],
+        )
+    ).sort("report_date")
+    row = result.tail(1).row(0, named=True)
+
+    assert row["revenue_growth"] == -1.0
+    assert row["revenue_growth_5y_avg"] == pytest.approx(9.0)
 
 
 def test_income_and_eps_allow_profit_to_loss_but_reject_loss_to_profit_base() -> None:

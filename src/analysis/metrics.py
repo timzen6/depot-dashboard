@@ -5,6 +5,7 @@ scoped to the selected report or TTM window, and fresh annual data can replace s
 """
 
 import math
+from datetime import date
 from typing import Any
 
 import polars as pl
@@ -17,6 +18,18 @@ from src.analysis.valuation_baseline import (
     MAX_ANNUAL_FUNDAMENTAL_AGE_DAYS,
     MAX_TTM_FUNDAMENTAL_AGE_DAYS,
 )
+
+# Calendar years and 52/53-week fiscal years can cross a calendar-year boundary.
+_MIN_ANNUAL_REPORT_GAP_DAYS = 350
+_MAX_ANNUAL_REPORT_GAP_DAYS = 380
+
+
+def _five_years_before(report_date: date) -> date:
+    """Return the rolling-window boundary, including for leap-day report dates."""
+    try:
+        return report_date.replace(year=report_date.year - 5)
+    except ValueError:
+        return report_date.replace(year=report_date.year - 5, day=28)
 
 
 def _currency_status(price_currency: pl.Expr, fundamental_currency: pl.Expr) -> pl.Expr:
@@ -71,7 +84,7 @@ class MetricsEngine:
                 else:
                     dtype = pl.Float64
 
-                exprs.append(pl.lit(None).cast(dtype).alias(c))
+                exprs.append(pl.repeat(None, pl.len(), dtype=dtype).alias(c))
 
             df_to_check = df_to_check.with_columns(exprs)
 
@@ -750,7 +763,6 @@ class MetricsEngine:
         self,
         df_fundamentals: pl.DataFrame,
         metric_columns: list[str],
-        period: int = 1,
     ) -> pl.DataFrame:
         """Calculate validated YoY rates and trailing geometric annual revenue growth."""
         df_sorted = self._ensure_schema(
@@ -758,18 +770,18 @@ class MetricsEngine:
         ).sort(["ticker", "report_date"], nulls_last=True)
         df_sorted = df_sorted.with_columns(
             pl.col("currency").cast(pl.String),
-            pl.col("report_date").dt.year().alias("_fiscal_year"),
-        ).with_columns(pl.len().over(["ticker", "_fiscal_year"]).alias("_fiscal_year_count"))
+            pl.len().over(["ticker", "report_date"]).alias("_report_date_count"),
+        )
 
-        current_year = pl.col("_fiscal_year")
-        prior_year = current_year.shift(1).over("ticker")
+        current_date = pl.col("report_date")
+        prior_date = current_date.shift(1).over("ticker")
+        report_gap = (current_date - prior_date).dt.total_days()
         current_currency = pl.col("currency")
         prior_currency = current_currency.shift(1).over("ticker")
         valid_period = (
-            current_year.is_not_null()
-            & ((current_year - prior_year) == period)
-            & (pl.col("_fiscal_year_count") == 1)
-            & (pl.col("_fiscal_year_count").shift(1).over("ticker") == 1)
+            report_gap.is_between(_MIN_ANNUAL_REPORT_GAP_DAYS, _MAX_ANNUAL_REPORT_GAP_DAYS)
+            & (pl.col("_report_date_count") == 1)
+            & (pl.col("_report_date_count").shift(1).over("ticker") == 1)
         )
         valid_currency = (
             current_currency.is_not_null()
@@ -782,55 +794,61 @@ class MetricsEngine:
         for column in metric_columns:
             current = pl.col(column).cast(pl.Float64)
             prior = current.shift(1).over("ticker")
-            growth = current / prior - 1
+            factor = current / prior
+            growth = factor - 1
             valid = (
                 valid_period
                 & valid_currency
                 & current.is_finite()
                 & prior.is_finite()
                 & (prior > 0)
+                & factor.is_finite()
                 & growth.is_finite()
             ).fill_null(False)
-            growth_cols.append(
-                pl.when(valid)
-                .then(growth)
-                .otherwise(None)
-                .cast(pl.Float64)
-                .alias(f"{column}_growth")
-            )
+            validated_factor = pl.when(valid).then(factor).otherwise(None).cast(pl.Float64)
+            growth_cols.append((validated_factor - 1).alias(f"{column}_growth"))
+            if column == "revenue":
+                # Preserve the ratio itself: 1 + rounded growth can turn a negative factor into 0.
+                growth_cols.append(validated_factor.alias("_revenue_factor"))
         df_sorted = df_sorted.with_columns(growth_cols)
 
         if "revenue" not in metric_columns:
-            return df_sorted.drop("_fiscal_year", "_fiscal_year_count")
+            return df_sorted.drop("_report_date_count")
 
         averages: list[float | None] = []
-        history: list[tuple[int, float]] = []
+        history: list[tuple[date, float]] = []
         current_ticker: str | None = None
         for row in df_sorted.iter_rows(named=True):
             if row["ticker"] != current_ticker:
                 current_ticker = row["ticker"]
                 history = []
-            year = row["_fiscal_year"]
-            growth = row["revenue_growth"]
-            if year is not None and growth is not None and math.isfinite(growth):
-                factor = 1.0 + growth
-                if math.isfinite(factor) and factor >= 0:
-                    history.append((year, factor))
+            report_date = row["report_date"]
+            if report_date is not None:
+                window_start = _five_years_before(report_date)
+                while history and history[0][0] <= window_start:
+                    history.pop(0)
+            factor = row["_revenue_factor"]
+            if (
+                report_date is not None
+                and factor is not None
+                and math.isfinite(factor)
+                and factor >= 0
+            ):
+                history.append((report_date, factor))
+                if len(history) > 5:
+                    history.pop(0)
             average = None
-            if year is not None and row["_fiscal_year_count"] == 1:
-                factors = [
-                    factor for ending_year, factor in history if year - 4 <= ending_year <= year
-                ]
-                if 3 <= len(factors) <= 5:
-                    average = (
-                        -1.0
-                        if 0.0 in factors
-                        else math.expm1(
-                            math.fsum(math.log(factor) for factor in factors) / len(factors)
-                        )
+            if report_date is not None and row["_report_date_count"] == 1 and len(history) >= 3:
+                factors = [factor for _, factor in history]
+                average = (
+                    -1.0
+                    if 0.0 in factors
+                    else math.expm1(
+                        math.fsum(math.log(factor) for factor in factors) / len(factors)
                     )
+                )
             averages.append(average)
 
         return df_sorted.with_columns(
             pl.Series("revenue_growth_5y_avg", averages, dtype=pl.Float64)
-        ).drop("_fiscal_year", "_fiscal_year_count")
+        ).drop("_report_date_count", "_revenue_factor")
