@@ -81,14 +81,15 @@ def load_market_dataset(settings: AppSettings, landing_config: LandingPageConfig
 
     metrics = MetricsEngine()
     if not fundamentals.is_empty():
-        fundamentals = metrics.calculate_fundamental_metrics(fundamentals).pipe(
-            metrics.calculate_growth_metrics,
-            metric_columns=["revenue", "net_income", "diluted_eps", "basic_eps"],
+        fundamentals = metrics.calculate_fundamental_metrics(fundamentals)
+    fundamentals = metrics.calculate_growth_metrics(
+        fundamentals,
+        metric_columns=["revenue", "net_income", "diluted_eps", "basic_eps"],
+    )
+    if not fundamentals.is_empty() and not prices.is_empty():
+        prices = metrics.calculate_valuation_metrics(
+            metadata, prices.drop_nulls("close"), fundamentals, quarterly
         )
-        if not prices.is_empty():
-            prices = metrics.calculate_valuation_metrics(
-                metadata, prices.drop_nulls("close"), fundamentals, quarterly
-            )
 
     baseline_config = landing_config.valuation_baseline
     baselines = ValuationBaselineEngine().calculate(

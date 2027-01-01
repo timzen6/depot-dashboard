@@ -4,6 +4,7 @@ Provides fundamental and valuation metrics for portfolio analysis. Currency chec
 scoped to the selected report or TTM window, and fresh annual data can replace stale TTM.
 """
 
+import math
 from typing import Any
 
 import polars as pl
@@ -751,17 +752,85 @@ class MetricsEngine:
         metric_columns: list[str],
         period: int = 1,
     ) -> pl.DataFrame:
-        """Calculate period-over-period growth rates for specified metrics.
+        """Calculate validated YoY rates and trailing geometric annual revenue growth."""
+        df_sorted = self._ensure_schema(
+            df_fundamentals, ["ticker", "report_date", "currency", *metric_columns]
+        ).sort(["ticker", "report_date"], nulls_last=True)
+        df_sorted = df_sorted.with_columns(
+            pl.col("currency").cast(pl.String),
+            pl.col("report_date").dt.year().alias("_fiscal_year"),
+        ).with_columns(pl.len().over(["ticker", "_fiscal_year"]).alias("_fiscal_year_count"))
 
-        Computes g(i) = v(i) / v(i-period) for each ticker separately.
-        Sorts data by ticker and date to ensure correct temporal ordering.
-        """
-        # Sort by ticker and date to ensure shift operates on correct temporal order
-        df_sorted = df_fundamentals.sort(["ticker", "report_date"])
+        current_year = pl.col("_fiscal_year")
+        prior_year = current_year.shift(1).over("ticker")
+        current_currency = pl.col("currency")
+        prior_currency = current_currency.shift(1).over("ticker")
+        valid_period = (
+            current_year.is_not_null()
+            & ((current_year - prior_year) == period)
+            & (pl.col("_fiscal_year_count") == 1)
+            & (pl.col("_fiscal_year_count").shift(1).over("ticker") == 1)
+        )
+        valid_currency = (
+            current_currency.is_not_null()
+            & prior_currency.is_not_null()
+            & (current_currency == prior_currency)
+            & (current_currency.str.strip_chars() != "")
+            & (prior_currency.str.strip_chars() != "")
+        )
+        growth_cols = []
+        for column in metric_columns:
+            current = pl.col(column).cast(pl.Float64)
+            prior = current.shift(1).over("ticker")
+            growth = current / prior - 1
+            valid = (
+                valid_period
+                & valid_currency
+                & current.is_finite()
+                & prior.is_finite()
+                & (prior > 0)
+                & growth.is_finite()
+            ).fill_null(False)
+            growth_cols.append(
+                pl.when(valid)
+                .then(growth)
+                .otherwise(None)
+                .cast(pl.Float64)
+                .alias(f"{column}_growth")
+            )
+        df_sorted = df_sorted.with_columns(growth_cols)
 
-        growth_cols = [
-            (((pl.col(c) / pl.col(c).shift(period)) - 1).over("ticker")).alias(f"{c}_growth")
-            for c in metric_columns
-        ]
+        if "revenue" not in metric_columns:
+            return df_sorted.drop("_fiscal_year", "_fiscal_year_count")
 
-        return df_sorted.with_columns(growth_cols)
+        averages: list[float | None] = []
+        history: list[tuple[int, float]] = []
+        current_ticker: str | None = None
+        for row in df_sorted.iter_rows(named=True):
+            if row["ticker"] != current_ticker:
+                current_ticker = row["ticker"]
+                history = []
+            year = row["_fiscal_year"]
+            growth = row["revenue_growth"]
+            if year is not None and growth is not None and math.isfinite(growth):
+                factor = 1.0 + growth
+                if math.isfinite(factor) and factor >= 0:
+                    history.append((year, factor))
+            average = None
+            if year is not None and row["_fiscal_year_count"] == 1:
+                factors = [
+                    factor for ending_year, factor in history if year - 4 <= ending_year <= year
+                ]
+                if 3 <= len(factors) <= 5:
+                    average = (
+                        -1.0
+                        if 0.0 in factors
+                        else math.expm1(
+                            math.fsum(math.log(factor) for factor in factors) / len(factors)
+                        )
+                    )
+            averages.append(average)
+
+        return df_sorted.with_columns(
+            pl.Series("revenue_growth_5y_avg", averages, dtype=pl.Float64)
+        ).drop("_fiscal_year", "_fiscal_year_count")

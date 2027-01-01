@@ -16,7 +16,7 @@ from src.analysis.timing import (
 from src.analysis.valuation_baseline import empty_baseline
 from src.app.logic import data_loader
 from src.app.logic import entry as entry_logic
-from src.app.logic.screener import prepare_screener_snapshot
+from src.app.logic.screener import latest_screener_fundamentals, prepare_screener_snapshot
 from src.app.logic.stock_detail import aggregate_yearly_price_metrics
 from src.app.views import entry as entry_view
 from src.app.views import screener as screener_view
@@ -24,6 +24,7 @@ from src.app.views import stock_detail as stock_detail_view
 from src.app.views.colors import SCREENER_VALUATION_COLORS
 from src.research.context import build_stock_context
 from src.research.dataset import MarketDataset
+from tests.app_harness import SCREENER_COLUMNS
 
 
 def make_model_reference(**overrides: Any) -> dict[str, Any]:
@@ -545,6 +546,14 @@ def test_entry_corridor_plots_percentage_points_without_extra_scaling(
     assert sorted(shape.y0 for shape in figure.layout.shapes) == [-5.0, 0.0, 5.0]
 
 
+def test_latest_screener_fundamentals_empty_preserves_growth_types() -> None:
+    result = latest_screener_fundamentals(pl.DataFrame())
+
+    assert result.is_empty()
+    assert result.schema["revenue_growth"] == pl.Float64
+    assert result.schema["revenue_growth_5y_avg"] == pl.Float64
+
+
 def test_screener_strict_eur_gap_keeps_native_currency_and_nulls_valuation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -577,6 +586,7 @@ def test_screener_strict_eur_gap_keeps_native_currency_and_nulls_valuation(
                 "ebit_margin": 0.20,
                 "net_debt_to_ebit": 1.0,
                 "revenue_growth": 0.05,
+                "revenue_growth_5y_avg": 0.04,
                 "total_payout_ratio": 0.50,
                 "cash_conversion_ratio": 1.0,
             }
@@ -613,6 +623,7 @@ def test_screener_strict_eur_gap_keeps_native_currency_and_nulls_valuation(
     assert row["median_pe"] is None
     assert row["ebit_margin"] == 20.0
     assert row["revenue_growth"] == 5.0
+    assert row["revenue_growth_5y_avg"] == 4.0
     assert row["total_payout_ratio"] is None
     assert row["net_debt_to_ebit"] is None
     assert row["pe_current_eligible"] is False
@@ -625,19 +636,23 @@ def test_screener_strict_eur_gap_keeps_native_currency_and_nulls_valuation(
         snapshot.columns
     )
 
-    column_orders = []
-    monkeypatch.setattr(
-        screener_view.st,
-        "dataframe",
-        lambda *args, **kwargs: column_orders.append(kwargs["column_order"]),
-    )
+    rendered = []
+
+    def capture_dataframe(frame: Any, *args: Any, **kwargs: Any) -> None:
+        rendered.append((frame, kwargs))
+
+    monkeypatch.setattr(screener_view.st, "dataframe", capture_dataframe)
     monkeypatch.setattr(screener_view.st, "session_state", {})
     screener_view.render_stats_table(snapshot)
     clean_snapshot = snapshot.with_columns(pl.lit(None, dtype=pl.String).alias("close_fx_reason"))
     screener_view.render_stats_table(clean_snapshot)
 
-    assert "close_fx_reason" in column_orders[0]
-    assert "close_fx_reason" not in column_orders[1]
+    expected = SCREENER_COLUMNS
+    with_reason = expected[:2] + ["close_fx_reason"] + expected[2:]
+    assert rendered[0][0].data.columns.tolist() == with_reason
+    assert rendered[0][1]["column_order"] == with_reason
+    assert rendered[1][0].data.columns.tolist() == expected
+    assert rendered[1][1]["column_order"] == expected
 
 
 @pytest.mark.parametrize(
@@ -736,6 +751,7 @@ def test_screener_restored_columns_styles_and_selected_details(
                 "roce": 0.15,
                 "ebit_margin": 0.20,
                 "revenue_growth": 0.12,
+                "revenue_growth_5y_avg": 0.10,
                 "total_payout_ratio": 0.50,
                 "cash_conversion_ratio": 0.90,
             }
@@ -787,6 +803,7 @@ def test_screener_restored_columns_styles_and_selected_details(
     assert row["forward_pe"] == 18.0
     assert row["ebit_margin"] == 20.0
     assert row["revenue_growth"] == 12.0
+    assert row["revenue_growth_5y_avg"] == 10.0
     assert [row[f"pe_{quantile}"] for quantile in ("p20", "p35", "p50", "p65", "p80")] == [
         18.0,
         19.0,
@@ -824,22 +841,12 @@ def test_screener_restored_columns_styles_and_selected_details(
     screener_view.render_selected_details(snapshot)
 
     comparison, comparison_kwargs = rendered[0]
-    expected_columns = [
-        "name",
-        "close",
-        "pe_ratio",
-        "median_pe",
-        "forward_pe",
-        "fcf_yield",
-        "roce",
-        "ebit_margin",
-        "revenue_growth",
-        "valuation_badge",
-    ]
+    expected_columns = SCREENER_COLUMNS
     assert comparison.data.columns.tolist() == expected_columns
     assert comparison_kwargs["column_order"] == expected_columns
     assert comparison.data["valuation_badge"].tolist() == ["⚖️"]
-    assert comparison.data["revenue_growth"].tolist() == [12.0]
+    assert comparison.data["revenue_growth_5y_avg"].tolist() == [10.0]
+    assert "revenue_growth" not in comparison.data.columns
     assert "tactical_badge" not in comparison.data.columns
     html = comparison.to_html()
     assert {color for color in SCREENER_VALUATION_COLORS if color and color in html} == {
@@ -858,7 +865,7 @@ def test_screener_restored_columns_styles_and_selected_details(
         "💰 FCF %",
         "💎 ROCE",
         "💎 EBIT %",
-        "🚀 Growth",
+        "🚀 5Y Avg Growth",
         "⏱️ Valuation Class",
     ]
 
@@ -867,6 +874,7 @@ def test_screener_restored_columns_styles_and_selected_details(
     assert details.data["market_cap_EUR"].tolist() == [80_000_000_000.0]
     assert details.data["market_cap_EUR"].dtype.kind == "f"
     assert details.data["tactical_badge"].tolist() == ["⚖️"]
+    assert details.data["revenue_growth"].tolist() == [12.0]
     assert details_kwargs["column_config"]["market_cap_EUR"]["type_config"]["format"] == "compact"
     assert [
         details_kwargs["column_config"][column]["label"]
@@ -875,6 +883,7 @@ def test_screener_restored_columns_styles_and_selected_details(
         "Ticker",
         "💶 Market Cap (EUR)",
         "⏱️ Tactical Class",
+        "Revenue Growth (YoY)",
         "💸 Payout",
         "💧 Cash Conv.",
         "🏰 Debt/EBIT",

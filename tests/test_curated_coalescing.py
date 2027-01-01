@@ -16,6 +16,7 @@ from src.analysis.coalescing import (
     curated_yfinance_calibration,
     join_fundamentals_asof,
 )
+from src.analysis.fx import FXEngine
 from src.analysis.metrics import MetricsEngine
 from src.app.logic.data_loader import clear_dashboard_data, load_dashboard_data
 from src.config.landing_page import LandingPageConfig
@@ -28,6 +29,7 @@ from src.core.curated_models import (
     load_curated_annual,
 )
 from src.core.domain_models import FINANCIAL_REPORT_SCHEMA, STOCK_PRICE_SCHEMA
+from src.research.context import build_stock_context
 from src.research.dataset import load_market_dataset
 
 
@@ -289,11 +291,47 @@ def test_market_dataset_merges_before_metrics_and_stamps_files(tmp_path: Path) -
     assert dataset.curated_stamp == curated_file_stamp(settings.curated_dir)
 
 
+def test_market_dataset_calculates_rolling_growth_before_export_truncation(tmp_path: Path) -> None:
+    settings = AppSettings(base_dir=tmp_path / "prod", curated_dir=tmp_path / "curated")
+    _mkdirs(
+        settings.metadata_dir,
+        settings.prices_dir,
+        settings.curated_dir,
+        settings.fundamentals_dir / "annual",
+    )
+    _metadata().write_parquet(settings.metadata_dir / "asset_metadata.parquet")
+    provider = pl.concat(
+        [
+            _provider(report_date=date(year, 12, 31), revenue=revenue)
+            for year, revenue in ((2022, 110.0), (2023, 121.0), (2024, 133.1))
+        ]
+    )
+    provider.write_parquet(settings.fundamentals_dir / "annual/fundamentals_TEST.parquet")
+    _write(
+        settings.curated_dir / "TEST.json",
+        _curated(report_date=date(2021, 12, 31), revenue=100.0),
+    )
+
+    dataset = load_market_dataset(settings, LandingPageConfig())
+    latest = dataset.fundamentals.sort("report_date").tail(1)
+    assert latest["revenue_growth_5y_avg"].item() == pytest.approx(0.1)
+
+    export = build_stock_context(
+        dataset, FXEngine(dataset.prices), ["TEST"], ["fundamentals"], annual_years=1
+    )["fundamentals"]
+    assert len(export["data"]) == 1
+    row = dict(zip(export["columns"], export["data"][0], strict=True))
+    assert row["report_date"] == "2024-12-31"
+    assert row["revenue_growth_5y_avg"] == 0.1
+    json.dumps(export, allow_nan=False)
+
+
 def test_streamlit_cache_refreshes_on_curated_add_edit_delete(tmp_path: Path) -> None:
     config, curated = _dashboard_fixture(tmp_path)
     clear_dashboard_data()
     first = load_dashboard_data(config).data
     assert first.fundamentals.is_empty()
+    assert first.fundamentals.schema["revenue_growth_5y_avg"] == pl.Float64
     path = curated / "TEST.json"
     row = _raw_curated(net_income=10.0, operating_cash_flow=60.0, diluted_average_shares=5.0)
     _write(path, row)

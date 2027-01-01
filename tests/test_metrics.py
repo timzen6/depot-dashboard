@@ -552,3 +552,188 @@ def test_unknown_fundamental_currency_withholds_valuation_ratios() -> None:
     assert row["valuation_currency_status"] == "unknown"
     assert row["pe_ratio"] is None
     assert row["fcf_yield"] is None
+
+
+def _growth_frame(
+    years: list[int],
+    revenues: list[float | None],
+    *,
+    ticker: str = "TEST",
+    currencies: list[str | None] | None = None,
+    net_income: list[float | None] | None = None,
+    eps: list[float | None] | None = None,
+) -> pl.DataFrame:
+    return pl.DataFrame(
+        {
+            "ticker": [ticker] * len(years),
+            "report_date": [date(year, 12, 31) for year in years],
+            "currency": currencies or ["USD"] * len(years),
+            "revenue": revenues,
+            "net_income": net_income or [10.0] * len(years),
+            "diluted_eps": eps or [1.0] * len(years),
+            "basic_eps": eps or [1.0] * len(years),
+        },
+        schema_overrides={
+            column: pl.Float64 for column in ("revenue", "net_income", "diluted_eps", "basic_eps")
+        },
+    )
+
+
+def _calculate_growth(frame: pl.DataFrame) -> pl.DataFrame:
+    return MetricsEngine().calculate_growth_metrics(
+        frame, ["revenue", "net_income", "diluted_eps", "basic_eps"]
+    )
+
+
+def _geometric_mean(factors: list[float]) -> float:
+    return math.expm1(math.fsum(math.log(factor) for factor in factors) / len(factors))
+
+
+def test_rolling_revenue_growth_compounds_three_to_five_changes_and_evicts_oldest() -> None:
+    years = [2019, 2020, 2021, 2022, 2023, 2024, 2025]
+    revenues = [100.0, 110.0, 99.0, 108.9, 119.79, 131.769, 144.9459]
+    frame = pl.concat(
+        [
+            _growth_frame(years, revenues),
+            _growth_frame(
+                [2021, 2022, 2023, 2024, 2025],
+                [200.0, 220.0, 242.0, 266.2, 292.82],
+                ticker="OTHER",
+            ),
+        ]
+    )
+
+    result = _calculate_growth(frame)
+    test = result.filter(pl.col("ticker") == "TEST").sort("report_date")
+    averages = {
+        row["report_date"].year: row["revenue_growth_5y_avg"] for row in test.iter_rows(named=True)
+    }
+    assert averages[2021] is None  # only two changes
+    assert averages[2022] == pytest.approx(_geometric_mean([1.1, 0.9, 1.1]))
+    assert averages[2023] == pytest.approx(_geometric_mean([1.1, 0.9, 1.1, 1.1]))
+    assert averages[2024] == pytest.approx(_geometric_mean([1.1, 0.9, 1.1, 1.1, 1.1]))
+    assert averages[2025] == pytest.approx(_geometric_mean([0.9, 1.1, 1.1, 1.1, 1.1]))
+    assert test.filter(pl.col("report_date").dt.year() == 2021)["revenue_growth"].item() == (
+        pytest.approx(-0.1)
+    )
+    other = result.filter(pl.col("ticker") == "OTHER").sort("report_date")
+    assert other["revenue_growth_5y_avg"].to_list()[:3] == [None, None, None]
+    assert other["revenue_growth_5y_avg"].to_list()[3:] == pytest.approx([0.1, 0.1])
+    assert test["revenue_growth_5y_avg"].dtype == pl.Float64
+
+
+def test_rolling_growth_skips_fiscal_gaps_without_bridging_or_carrying_forward() -> None:
+    result = _calculate_growth(
+        _growth_frame(
+            [2019, 2020, 2021, 2022, 2024, 2030],
+            [100.0, 110.0, 121.0, 133.1, 146.41, 200.0],
+        )
+    ).sort("report_date")
+    rows = {row["report_date"].year: row for row in result.iter_rows(named=True)}
+
+    assert rows[2024]["revenue_growth"] is None
+    assert rows[2024]["revenue_growth_5y_avg"] == pytest.approx(0.1)
+    assert rows[2030]["revenue_growth"] is None
+    assert rows[2030]["revenue_growth_5y_avg"] is None
+
+
+def test_duplicate_fiscal_years_do_not_create_or_double_count_comparisons() -> None:
+    result = _calculate_growth(
+        _growth_frame(
+            [2019, 2020, 2021, 2021, 2022, 2023],
+            [100.0, 110.0, 121.0, 999.0, 133.1, 146.41],
+        )
+    ).sort("report_date")
+    duplicate_rows = result.filter(pl.col("report_date").dt.year().is_in([2021, 2022]))
+
+    assert duplicate_rows["revenue_growth"].to_list() == [None, None, None]
+    assert duplicate_rows["revenue_growth_5y_avg"].to_list() == [None, None, None]
+    assert result.tail(1)["revenue_growth"].item() == pytest.approx(0.1)
+    assert result.tail(1)["revenue_growth_5y_avg"].item() is None
+
+
+@pytest.mark.parametrize("bad_currency", ["EUR", None, ""])
+def test_growth_rejects_mismatched_and_unknown_currencies(bad_currency: str | None) -> None:
+    result = _calculate_growth(
+        _growth_frame(
+            [2020, 2021, 2022, 2023, 2024],
+            [100.0, 110.0, 121.0, 133.1, 146.41],
+            currencies=["USD", "USD", bad_currency, "USD", "USD"],
+        )
+    ).sort("report_date")
+
+    assert result["revenue_growth"].to_list()[2:4] == [None, None]
+    assert result.tail(1)["revenue_growth_5y_avg"].item() is None
+
+
+@pytest.mark.parametrize("prior", [0.0, -100.0, None, float("nan"), float("inf")])
+def test_growth_rejects_non_positive_or_non_finite_prior_values(prior: float | None) -> None:
+    result = _calculate_growth(_growth_frame([2024, 2025], [prior, 100.0]))
+    assert result.tail(1)["revenue_growth"].item() is None
+
+
+@pytest.mark.parametrize("current", [None, float("nan"), float("inf"), float("-inf")])
+def test_growth_rejects_missing_or_non_finite_current_values(current: float | None) -> None:
+    result = _calculate_growth(_growth_frame([2024, 2025], [100.0, current]))
+    assert result.tail(1)["revenue_growth"].item() is None
+
+
+def test_zero_revenue_factor_yields_minus_100_percent_with_three_valid_changes() -> None:
+    result = _calculate_growth(
+        _growth_frame(
+            [2019, 2020, 2021, 2022, 2023],
+            [100.0, 110.0, 121.0, 0.0, 133.1],
+        )
+    ).sort("report_date")
+
+    zero_year = result.filter(pl.col("report_date").dt.year() == 2022)
+    assert zero_year["revenue_growth"].item() == -1.0
+    assert zero_year["revenue_growth_5y_avg"].item() == -1.0
+    assert result.tail(1)["revenue_growth"].item() is None
+    assert result.tail(1)["revenue_growth_5y_avg"].item() == -1.0
+
+
+def test_negative_revenue_has_yoy_but_no_compounding_factor() -> None:
+    result = _calculate_growth(
+        _growth_frame(
+            [2019, 2020, 2021, 2022, 2023],
+            [100.0, 110.0, 121.0, -133.1, 146.41],
+        )
+    ).sort("report_date")
+    row = result.filter(pl.col("report_date").dt.year() == 2022).row(0, named=True)
+
+    assert row["revenue_growth"] == pytest.approx(-2.1)
+    assert row["revenue_growth_5y_avg"] is None
+    assert result.tail(1)["revenue_growth_5y_avg"].item() is None
+
+
+def test_income_and_eps_allow_profit_to_loss_but_reject_loss_to_profit_base() -> None:
+    result = _calculate_growth(
+        _growth_frame(
+            [2023, 2024, 2025],
+            [100.0, 110.0, 121.0],
+            net_income=[100.0, -50.0, 25.0],
+            eps=[1.0, -0.5, 0.25],
+        )
+    ).sort("report_date")
+    loss, recovery = result.tail(2).iter_rows(named=True)
+
+    assert loss["net_income_growth"] == loss["diluted_eps_growth"] == pytest.approx(-1.5)
+    assert loss["basic_eps_growth"] == pytest.approx(-1.5)
+    assert recovery["net_income_growth"] is None
+    assert recovery["diluted_eps_growth"] is None
+    assert recovery["basic_eps_growth"] is None
+
+
+def test_growth_empty_output_preserves_typed_columns() -> None:
+    result = _calculate_growth(pl.DataFrame())
+
+    assert result.is_empty()
+    for column in (
+        "revenue_growth",
+        "net_income_growth",
+        "diluted_eps_growth",
+        "basic_eps_growth",
+        "revenue_growth_5y_avg",
+    ):
+        assert result.schema[column] == pl.Float64

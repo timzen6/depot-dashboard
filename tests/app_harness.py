@@ -33,6 +33,20 @@ class AppHarness:
     landing_config: LandingPageConfig
 
 
+SCREENER_COLUMNS = [
+    "name",
+    "close",
+    "pe_ratio",
+    "median_pe",
+    "forward_pe",
+    "fcf_yield",
+    "roce",
+    "ebit_margin",
+    "revenue_growth_5y_avg",
+    "valuation_badge",
+]
+
+
 def _price_row(ticker: str, day: date, index: int) -> dict[str, object]:
     close = 100.0 + (index % 20) * 0.5 + index * 0.05
     return {
@@ -220,6 +234,7 @@ def _fundamentals() -> pl.DataFrame:
                 "ebit_margin": 0.20,
                 "net_profit_margin": 0.10,
                 "revenue_growth": 0.10,
+                "revenue_growth_5y_avg": 0.10,
                 "net_income_growth": 0.08,
                 "cash_conversion_ratio": 0.90,
                 "total_payout_ratio": 0.50,

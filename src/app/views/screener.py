@@ -257,7 +257,8 @@ def render_screener_legend() -> None:
             "- **💰 FCF %:** current free-cash-flow yield in percent; higher is greener.\n"
             "- **💎 ROCE / 💎 EBIT %:** profitability percentages from the latest fundamental "
             "report; blank when unavailable or non-finite.\n"
-            "- **🚀 Growth:** latest reported revenue growth in percent."
+            "- **🚀 5Y Avg Growth:** geometric mean of 3–5 valid annual revenue changes in "
+            "the latest five-fiscal-year window; blank when unavailable."
         )
         st.markdown(
             "**Valuation colors:** P/E uses <= P20 strong green, (P20, P35] soft green, "
@@ -279,6 +280,7 @@ def render_screener_legend() -> None:
         st.markdown(
             "- **💶 Market Cap (EUR):** latest close times diluted shares in strict EUR, "
             "shown compactly while retaining numeric sorting; blank when unavailable.\n"
+            "- **Revenue Growth (YoY):** latest reported annual revenue growth in percent.\n"
             "- **💸 Payout:** dividends plus buybacks as a percentage of free cash flow; red "
             "above 100%, blank when FCF is missing or non-positive.\n"
             "- **💧 Cash Conv.:** free cash flow divided by net income; red below 80%, green at "
@@ -304,7 +306,7 @@ def render_stats_table(df_prices_latest: pl.DataFrame) -> list[str]:
         "fcf_yield",
         "roce",
         "ebit_margin",
-        "revenue_growth",
+        "revenue_growth_5y_avg",
         "valuation_badge",
     ]
     if df_prices_latest["close_fx_reason"].is_not_null().any():
@@ -363,7 +365,11 @@ def render_stats_table(df_prices_latest: pl.DataFrame) -> list[str]:
             "fcf_yield": st.column_config.NumberColumn("💰 FCF %", format="%.1f%%"),
             "roce": st.column_config.NumberColumn("💎 ROCE", format="%.1f%%"),
             "ebit_margin": st.column_config.NumberColumn("💎 EBIT %", format="%.1f%%"),
-            "revenue_growth": st.column_config.NumberColumn("🚀 Growth", format="%.1f%%"),
+            "revenue_growth_5y_avg": st.column_config.NumberColumn(
+                "🚀 5Y Avg Growth",
+                format="%.1f%%",
+                help="Geometric mean of 3–5 valid annual revenue changes.",
+            ),
             "valuation_badge": st.column_config.TextColumn(
                 "⏱️ Valuation Class",
                 width="small",
@@ -385,6 +391,7 @@ def render_selected_details(rows: pl.DataFrame) -> None:
         "ticker",
         "market_cap_EUR",
         "tactical_badge",
+        "revenue_growth",
         "total_payout_ratio",
         "cash_conversion_ratio",
         "net_debt_to_ebit",
@@ -422,6 +429,9 @@ def render_selected_details(rows: pl.DataFrame) -> None:
                 "⏱️ Tactical Class",
                 width="small",
                 help=f"50-session Z-score: {tactical_legend}",
+            ),
+            "revenue_growth": st.column_config.NumberColumn(
+                "Revenue Growth (YoY)", format="%.1f%%"
             ),
             "close_30d": st.column_config.LineChartColumn(
                 "📈 30d (€)", width="medium", color="auto"
