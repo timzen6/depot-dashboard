@@ -72,8 +72,9 @@ METRIC_DESCRIPTIONS = {
             ">1.0 means returning more cash than FCF generated. Null when FCF <= 0."
         ),
         "revenue_growth_5y_avg": (
-            "Trailing geometric mean of 3–5 valid annual revenue changes in the five-fiscal-year "
-            "window, as a decimal ratio. Null when fewer than three valid changes are available."
+            "Geometric annual growth over the longest chain of 3–5 contiguous valid "
+            "positive-revenue annual changes ending at the latest report, as a decimal ratio. "
+            "Null when fewer than three consecutive changes are available."
         ),
     },
     "sources": {

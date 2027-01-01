@@ -127,7 +127,10 @@ def display_relevant_data(
             st.metric(
                 "5Y Avg Revenue Growth",
                 _format_percent(current_data.revenue_growth_5y_avg),
-                help="Geometric mean of 3–5 valid annual revenue changes.",
+                help=(
+                    "Geometric mean of 3–5 contiguous valid positive-revenue annual changes "
+                    "ending at the latest report."
+                ),
             )
             st.metric(
                 "Mean Cash Conversion",

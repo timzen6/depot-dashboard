@@ -233,7 +233,9 @@ def test_growth_charts_preserve_projection_scale_labels_and_nulls(
     assert metrics["Latest Revenue Growth"][0] == "12.00%"
     assert metrics["Latest Net Income Growth"][0] == "13.00%"
     assert metrics["5Y Avg Revenue Growth"][0] == "N/A"
-    assert "3–5 valid annual revenue changes" in (metrics["5Y Avg Revenue Growth"][1] or "")
+    assert "3–5 contiguous valid positive-revenue annual changes" in (
+        metrics["5Y Avg Revenue Growth"][1] or ""
+    )
     growth, revenue_income = figures
     assert growth.layout.barmode == "group"
     growth_traces = {trace.name: trace for trace in growth.data}

@@ -1223,7 +1223,8 @@ def render_growth_data(stock_data: StockData) -> None:
         growth_metric(
             "5Y Avg Revenue Growth",
             "revenue_growth_5y_avg",
-            "Geometric mean of 3–5 valid annual revenue changes in the five-fiscal-year window.",
+            "Geometric mean of 3–5 contiguous valid positive-revenue annual changes "
+            "ending at the latest report.",
         )
     with col2:
         tab1, tab2 = st.tabs(["Growth Metrics", "Total Revenue & Net Income"])

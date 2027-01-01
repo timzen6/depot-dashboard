@@ -80,8 +80,7 @@ def load_market_dataset(settings: AppSettings, landing_config: LandingPageConfig
         logger.error(f"Error loading quarterly fundamentals: {error}")
 
     metrics = MetricsEngine()
-    if not fundamentals.is_empty():
-        fundamentals = metrics.calculate_fundamental_metrics(fundamentals)
+    fundamentals = metrics.calculate_fundamental_metrics(fundamentals)
     fundamentals = metrics.calculate_growth_metrics(
         fundamentals,
         metric_columns=["revenue", "net_income", "diluted_eps", "basic_eps"],

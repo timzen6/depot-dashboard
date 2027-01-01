@@ -257,8 +257,9 @@ def render_screener_legend() -> None:
             "- **💰 FCF %:** current free-cash-flow yield in percent; higher is greener.\n"
             "- **💎 ROCE / 💎 EBIT %:** profitability percentages from the latest fundamental "
             "report; blank when unavailable or non-finite.\n"
-            "- **🚀 5Y Avg Growth:** geometric mean of 3–5 valid annual revenue changes in "
-            "the latest five-fiscal-year window; blank when unavailable."
+            "- **🚀 5Y Avg Growth:** geometric mean of the longest chain of 3–5 contiguous "
+            "valid positive-revenue annual changes ending at the latest report; blank when "
+            "unavailable."
         )
         st.markdown(
             "**Valuation colors:** P/E uses <= P20 strong green, (P20, P35] soft green, "
@@ -368,7 +369,10 @@ def render_stats_table(df_prices_latest: pl.DataFrame) -> list[str]:
             "revenue_growth_5y_avg": st.column_config.NumberColumn(
                 "🚀 5Y Avg Growth",
                 format="%.1f%%",
-                help="Geometric mean of 3–5 valid annual revenue changes.",
+                help=(
+                    "Geometric mean of 3–5 contiguous valid positive-revenue annual changes "
+                    "ending at the latest report."
+                ),
             ),
             "valuation_badge": st.column_config.TextColumn(
                 "⏱️ Valuation Class",

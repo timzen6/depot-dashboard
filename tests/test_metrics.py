@@ -626,14 +626,18 @@ def test_rolling_revenue_growth_compounds_three_to_five_changes_and_evicts_oldes
 def test_rolling_growth_skips_fiscal_gaps_without_bridging_or_carrying_forward() -> None:
     result = _calculate_growth(
         _growth_frame(
-            [2019, 2020, 2021, 2022, 2024, 2030],
-            [100.0, 110.0, 121.0, 133.1, 146.41, 200.0],
+            [2019, 2020, 2021, 2022, 2024, 2025, 2026, 2027, 2030],
+            [100.0, 110.0, 121.0, 133.1, 10.0, 12.0, 14.4, 17.28, 200.0],
         )
     ).sort("report_date")
     rows = {row["report_date"].year: row for row in result.iter_rows(named=True)}
 
     assert rows[2024]["revenue_growth"] is None
-    assert rows[2024]["revenue_growth_5y_avg"] == pytest.approx(0.1)
+    assert rows[2024]["revenue_growth_5y_avg"] is None
+    assert rows[2025]["revenue_growth"] == pytest.approx(0.2)
+    assert rows[2025]["revenue_growth_5y_avg"] is None
+    assert rows[2026]["revenue_growth_5y_avg"] is None
+    assert rows[2027]["revenue_growth_5y_avg"] == pytest.approx(0.2)
     assert rows[2030]["revenue_growth"] is None
     assert rows[2030]["revenue_growth_5y_avg"] is None
 
@@ -651,6 +655,49 @@ def test_duplicate_report_dates_do_not_create_or_double_count_comparisons() -> N
     assert duplicate_rows["revenue_growth_5y_avg"].to_list() == [None, None, None]
     assert result.tail(1)["revenue_growth"].item() == pytest.approx(0.1)
     assert result.tail(1)["revenue_growth_5y_avg"].item() is None
+
+
+def test_intra_year_stub_resets_contiguous_rolling_compounding() -> None:
+    result = _calculate_growth(
+        _growth_frame(
+            [2016, 2017, 2018, 2019, 2020, 2021, 2021, 2022, 2023, 2024],
+            [
+                100.0,
+                110.0,
+                121.0,
+                133.1,
+                146.41,
+                161.051,
+                177.1561,
+                194.87171,
+                214.358881,
+                235.7947691,
+            ],
+            report_dates=[
+                date(2016, 12, 31),
+                date(2017, 12, 31),
+                date(2018, 12, 31),
+                date(2019, 12, 31),
+                date(2020, 12, 31),
+                date(2021, 6, 30),
+                date(2021, 12, 31),
+                date(2022, 12, 31),
+                date(2023, 12, 31),
+                date(2024, 12, 31),
+            ],
+        )
+    ).sort("report_date")
+    rows = {row["report_date"]: row for row in result.iter_rows(named=True)}
+
+    assert rows[date(2020, 12, 31)]["revenue_growth_5y_avg"] == pytest.approx(0.1)
+    for report_date in (
+        date(2021, 6, 30),
+        date(2021, 12, 31),
+        date(2022, 12, 31),
+        date(2023, 12, 31),
+    ):
+        assert rows[report_date]["revenue_growth_5y_avg"] is None
+    assert rows[date(2024, 12, 31)]["revenue_growth_5y_avg"] == pytest.approx(0.1)
 
 
 def test_growth_supports_52_53_week_years_crossing_calendar_year() -> None:
@@ -698,36 +745,51 @@ def test_growth_rejects_missing_or_non_finite_current_values(current: float | No
     assert result.tail(1)["revenue_growth"].item() is None
 
 
-def test_zero_revenue_factor_yields_minus_100_percent_with_three_valid_changes() -> None:
+def test_zero_revenue_breaks_compounding_until_three_positive_recoveries() -> None:
     result = _calculate_growth(
         _growth_frame(
-            [2019, 2020, 2021, 2022, 2023],
-            [100.0, 110.0, 121.0, 0.0, 133.1],
+            [2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026],
+            [100.0, 110.0, 121.0, 0.0, 133.1, 146.41, 161.051, 177.1561],
         )
     ).sort("report_date")
+    rows = {row["report_date"].year: row for row in result.iter_rows(named=True)}
 
-    zero_year = result.filter(pl.col("report_date").dt.year() == 2022)
-    assert zero_year["revenue_growth"].item() == -1.0
-    assert zero_year["revenue_growth_5y_avg"].item() == -1.0
-    assert result.tail(1)["revenue_growth"].item() is None
-    assert result.tail(1)["revenue_growth_5y_avg"].item() == -1.0
+    assert rows[2022]["revenue_growth"] == -1.0
+    assert rows[2022]["revenue_growth_5y_avg"] is None
+    assert rows[2023]["revenue_growth"] is None
+    for year in (2023, 2024, 2025):
+        assert rows[year]["revenue_growth_5y_avg"] is None
+    assert rows[2026]["revenue_growth_5y_avg"] == pytest.approx(0.1)
 
 
-def test_negative_revenue_has_yoy_but_no_compounding_factor() -> None:
+def test_negative_revenue_has_yoy_but_breaks_compounding() -> None:
     result = _calculate_growth(
         _growth_frame(
-            [2019, 2020, 2021, 2022, 2023],
-            [100.0, 110.0, 121.0, -133.1, 146.41],
+            [2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026],
+            [
+                100.0,
+                110.0,
+                121.0,
+                133.1,
+                -146.41,
+                161.051,
+                177.1561,
+                194.87171,
+                214.358881,
+            ],
         )
     ).sort("report_date")
-    row = result.filter(pl.col("report_date").dt.year() == 2022).row(0, named=True)
+    rows = {row["report_date"].year: row for row in result.iter_rows(named=True)}
 
-    assert row["revenue_growth"] == pytest.approx(-2.1)
-    assert row["revenue_growth_5y_avg"] is None
-    assert result.tail(1)["revenue_growth_5y_avg"].item() is None
+    assert rows[2021]["revenue_growth_5y_avg"] == pytest.approx(0.1)
+    assert rows[2022]["revenue_growth"] == pytest.approx(-2.1)
+    assert rows[2022]["revenue_growth_5y_avg"] is None
+    for year in (2023, 2024, 2025):
+        assert rows[year]["revenue_growth_5y_avg"] is None
+    assert rows[2026]["revenue_growth_5y_avg"] == pytest.approx(0.1)
 
 
-def test_tiny_negative_revenue_factor_is_not_rounded_to_zero_for_compounding() -> None:
+def test_tiny_negative_revenue_factor_has_yoy_but_breaks_compounding() -> None:
     result = _calculate_growth(
         _growth_frame(
             [2018, 2019, 2020, 2021, 2022],
@@ -737,7 +799,7 @@ def test_tiny_negative_revenue_factor_is_not_rounded_to_zero_for_compounding() -
     row = result.tail(1).row(0, named=True)
 
     assert row["revenue_growth"] == -1.0
-    assert row["revenue_growth_5y_avg"] == pytest.approx(9.0)
+    assert row["revenue_growth_5y_avg"] is None
 
 
 def test_income_and_eps_allow_profit_to_loss_but_reject_loss_to_profit_base() -> None:

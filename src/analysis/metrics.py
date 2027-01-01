@@ -4,8 +4,6 @@ Provides fundamental and valuation metrics for portfolio analysis. Currency chec
 scoped to the selected report or TTM window, and fresh annual data can replace stale TTM.
 """
 
-import math
-from datetime import date
 from typing import Any
 
 import polars as pl
@@ -22,14 +20,6 @@ from src.analysis.valuation_baseline import (
 # Calendar years and 52/53-week fiscal years can cross a calendar-year boundary.
 _MIN_ANNUAL_REPORT_GAP_DAYS = 350
 _MAX_ANNUAL_REPORT_GAP_DAYS = 380
-
-
-def _five_years_before(report_date: date) -> date:
-    """Return the rolling-window boundary, including for leap-day report dates."""
-    try:
-        return report_date.replace(year=report_date.year - 5)
-    except ValueError:
-        return report_date.replace(year=report_date.year - 5, day=28)
 
 
 def _currency_status(price_currency: pl.Expr, fundamental_currency: pl.Expr) -> pl.Expr:
@@ -759,12 +749,41 @@ class MetricsEngine:
 
         return df_enriched
 
+    @staticmethod
+    def _rolling_revenue_growth() -> pl.Expr:
+        """Return the longest contiguous 3–5 transition CAGR ending at each row."""
+        revenue = pl.col("revenue").cast(pl.Float64)
+        compoundable = pl.col("_revenue_compoundable")
+        candidates: list[pl.Expr] = []
+        for transitions in (5, 4, 3):
+            contiguous = pl.all_horizontal(
+                [
+                    compoundable.shift(offset).over("ticker").fill_null(False)
+                    for offset in range(transitions)
+                ]
+            )
+            base = revenue.shift(transitions).over("ticker")
+            # Telescoping endpoint logs avoid overflow in the full current/base ratio.
+            log_ratio = revenue.log() - base.log()
+            cagr = (log_ratio / transitions).exp() - 1.0
+            valid = (
+                contiguous
+                & revenue.is_finite()
+                & (revenue > 0)
+                & base.is_finite()
+                & (base > 0)
+                & log_ratio.is_finite()
+                & cagr.is_finite()
+            ).fill_null(False)
+            candidates.append(pl.when(valid).then(cagr).otherwise(pl.lit(None, dtype=pl.Float64)))
+        return pl.coalesce(*candidates, pl.lit(None, dtype=pl.Float64)).cast(pl.Float64)
+
     def calculate_growth_metrics(
         self,
         df_fundamentals: pl.DataFrame,
         metric_columns: list[str],
     ) -> pl.DataFrame:
-        """Calculate validated YoY rates and trailing geometric annual revenue growth."""
+        """Calculate validated YoY rates and contiguous trailing revenue CAGR."""
         df_sorted = self._ensure_schema(
             df_fundamentals, ["ticker", "report_date", "currency", *metric_columns]
         ).sort(["ticker", "report_date"], nulls_last=True)
@@ -790,7 +809,7 @@ class MetricsEngine:
             & (current_currency.str.strip_chars() != "")
             & (prior_currency.str.strip_chars() != "")
         )
-        growth_cols = []
+        growth_cols: list[pl.Expr] = []
         for column in metric_columns:
             current = pl.col(column).cast(pl.Float64)
             prior = current.shift(1).over("ticker")
@@ -808,47 +827,20 @@ class MetricsEngine:
             validated_factor = pl.when(valid).then(factor).otherwise(None).cast(pl.Float64)
             growth_cols.append((validated_factor - 1).alias(f"{column}_growth"))
             if column == "revenue":
-                # Preserve the ratio itself: 1 + rounded growth can turn a negative factor into 0.
-                growth_cols.append(validated_factor.alias("_revenue_factor"))
+                compoundable = (
+                    valid_period
+                    & valid_currency
+                    & current.is_finite()
+                    & (current > 0)
+                    & prior.is_finite()
+                    & (prior > 0)
+                ).fill_null(False)
+                growth_cols.append(compoundable.alias("_revenue_compoundable"))
         df_sorted = df_sorted.with_columns(growth_cols)
 
         if "revenue" not in metric_columns:
             return df_sorted.drop("_report_date_count")
 
-        averages: list[float | None] = []
-        history: list[tuple[date, float]] = []
-        current_ticker: str | None = None
-        for row in df_sorted.iter_rows(named=True):
-            if row["ticker"] != current_ticker:
-                current_ticker = row["ticker"]
-                history = []
-            report_date = row["report_date"]
-            if report_date is not None:
-                window_start = _five_years_before(report_date)
-                while history and history[0][0] <= window_start:
-                    history.pop(0)
-            factor = row["_revenue_factor"]
-            if (
-                report_date is not None
-                and factor is not None
-                and math.isfinite(factor)
-                and factor >= 0
-            ):
-                history.append((report_date, factor))
-                if len(history) > 5:
-                    history.pop(0)
-            average = None
-            if report_date is not None and row["_report_date_count"] == 1 and len(history) >= 3:
-                factors = [factor for _, factor in history]
-                average = (
-                    -1.0
-                    if 0.0 in factors
-                    else math.expm1(
-                        math.fsum(math.log(factor) for factor in factors) / len(factors)
-                    )
-                )
-            averages.append(average)
-
         return df_sorted.with_columns(
-            pl.Series("revenue_growth_5y_avg", averages, dtype=pl.Float64)
-        ).drop("_report_date_count", "_revenue_factor")
+            self._rolling_revenue_growth().alias("revenue_growth_5y_avg")
+        ).drop("_report_date_count", "_revenue_compoundable")

@@ -67,7 +67,7 @@ def test_multi_ticker_context_filters_categories_and_caps_annual_history() -> No
         ("TWO", "2025-12-31", 0.125, 0.075),
     ]
     assert (
-        "3–5 valid annual revenue changes"
+        "3–5 contiguous valid positive-revenue annual changes"
         in fundamentals["metric_descriptions"]["revenue_growth_5y_avg"]
     )
     timing = context["timing"]
