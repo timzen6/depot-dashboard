@@ -125,6 +125,11 @@ def display_relevant_data(
         with sub_col_2:
             st.metric("Current Revenue Growth", _format_percent(current_data.revenue_growth))
             st.metric(
+                "5Y Avg Revenue Growth",
+                _format_percent(current_data.revenue_growth_5y_avg),
+                help="Geometric mean of 3–5 valid annual revenue changes.",
+            )
+            st.metric(
                 "Mean Cash Conversion",
                 _format_percent(current_data.mean_cash_conversion_ratio),
             )

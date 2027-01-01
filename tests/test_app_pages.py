@@ -810,6 +810,7 @@ def test_reverse_dcf_negative_defaults_are_clamped(mock_app_data: AppHarness) ->
     mock_app_data.data.fundamentals = mock_app_data.data.fundamentals.with_columns(
         pl.lit(-0.20).alias("net_profit_margin"),
         pl.lit(-0.20).alias("revenue_growth"),
+        pl.lit(None, dtype=pl.Float64).alias("revenue_growth_5y_avg"),
         pl.lit(-0.20).alias("cash_conversion_ratio"),
     )
 
@@ -819,6 +820,7 @@ def test_reverse_dcf_negative_defaults_are_clamped(mock_app_data: AppHarness) ->
     assert slider_values["Profit Margin (constant from Year 5)"] == 0.0
     assert slider_values["Projected Revenue Growth Rate in 5 Years"] == 0.0
     assert slider_values["Constant Cash Conversion (Years 1–10)"] == 0.0
+    assert metric_value(at, "5Y Avg Revenue Growth") == "N/A"
 
 
 def test_reverse_dcf_invalid_model_median_renders_na(
@@ -915,12 +917,19 @@ def test_reverse_dcf_metric_definitions_are_collapsed(
 
 def test_reverse_dcf_context_chart_tabs_render(mock_app_data: AppHarness) -> None:
     use_single_holding(mock_app_data)
+    mock_app_data.data.fundamentals = mock_app_data.data.fundamentals.with_columns(
+        pl.lit(0.20).alias("revenue_growth_5y_avg")
+    )
 
     at = run_page("pages/06_Reverse_DCF_Simulation.py", selected_stock="TEST")
 
     tabs = {tab.label: tab for tab in at.tabs}
     assert {"Margin & Growth", "Cash Conversion", "P/E & FCF Yield"}.issubset(tabs)
-    assert len(tabs["Margin & Growth"].get("plotly_chart")) == 1
+    (margin_chart,) = tabs["Margin & Growth"].get("plotly_chart")
+    assert "5Y Avg Revenue Growth" in margin_chart.proto.spec
+    assert metric_value(at, "5Y Avg Revenue Growth") == "20.0%"
+    for prefix in ("single_TEST", "scenario_a_TEST", "scenario_b_TEST"):
+        assert at.slider(key=f"{prefix}_growth_5y").value == 10.0
     assert len(tabs["Cash Conversion"].get("plotly_chart")) == 1
     assert len(tabs["P/E & FCF Yield"].get("plotly_chart")) == 2
 
