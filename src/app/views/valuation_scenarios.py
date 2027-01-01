@@ -158,6 +158,11 @@ def render_valuation_scenarios(
     surface: ScenarioSurface,
 ) -> None:
     """Render independent scenario cards without rerunning the containing page."""
+    st.caption(
+        "Compare broker-ready EUR limits implied by a target price, P/E, or FCF yield. "
+        "Fundamentals stay fixed at the snapshot below; this is a scenario conversion, "
+        "not a fair-value forecast."
+    )
     _render_snapshot_strip(snapshot)
     modes = _available_modes(snapshot)
     if not modes:
@@ -171,12 +176,13 @@ def render_valuation_scenarios(
         st.info(f"Valuation scenarios unavailable: {reason}")
         return
 
-    add_third = st.toggle(
-        "Add a third scenario",
-        value=False,
-        key=f"val_scen_{surface}_{snapshot.ticker}_add_third",
+    scenario_count = st.pills(
+        "Number of scenarios",
+        options=[1, 2, 3],
+        default=1,
+        key=f"val_scen_{surface}_{snapshot.ticker}_count",
     )
-    columns = st.columns(3 if add_third else 2)
+    columns = st.columns(scenario_count or 1)
     for slot, column in enumerate(columns):
         with column:
             _render_scenario_card(snapshot, surface, slot, modes)
