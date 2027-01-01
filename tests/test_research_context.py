@@ -34,6 +34,7 @@ def test_multi_ticker_context_filters_categories_and_caps_annual_history() -> No
                 "date": date(year, 12, 30) if year != 2025 else date(year, 12, 31),
                 "period_type": "annual",
                 "revenue_growth": float("inf") if year == 2024 else 0.125,
+                "revenue_growth_5y_avg": None if year == 2024 else 0.075,
             }
             for ticker in ("ONE", "OMIT", "TWO")
             for year in (2025, 2023, 2024)
@@ -51,12 +52,24 @@ def test_multi_ticker_context_filters_categories_and_caps_annual_history() -> No
     json.dumps(context, allow_nan=False)
     fundamentals = context["fundamentals"]
     rows = [dict(zip(fundamentals["columns"], row, strict=True)) for row in fundamentals["data"]]
-    assert [(row["ticker"], row["report_date"], row["revenue_growth"]) for row in rows] == [
-        ("ONE", "2024-12-31", None),
-        ("ONE", "2025-12-31", 0.125),
-        ("TWO", "2024-12-31", None),
-        ("TWO", "2025-12-31", 0.125),
+    assert [
+        (
+            row["ticker"],
+            row["report_date"],
+            row["revenue_growth"],
+            row["revenue_growth_5y_avg"],
+        )
+        for row in rows
+    ] == [
+        ("ONE", "2024-12-31", None, None),
+        ("ONE", "2025-12-31", 0.125, 0.075),
+        ("TWO", "2024-12-31", None, None),
+        ("TWO", "2025-12-31", 0.125, 0.075),
     ]
+    assert (
+        "3–5 contiguous valid positive-revenue annual changes"
+        in fundamentals["metric_descriptions"]["revenue_growth_5y_avg"]
+    )
     timing = context["timing"]
     one, two = [dict(zip(timing["columns"], row, strict=True)) for row in timing["data"]]
     assert (one["ticker"], two["ticker"]) == ("ONE", "TWO")

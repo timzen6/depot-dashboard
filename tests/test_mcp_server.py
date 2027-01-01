@@ -98,6 +98,7 @@ def _snapshot() -> ResearchSnapshot:
                 "diluted_average_shares": 100.0,
                 "net_profit_margin": 0.10,
                 "revenue_growth": 0.05,
+                "revenue_growth_5y_avg": 0.04,
                 "diluted_eps": revenue * 0.10 / 100.0,
                 "cash_conversion_ratio": 0.90,
             }
@@ -165,6 +166,7 @@ def test_two_step_named_bear_base_bull_reverse_dcf(client: None) -> None:
     baseline = server.get_dcf_baseline("TWO")
     assert baseline["ticker"] == "TWO"
     assert baseline["base_year_date"] == "2026-12-31"
+    assert baseline["revenue_growth_5y_avg"] == 0.04
     assert len(baseline["annual_history"]) == 5
     assert baseline["current_price_eur"] == pytest.approx(baseline["current_price"] / 1.25)
     assert {"current_pe", "model_p50", "sector_pe"} <= set(baseline)

@@ -17,6 +17,7 @@ def prepare_annual_charts(
             fundamental_report_date(fundamentals).alias("date"),
             "net_profit_margin",
             "revenue_growth",
+            "revenue_growth_5y_avg",
             "cash_conversion_ratio",
         )
         .drop_nulls("date")
@@ -26,6 +27,7 @@ def prepare_annual_charts(
             "date",
             pl.col("net_profit_margin").alias("Net Profit Margin"),
             pl.col("revenue_growth").alias("Revenue Growth"),
+            pl.col("revenue_growth_5y_avg").alias("5Y Avg Revenue Growth"),
         )
         .unpivot(index="date", variable_name="metric", value_name="value")
         .filter(pl.col("value").is_finite())

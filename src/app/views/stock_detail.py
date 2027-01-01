@@ -1202,23 +1202,29 @@ def render_growth_data(stock_data: StockData) -> None:
     """Render growth metrics over time."""
     ticker = stock_data.ticker
     df_fund = stock_data.fundamentals
-    currency = df_fund.select(pl.first("currency")).item()
-    symbol = CURRENCY_SYMBOLS.get(currency, currency)
     if df_fund.is_empty():
         st.warning(f"No fundamental data available for {ticker}")
         return
+    currency = df_fund.select(pl.first("currency")).item()
+    symbol = CURRENCY_SYMBOLS.get(currency, currency)
 
     st.subheader("🚀 Growth Metrics")
     col1, col2 = st.columns([1, 4])
     with col1:
         latest_fund = df_fund.tail(1)
-        st.metric(
-            "Latest Revenue Growth",
-            f"{latest_fund.select('revenue_growth').item() * 100:.2f}%",
-        )
-        st.metric(
-            "Latest Net Income Growth",
-            f"{latest_fund.select('net_income_growth').item() * 100:.2f}%",
+
+        def growth_metric(label: str, column: str, help_text: str | None = None) -> None:
+            value = latest_fund.select(column).item() if column in latest_fund.columns else None
+            display = f"{value * 100:.2f}%" if value is not None and math.isfinite(value) else "N/A"
+            st.metric(label, display, help=help_text)
+
+        growth_metric("Latest Revenue Growth", "revenue_growth")
+        growth_metric("Latest Net Income Growth", "net_income_growth")
+        growth_metric(
+            "5Y Avg Revenue Growth",
+            "revenue_growth_5y_avg",
+            "Geometric mean of 3–5 contiguous valid positive-revenue annual changes "
+            "ending at the latest report.",
         )
     with col2:
         tab1, tab2 = st.tabs(["Growth Metrics", "Total Revenue & Net Income"])
@@ -1227,23 +1233,29 @@ def render_growth_data(stock_data: StockData) -> None:
                 df_fund.filter(
                     pl.col("revenue_growth").is_not_null()
                     | pl.col("net_income_growth").is_not_null()
+                    | pl.col("revenue_growth_5y_avg").is_not_null()
                 ),
                 {
                     "revenue_growth": "Revenue Growth",
                     "net_income_growth": "Net Income Growth",
+                    "revenue_growth_5y_avg": "5Y Avg Revenue Growth",
                 },
                 scale=100,
             )
-            fig_growth = _grouped_metric_bar(
-                df_growth,
-                title=f"{ticker} Growth Metrics Over Time",
-                labels={"value": "Growth (%)", "date": "Date"},
-                color_map={
-                    "Revenue Growth": COLOR_SCALE_CONTRAST[0],
-                    "Net Income Growth": COLOR_SCALE_CONTRAST[1],
-                },
-            )
-            st.plotly_chart(fig_growth, use_container_width=True)
+            if df_growth.is_empty():
+                st.info("Growth data not available")
+            else:
+                fig_growth = _grouped_metric_bar(
+                    df_growth,
+                    title=f"{ticker} Growth Metrics Over Time",
+                    labels={"value": "Growth (%)", "date": "Date"},
+                    color_map={
+                        "Revenue Growth": COLOR_SCALE_CONTRAST[0],
+                        "Net Income Growth": COLOR_SCALE_CONTRAST[1],
+                        "5Y Avg Revenue Growth": COLOR_SCALE_CONTRAST[2],
+                    },
+                )
+                st.plotly_chart(fig_growth, use_container_width=True)
         with tab2:
             df_revenue_income = _project_metric_history(
                 df_fund.filter(

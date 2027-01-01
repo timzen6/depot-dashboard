@@ -22,7 +22,12 @@ from src.app.views.tables import valuation_status_style
 from src.config.landing_page import LandingPageConfig
 from src.config.models import Position
 from src.research import dcf as dcf_logic
-from tests.app_harness import AppHarness, app_harness_fixture, mock_app_data_fixture  # noqa: F401
+from tests.app_harness import (  # noqa: F401
+    SCREENER_COLUMNS,
+    AppHarness,
+    app_harness_fixture,
+    mock_app_data_fixture,
+)
 
 ROOT = Path(__file__).parents[1]
 APP_DIR = ROOT / "src" / "app"
@@ -450,6 +455,7 @@ def test_asset_detail_negative_missing_metrics_and_native_prices(
     headers = {subheader.value for subheader in at.subheader}
     metrics = {metric.label: metric.value for metric in at.metric}
     assert metrics["Model Median P/E"] == "20.0x"
+    assert metrics["5Y Avg Revenue Growth"] == "10.00%"
     assert "Market Cap (EUR)" in metrics
     assert "Current Fair Value" not in metrics
     assert {
@@ -497,19 +503,9 @@ def test_screener_sector_filter_and_clear(mock_app_data: AppHarness) -> None:
     assert stats_table["fcf_yield"].tolist() == [5.0]
     assert stats_table["roce"].tolist() == [15.0]
     assert stats_table["ebit_margin"].tolist() == [20.0]
-    assert stats_table["revenue_growth"].tolist() == [10.0]
-    assert stats_table.columns.tolist() == [
-        "name",
-        "close",
-        "pe_ratio",
-        "median_pe",
-        "forward_pe",
-        "fcf_yield",
-        "roce",
-        "ebit_margin",
-        "revenue_growth",
-        "valuation_badge",
-    ]
+    assert stats_table["revenue_growth_5y_avg"].tolist() == [10.0]
+    assert "revenue_growth" not in stats_table.columns
+    assert stats_table.columns.tolist() == SCREENER_COLUMNS
     assert "tactical_badge" not in stats_table.columns
     assert not any("close_30d" in element.value.columns for element in at.dataframe)
     assert any("Five empirical bands" in caption.value for caption in at.caption)
@@ -537,7 +533,8 @@ def test_screener_legend_explains_overview_then_optional_details(
         "model-only historical P50",
         "💰 Fwd P/E",
         "💎 ROCE / 💎 EBIT %",
-        "🚀 Growth",
+        "🚀 5Y Avg Growth",
+        "Revenue Growth (YoY)",
         "(P35, P65] no fill",
         "💎 Deep Pullback (<10%)",
         "🔥 Overextended (≥90%)",
@@ -559,6 +556,11 @@ def test_screener_selected_details_follow_tickers_across_filter_changes(
 ) -> None:
     at = run_page("pages/03_Stock_Screener.py")
     comparison = at.dataframe[1]
+    assert comparison.value.columns.tolist() == [
+        *SCREENER_COLUMNS[:2],
+        "close_fx_reason",
+        *SCREENER_COLUMNS[2:],
+    ]
     assert "tactical_badge" not in comparison.value.columns
     chosen_row = comparison.value["name"].tolist().index("Negative Metrics Corp")
     select_dataframe_rows(at, comparison, [chosen_row])
@@ -568,17 +570,24 @@ def test_screener_selected_details_follow_tickers_across_filter_changes(
         "ticker",
         "market_cap_EUR",
         "tactical_badge",
+        "revenue_growth",
         "total_payout_ratio",
         "cash_conversion_ratio",
         "net_debt_to_ebit",
         "close_30d",
     ]
     assert details["ticker"].tolist() == ["Z_NEGATIVE"]
+    assert pd.isna(details["revenue_growth"].item())
     assert pd.isna(details["market_cap_EUR"].item())
     assert details["tactical_badge"].notna().all()
     assert len(details["close_30d"].iloc[0]) == 30
     assert pd.isna(details["close_30d"].iloc[0]).all()
     assert len(at.get("plotly_chart")) >= 4
+
+    mock_app_data.data.metadata = mock_app_data.data.metadata.reverse()
+    at.run()
+    assert_clean(at)
+    assert at.dataframe[2].value["ticker"].tolist() == ["Z_NEGATIVE"]
 
     at.multiselect(key="sector_filter").set_value(["Healthcare"]).run()
     assert_clean(at)
@@ -801,6 +810,7 @@ def test_reverse_dcf_negative_defaults_are_clamped(mock_app_data: AppHarness) ->
     mock_app_data.data.fundamentals = mock_app_data.data.fundamentals.with_columns(
         pl.lit(-0.20).alias("net_profit_margin"),
         pl.lit(-0.20).alias("revenue_growth"),
+        pl.lit(None, dtype=pl.Float64).alias("revenue_growth_5y_avg"),
         pl.lit(-0.20).alias("cash_conversion_ratio"),
     )
 
@@ -810,6 +820,7 @@ def test_reverse_dcf_negative_defaults_are_clamped(mock_app_data: AppHarness) ->
     assert slider_values["Profit Margin (constant from Year 5)"] == 0.0
     assert slider_values["Projected Revenue Growth Rate in 5 Years"] == 0.0
     assert slider_values["Constant Cash Conversion (Years 1–10)"] == 0.0
+    assert metric_value(at, "5Y Avg Revenue Growth") == "N/A"
 
 
 def test_reverse_dcf_invalid_model_median_renders_na(
@@ -906,12 +917,19 @@ def test_reverse_dcf_metric_definitions_are_collapsed(
 
 def test_reverse_dcf_context_chart_tabs_render(mock_app_data: AppHarness) -> None:
     use_single_holding(mock_app_data)
+    mock_app_data.data.fundamentals = mock_app_data.data.fundamentals.with_columns(
+        pl.lit(0.20).alias("revenue_growth_5y_avg")
+    )
 
     at = run_page("pages/06_Reverse_DCF_Simulation.py", selected_stock="TEST")
 
     tabs = {tab.label: tab for tab in at.tabs}
     assert {"Margin & Growth", "Cash Conversion", "P/E & FCF Yield"}.issubset(tabs)
-    assert len(tabs["Margin & Growth"].get("plotly_chart")) == 1
+    (margin_chart,) = tabs["Margin & Growth"].get("plotly_chart")
+    assert "5Y Avg Revenue Growth" in margin_chart.proto.spec
+    assert metric_value(at, "5Y Avg Revenue Growth") == "20.0%"
+    for prefix in ("single_TEST", "scenario_a_TEST", "scenario_b_TEST"):
+        assert at.slider(key=f"{prefix}_growth_5y").value == 10.0
     assert len(tabs["Cash Conversion"].get("plotly_chart")) == 1
     assert len(tabs["P/E & FCF Yield"].get("plotly_chart")) == 2
 

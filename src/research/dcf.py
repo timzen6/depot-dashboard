@@ -71,6 +71,7 @@ class DcfBaseline:
     diluted_average_shares: float | None
     profit_margin: float
     revenue_growth: float | None
+    revenue_growth_5y_avg: float | None
     mean_revenue_growth: float | None
     cash_conversion_ratio: float | None
     mean_cash_conversion_ratio: float | None
@@ -266,7 +267,8 @@ def get_dcf_baseline(dataset: MarketDataset, fx_engine: FXEngine, ticker: str) -
         free_cash_flow=_finite(latest_fundamentals["free_cash_flow"]),
         diluted_average_shares=_finite(latest_fundamentals["diluted_average_shares"]),
         profit_margin=margin,
-        revenue_growth=latest_fundamentals["revenue_growth"],
+        revenue_growth=_finite(latest_fundamentals["revenue_growth"]),
+        revenue_growth_5y_avg=_finite(latest_fundamentals["revenue_growth_5y_avg"]),
         mean_revenue_growth=_finite(means["revenue_growth"]),
         earnings_per_share=_finite(latest_fundamentals["diluted_eps"]),
         current_price=current_price,

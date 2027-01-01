@@ -71,6 +71,11 @@ METRIC_DESCRIPTIONS = {
             "Total shareholder payout (dividends + buybacks) as a fraction of Free Cash Flow. "
             ">1.0 means returning more cash than FCF generated. Null when FCF <= 0."
         ),
+        "revenue_growth_5y_avg": (
+            "Geometric annual growth over the longest chain of 3–5 contiguous valid "
+            "positive-revenue annual changes ending at the latest report, as a decimal ratio. "
+            "Null when fewer than three consecutive changes are available."
+        ),
     },
     "sources": {
         "ttm_vs_annual": (
@@ -242,6 +247,7 @@ class _ContextBuilder:
                         "cash_conversion_ratio",
                         "total_payout_ratio",
                         "revenue_growth",
+                        "revenue_growth_5y_avg",
                         "net_income_growth",
                     ),
                     pl.Float64(),

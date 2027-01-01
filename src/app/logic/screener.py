@@ -135,6 +135,7 @@ def latest_screener_fundamentals(fundamentals: pl.DataFrame) -> pl.DataFrame:
         "roce",
         "ebit_margin",
         "revenue_growth",
+        "revenue_growth_5y_avg",
         "total_payout_ratio",
         "cash_conversion_ratio",
         "net_debt_to_ebit",

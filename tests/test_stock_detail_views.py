@@ -35,6 +35,7 @@ def _fundamentals() -> pl.DataFrame:
             "intangible_assets": 30.0,
             "total_assets": 1_000.0,
             "revenue_growth": 0.10,
+            "revenue_growth_5y_avg": None,
             "net_income_growth": 0.08,
             "net_debt": 50.0,
             "net_debt_to_ebit": 0.25,
@@ -61,6 +62,7 @@ def _fundamentals() -> pl.DataFrame:
             "intangible_assets": 35.0,
             "total_assets": 1_100.0,
             "revenue_growth": None,
+            "revenue_growth_5y_avg": 0.07,
             "net_income_growth": 0.09,
             "net_debt": None,
             "net_debt_to_ebit": 0.30,
@@ -87,6 +89,7 @@ def _fundamentals() -> pl.DataFrame:
             "intangible_assets": 40.0,
             "total_assets": 1_200.0,
             "revenue_growth": 0.12,
+            "revenue_growth_5y_avg": None,
             "net_income_growth": 0.13,
             "net_debt": 60.0,
             "net_debt_to_ebit": 0.35,
@@ -218,10 +221,21 @@ def test_growth_charts_preserve_projection_scale_labels_and_nulls(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     figures, tab_labels = _capture_charts(monkeypatch)
+    metrics: dict[str, tuple[str, str | None]] = {}
 
+    def capture_metric(label: str, value: str, **kwargs: Any) -> None:
+        metrics[label] = (value, kwargs.get("help"))
+
+    monkeypatch.setattr(stock_detail.st, "metric", capture_metric)
     stock_detail.render_growth_data(_stock_data(_fundamentals()))
 
     assert tab_labels == [["Growth Metrics", "Total Revenue & Net Income"]]
+    assert metrics["Latest Revenue Growth"][0] == "12.00%"
+    assert metrics["Latest Net Income Growth"][0] == "13.00%"
+    assert metrics["5Y Avg Revenue Growth"][0] == "N/A"
+    assert "3–5 contiguous valid positive-revenue annual changes" in (
+        metrics["5Y Avg Revenue Growth"][1] or ""
+    )
     growth, revenue_income = figures
     assert growth.layout.barmode == "group"
     growth_traces = {trace.name: trace for trace in growth.data}
@@ -230,6 +244,12 @@ def test_growth_charts_preserve_projection_scale_labels_and_nulls(
     assert math.isnan(revenue_growth[1])
     assert revenue_growth[2] == 12.0
     assert list(growth_traces["Net Income Growth"].y) == pytest.approx([8.0, 9.0, 13.0])
+    average_growth = list(growth_traces["5Y Avg Revenue Growth"].y)
+    assert math.isnan(average_growth[0])
+    assert average_growth[1] == pytest.approx(7.0)
+    assert math.isnan(average_growth[2])
+    average_trace = growth_traces["5Y Avg Revenue Growth"]
+    assert average_trace.marker.color == stock_detail.COLOR_SCALE_CONTRAST[2]
     assert growth_traces["Revenue Growth"].hovertemplate.startswith(
         "metric=Revenue Growth<br>Date="
     )

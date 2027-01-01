@@ -17,6 +17,10 @@ from src.analysis.valuation_baseline import (
     MAX_TTM_FUNDAMENTAL_AGE_DAYS,
 )
 
+# Calendar years and 52/53-week fiscal years can cross a calendar-year boundary.
+_MIN_ANNUAL_REPORT_GAP_DAYS = 350
+_MAX_ANNUAL_REPORT_GAP_DAYS = 380
+
 
 def _currency_status(price_currency: pl.Expr, fundamental_currency: pl.Expr) -> pl.Expr:
     return (
@@ -70,7 +74,7 @@ class MetricsEngine:
                 else:
                     dtype = pl.Float64
 
-                exprs.append(pl.lit(None).cast(dtype).alias(c))
+                exprs.append(pl.repeat(None, pl.len(), dtype=dtype).alias(c))
 
             df_to_check = df_to_check.with_columns(exprs)
 
@@ -745,23 +749,98 @@ class MetricsEngine:
 
         return df_enriched
 
+    @staticmethod
+    def _rolling_revenue_growth() -> pl.Expr:
+        """Return the longest contiguous 3–5 transition CAGR ending at each row."""
+        revenue = pl.col("revenue").cast(pl.Float64)
+        compoundable = pl.col("_revenue_compoundable")
+        candidates: list[pl.Expr] = []
+        for transitions in (5, 4, 3):
+            contiguous = pl.all_horizontal(
+                [
+                    compoundable.shift(offset).over("ticker").fill_null(False)
+                    for offset in range(transitions)
+                ]
+            )
+            base = revenue.shift(transitions).over("ticker")
+            # Telescoping endpoint logs avoid overflow in the full current/base ratio.
+            log_ratio = revenue.log() - base.log()
+            cagr = (log_ratio / transitions).exp() - 1.0
+            valid = (
+                contiguous
+                & revenue.is_finite()
+                & (revenue > 0)
+                & base.is_finite()
+                & (base > 0)
+                & log_ratio.is_finite()
+                & cagr.is_finite()
+            ).fill_null(False)
+            candidates.append(pl.when(valid).then(cagr).otherwise(pl.lit(None, dtype=pl.Float64)))
+        return pl.coalesce(*candidates, pl.lit(None, dtype=pl.Float64)).cast(pl.Float64)
+
     def calculate_growth_metrics(
         self,
         df_fundamentals: pl.DataFrame,
         metric_columns: list[str],
-        period: int = 1,
     ) -> pl.DataFrame:
-        """Calculate period-over-period growth rates for specified metrics.
+        """Calculate validated YoY rates and contiguous trailing revenue CAGR."""
+        df_sorted = self._ensure_schema(
+            df_fundamentals, ["ticker", "report_date", "currency", *metric_columns]
+        ).sort(["ticker", "report_date"], nulls_last=True)
+        df_sorted = df_sorted.with_columns(
+            pl.col("currency").cast(pl.String),
+            pl.len().over(["ticker", "report_date"]).alias("_report_date_count"),
+        )
 
-        Computes g(i) = v(i) / v(i-period) for each ticker separately.
-        Sorts data by ticker and date to ensure correct temporal ordering.
-        """
-        # Sort by ticker and date to ensure shift operates on correct temporal order
-        df_sorted = df_fundamentals.sort(["ticker", "report_date"])
+        current_date = pl.col("report_date")
+        prior_date = current_date.shift(1).over("ticker")
+        report_gap = (current_date - prior_date).dt.total_days()
+        current_currency = pl.col("currency")
+        prior_currency = current_currency.shift(1).over("ticker")
+        valid_period = (
+            report_gap.is_between(_MIN_ANNUAL_REPORT_GAP_DAYS, _MAX_ANNUAL_REPORT_GAP_DAYS)
+            & (pl.col("_report_date_count") == 1)
+            & (pl.col("_report_date_count").shift(1).over("ticker") == 1)
+        )
+        valid_currency = (
+            current_currency.is_not_null()
+            & prior_currency.is_not_null()
+            & (current_currency == prior_currency)
+            & (current_currency.str.strip_chars() != "")
+            & (prior_currency.str.strip_chars() != "")
+        )
+        growth_cols: list[pl.Expr] = []
+        for column in metric_columns:
+            current = pl.col(column).cast(pl.Float64)
+            prior = current.shift(1).over("ticker")
+            factor = current / prior
+            growth = factor - 1
+            valid = (
+                valid_period
+                & valid_currency
+                & current.is_finite()
+                & prior.is_finite()
+                & (prior > 0)
+                & factor.is_finite()
+                & growth.is_finite()
+            ).fill_null(False)
+            validated_factor = pl.when(valid).then(factor).otherwise(None).cast(pl.Float64)
+            growth_cols.append((validated_factor - 1).alias(f"{column}_growth"))
+            if column == "revenue":
+                compoundable = (
+                    valid_period
+                    & valid_currency
+                    & current.is_finite()
+                    & (current > 0)
+                    & prior.is_finite()
+                    & (prior > 0)
+                ).fill_null(False)
+                growth_cols.append(compoundable.alias("_revenue_compoundable"))
+        df_sorted = df_sorted.with_columns(growth_cols)
 
-        growth_cols = [
-            (((pl.col(c) / pl.col(c).shift(period)) - 1).over("ticker")).alias(f"{c}_growth")
-            for c in metric_columns
-        ]
+        if "revenue" not in metric_columns:
+            return df_sorted.drop("_report_date_count")
 
-        return df_sorted.with_columns(growth_cols)
+        return df_sorted.with_columns(
+            self._rolling_revenue_growth().alias("revenue_growth_5y_avg")
+        ).drop("_report_date_count", "_revenue_compoundable")
