@@ -6,7 +6,7 @@ Pure visualization functions using Plotly for interactive charts.
 import math
 from dataclasses import dataclass
 from datetime import date
-from typing import Any
+from typing import Any, cast
 
 import plotly.express as px
 import plotly.graph_objects as go
@@ -544,6 +544,24 @@ def render_fcf_yield_chart(
         )
 
 
+def _positive_value_status(
+    df: pl.DataFrame, value_column: str, reason_column: str | None
+) -> tuple[bool, str | None]:
+    has_positive = (
+        value_column in df.columns
+        and not df.filter(pl.col(value_column).is_finite() & (pl.col(value_column) > 0)).is_empty()
+    )
+    reason = cast(
+        "str | None",
+        (
+            df.get_column(reason_column).drop_nulls().first()
+            if reason_column is not None and reason_column in df.columns
+            else None
+        ),
+    )
+    return has_positive, reason
+
+
 def render_price_chart(
     df_price: pl.DataFrame,
     ticker: str,
@@ -585,17 +603,8 @@ def render_price_chart(
     if start_date:
         df_price = df_price.filter(pl.col("date") >= start_date)
     if use_euro:
-        valid_eur = df_price.filter(
-            pl.col("close_EUR").is_not_null()
-            & pl.col("close_EUR").is_finite()
-            & (pl.col("close_EUR") > 0)
-        )
-        if valid_eur.is_empty():
-            reason = (
-                df_price.select(pl.col("close_EUR_reason").drop_nulls().first()).item()
-                if not df_price.is_empty()
-                else None
-            )
+        has_positive, reason = _positive_value_status(df_price, close_column, "close_EUR_reason")
+        if not has_positive:
             message = f"No valid EUR price data available for {ticker} in the selected date range"
             st.info(f"{message}: {reason}" if reason else f"{message}.")
             return
@@ -697,21 +706,12 @@ def render_market_cap_chart(
         "Estimate: close × point-in-time diluted shares. Missing share counts, prices, "
         "or FX rates older than 14 calendar days remain gaps."
     )
-    valid = (
-        df_price.filter(
-            pl.col(value_column).is_not_null()
-            & pl.col(value_column).is_finite()
-            & (pl.col(value_column) > 0)
-        )
-        if value_column in df_price.columns
-        else pl.DataFrame()
+    has_positive, reason = _positive_value_status(
+        df_price,
+        value_column,
+        "market_cap_EUR_reason" if use_euro else None,
     )
-    if valid.is_empty():
-        reason = (
-            df_price.select(pl.col("market_cap_EUR_reason").drop_nulls().first()).item()
-            if use_euro and "market_cap_EUR_reason" in df_price.columns and not df_price.is_empty()
-            else None
-        )
+    if not has_positive:
         st.info(
             "No valid market cap data in the selected window." + (f" {reason}" if reason else "")
         )
@@ -743,10 +743,8 @@ def render_market_cap_chart(
         use_container_width=True,
         key=f"{ticker}_market_cap_{currency}",
     )
-    if use_euro and "market_cap_EUR_reason" in df_price.columns:
-        reason = df_price.select(pl.col("market_cap_EUR_reason").drop_nulls().first()).item()
-        if reason:
-            st.caption(f"EUR conversion gaps: {reason}")
+    if reason:
+        st.caption(f"EUR conversion gaps: {reason}")
 
 
 def render_quality_chart(df_fund: pl.DataFrame) -> None:

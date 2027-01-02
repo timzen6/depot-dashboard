@@ -21,7 +21,7 @@ from src.app.views.tables import (
 from src.app.views.valuation_scenarios import render_valuation_scenarios
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable
 
     from src.app.logic.startpage import (
         AnchorPrefix,
@@ -254,7 +254,7 @@ def _render_selected_watchlist_details(
 @st.fragment()
 def render_stocks_to_watch_table(
     watchlist: StartpageWatchlistData,
-    valuation_snapshots: Mapping[str, ValuationSnapshot],
+    get_snapshot: Callable[[str], ValuationSnapshot],
 ) -> None:
     if watchlist.table.is_empty():
         key_to_selected_tickers(_WATCHLIST_KEY, [])
@@ -327,7 +327,7 @@ def render_stocks_to_watch_table(
         _render_selected_watchlist_details(
             watchlist,
             df_with_icons.filter(pl.col("ticker") == selected_ticker).row(0, named=True),
-            valuation_snapshots[selected_ticker],
+            get_snapshot(selected_ticker),
         )
     else:
         st.caption(

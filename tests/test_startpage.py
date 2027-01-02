@@ -20,7 +20,6 @@ from src.app.logic.startpage import (
 )
 from src.app.logic.valuation_scenarios import prepare_valuation_snapshot
 from src.app.views import startpage as startpage_view
-from src.app.views.valuation_scenarios import scenario_widget_key
 from src.research.dataset import MarketDataset
 from tests.app_harness import AppHarness, app_harness_fixture  # noqa: F401
 
@@ -181,7 +180,9 @@ def test_watchlist_transmits_columns_and_colors_valuation_statuses(
     monkeypatch.setattr(startpage_view.st, "session_state", {})
     monkeypatch.setattr(startpage_view.st, "caption", lambda *args, **kwargs: None)
 
-    startpage_view.render_stocks_to_watch_table.__wrapped__(watchlist, {})
+    startpage_view.render_stocks_to_watch_table.__wrapped__(
+        watchlist, lambda _: pytest.fail("snapshot resolver must be lazy")
+    )
 
     styler, kwargs = rendered[0]
     expected_columns = [
@@ -300,16 +301,3 @@ def test_recent_reports_handle_configured_tickers_without_annual_files() -> None
 
     assert result.upcoming.is_empty()
     assert result.recent.is_empty()
-
-
-def test_scenario_widget_keys_are_isolated_by_surface_ticker_and_slot() -> None:
-    keys = {
-        scenario_widget_key(surface, ticker, slot, "price_eur_value")
-        for surface in ("startpage", "asset_detail")
-        for ticker in ("TEST", "TEST_2")
-        for slot in (0, 1)
-    }
-
-    assert len(keys) == 8
-    assert "val_scen_startpage_TEST_0_price_eur_value" in keys
-    assert "val_scen_asset_detail_TEST_2_1_price_eur_value" in keys

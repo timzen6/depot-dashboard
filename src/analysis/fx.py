@@ -351,16 +351,9 @@ class FXEngine:
             .filter(pl.col("date") <= on_date)
             .sort("date", descending=True)
             .head(1)
+            .select("rate", "date")
         )
-        if rate_row.is_empty():
-            return (
-                None,
-                None,
-                f"missing FX rate for {normalized_currency}/{self.target_currency} "
-                "on or before the row date",
-            )
-
-        rate = rate_row.select(pl.col("rate")).item()
+        rate, rate_date = rate_row.row(0) if not rate_row.is_empty() else (None, None)
         if rate is None:
             return (
                 None,
@@ -375,7 +368,6 @@ class FXEngine:
                 f"invalid FX rate for {normalized_currency}/{self.target_currency}",
             )
 
-        rate_date = rate_row.select(pl.col("date")).item()
         rate_age = (on_date - rate_date).days
         if rate_age > max_staleness_days:
             return (
@@ -393,8 +385,6 @@ class FXEngine:
         date: date,
         source_currency: str,
         strict: Literal[False] = False,
-        *,
-        max_staleness_days: int = MAX_FX_RATE_AGE_DAYS,
     ) -> float: ...
 
     @overload

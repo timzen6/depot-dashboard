@@ -151,22 +151,20 @@ else:
         date_range[1],
     )
     native_currency = snapshot.currency or "EUR"
+
+    def currency_pills(label: str, key: str) -> str:
+        if native_currency == "EUR":
+            return "EUR"
+        return st.pills(label, ["EUR", native_currency], default="EUR", key=key) or "EUR"
+
     price_tab, market_cap_tab, pe_tab, fcf_tab, analyst_tab = st.tabs(
         ["Price", "Market Cap", "P/E Ratio", "FCF Yield vs. Price", "Analyst Style"]
     )
 
     with price_tab:
-        price_currency = "EUR"
-        if native_currency != "EUR":
-            price_currency = (
-                st.pills(
-                    "Price currency",
-                    options=["EUR", native_currency],
-                    default="EUR",
-                    key=f"price_history_currency_{selected_ticker}",
-                )
-                or "EUR"
-            )
+        price_currency = currency_pills(
+            "Price currency", f"price_history_currency_{selected_ticker}"
+        )
         view.render_price_chart(
             filtered_stock_data.prices,
             selected_ticker,
@@ -178,17 +176,9 @@ else:
         )
 
     with market_cap_tab:
-        market_cap_currency = "EUR"
-        if native_currency != "EUR":
-            market_cap_currency = (
-                st.pills(
-                    "Market Cap currency",
-                    options=["EUR", native_currency],
-                    default="EUR",
-                    key=f"market_cap_currency_{selected_ticker}",
-                )
-                or "EUR"
-            )
+        market_cap_currency = currency_pills(
+            "Market Cap currency", f"market_cap_currency_{selected_ticker}"
+        )
         market_cap_history = prepare_market_cap_history(
             filtered_stock_data.prices,
             fx_engine,

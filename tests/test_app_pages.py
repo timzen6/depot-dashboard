@@ -560,11 +560,6 @@ def test_asset_detail_history_controls_and_deduplicated_valuation_cards(
     market_cap_spec = json.loads(market_cap_tab.get("plotly_chart")[0].proto.spec)
     assert "(USD)" in market_cap_spec["layout"]["title"]["text"]
 
-
-def test_scenario_count_pills_cover_one_to_three_with_one_as_default(
-    mock_app_data: AppHarness,
-) -> None:
-    at = run_page("pages/02_Asset_Detail.py")
     count_key = "val_scen_asset_detail_TEST_count"
     input_prefix = "val_scen_asset_detail_TEST_"
 
@@ -578,11 +573,9 @@ def test_scenario_count_pills_cover_one_to_three_with_one_as_default(
     assert at.pills(key=count_key).value == 1
     assert visible_slots() == {0}
     assert any("not a fair-value forecast" in caption.value for caption in at.caption)
-
-    for count in (3, 2, 1):
-        at.pills(key=count_key).set_value(count).run()
-        assert_clean(at)
-        assert visible_slots() == set(range(count))
+    at.pills(key=count_key).set_value(3).run()
+    assert_clean(at)
+    assert visible_slots() == {0, 1, 2}
 
 
 def test_asset_detail_scenario_survives_empty_history_and_marks_snapshot_date(

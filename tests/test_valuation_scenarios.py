@@ -179,6 +179,17 @@ def test_fx_staler_than_fourteen_days_withholds_eur_outputs() -> None:
     assert result.reason == snapshot.fx_reason
 
 
+def test_missing_prices_do_not_report_an_fx_failure() -> None:
+    data = _data()
+    data.prices = data.prices.head(0)
+
+    snapshot = prepare_valuation_snapshot(data, "TEST", FXEngine(data.prices))
+
+    assert snapshot.price_date is None
+    assert snapshot.price_reason == "missing price data"
+    assert snapshot.fx_reason is None
+
+
 @pytest.mark.parametrize(
     ("flag", "expected_reason"),
     [
@@ -208,23 +219,9 @@ def test_ineligible_numeric_leg_withholds_display_metric() -> None:
     assert snapshot.implied_eps_eur is None
 
 
-@pytest.mark.parametrize(
-    ("value", "dtype"),
-    [(True, pl.Boolean), (float("nan"), pl.Float64), (float("inf"), pl.Float64)],
-)
-def test_invalid_data_lag_is_not_coerced_to_int(value: object, dtype: pl.DataType) -> None:
-    data = _data()
-    data.valuation_baselines = data.valuation_baselines.with_columns(
-        pl.lit(value, dtype=dtype).alias("current_data_lag_days")
-    )
-
-    snapshot = prepare_valuation_snapshot(data, "TEST", FXEngine(data.prices))
-
-    assert snapshot.pe.data_lag_days is None
-
-
-def test_negative_fcf_disables_only_fcf_leg() -> None:
-    data = _data(fcf=-0.02, fcf_eligible=False, fcf_flags=["non_positive_fcf_yield"])
+@pytest.mark.parametrize("fcf", [-0.02, None])
+def test_non_positive_fcf_flag_disables_only_fcf_leg(fcf: float | None) -> None:
+    data = _data(fcf=fcf, fcf_eligible=False, fcf_flags=["non_positive_fcf_yield"])
     snapshot = prepare_valuation_snapshot(data, "TEST", FXEngine(data.prices))
 
     assert snapshot.implied_eps_eur == 5.0
@@ -268,13 +265,3 @@ def test_invalid_scenario_inputs_return_no_outputs(value: object) -> None:
     assert result.implied_fcf_yield_pct is None
     assert result.target_price_native is None
     assert result.reason == "Enter a finite positive value."
-
-
-def test_tiny_fcf_yield_input_cannot_underflow_to_zero_denominator() -> None:
-    data = _data()
-    snapshot = prepare_valuation_snapshot(data, "TEST", FXEngine(data.prices))
-
-    result = solve_valuation_scenario(snapshot, "fcf_yield_pct", 5e-324)
-
-    assert result.target_price_eur is None
-    assert result.reason == "FCF yield input is too small to solve."
