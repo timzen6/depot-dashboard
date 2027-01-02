@@ -149,11 +149,6 @@ def _render_anchor_details(
             f"{prefix}_current_data_lag_days": st.column_config.NumberColumn(
                 "Fundamental Age (days)", format="%d"
             ),
-            f"{prefix}_curated_rationale": st.column_config.TextColumn(
-                "Curated Rationale", width="large"
-            ),
-            f"{prefix}_curated_review_date": st.column_config.DateColumn("Curated Review"),
-            f"{prefix}_curated_expiry_date": st.column_config.DateColumn("Curated Expiry"),
         },
     )
 

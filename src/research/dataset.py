@@ -116,13 +116,9 @@ def _analysis_overrides(config: LandingPageConfig) -> dict[str, dict[str, Curate
     for ticker, overrides in config.valuation_overrides.items():
         anchors: dict[str, CuratedAnchor] = {}
         if (pe := overrides.pe_ratio) is not None:
-            anchors["pe_ratio"] = CuratedAnchor(
-                pe.good, pe.fair, pe.rationale, pe.review_date, pe.expiry_date
-            )
+            anchors["pe_ratio"] = CuratedAnchor(good=pe.good, fair=pe.fair)
         if (fcf := overrides.fcf_yield) is not None:
-            anchors["fcf_yield"] = CuratedAnchor(
-                fcf.good_ratio, fcf.fair_ratio, fcf.rationale, fcf.review_date, fcf.expiry_date
-            )
+            anchors["fcf_yield"] = CuratedAnchor(good=fcf.good_ratio, fair=fcf.fair_ratio)
         if anchors:
             result[ticker] = anchors
     return result

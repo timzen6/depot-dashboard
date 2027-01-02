@@ -1,6 +1,5 @@
 """Landing-page watchlist and valuation-anchor configuration."""
 
-from datetime import date
 from pathlib import Path
 from typing import Literal, Self
 
@@ -35,15 +34,6 @@ class ValuationOverrideBase(BaseModel):
 
     good: float = Field(gt=0)
     fair: float = Field(gt=0)
-    rationale: str = Field(min_length=1)
-    review_date: date
-    expiry_date: date
-
-    @model_validator(mode="after")
-    def validate_review_dates(self) -> Self:
-        if self.review_date > self.expiry_date:
-            raise ValueError("review_date must be on or before expiry_date")
-        return self
 
 
 class PeValuationOverride(ValuationOverrideBase):

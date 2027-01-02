@@ -98,7 +98,6 @@ BASELINE_EXPORT_FIELDS = (
     "current_data_lag_days",
     "diagnostic_flags",
 )
-CURATED_EXPORT_FIELDS = ("curated_rationale", "curated_expiry_date")
 
 
 def build_stock_context(
@@ -207,12 +206,6 @@ class _ContextBuilder:
                     "ticker",
                     *[pl.col(field).alias(f"{metric}_{field}") for field in BASELINE_EXPORT_FIELDS],
                     *[pl.col(q).alias(f"{metric}_model_{q}") for q in BASELINE_QUANTILES],
-                    *[
-                        pl.when(pl.col("curated_active"))
-                        .then(pl.col(field))
-                        .alias(f"{metric}_{field}")
-                        for field in CURATED_EXPORT_FIELDS
-                    ],
                 )
             )
             valuations = valuations.join(baseline, on="ticker", how="left", maintain_order="left")

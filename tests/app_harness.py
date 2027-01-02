@@ -158,7 +158,6 @@ def _baseline_row(
             "model_good": good,
             "model_fair": fair,
             "model_reliable": True,
-            "curated_active": False,
             "good": good,
             "fair": fair,
             "anchor_source": "model",

@@ -57,9 +57,6 @@ _BASELINE_COLUMNS = (
     "model_fair",
     "curated_good",
     "curated_fair",
-    "curated_rationale",
-    "curated_review_date",
-    "curated_expiry_date",
     "current_source",
     "current_data_lag_days",
     "p20",
@@ -91,9 +88,6 @@ _ANCHOR_DETAIL_COLUMNS = (
     "last_observation_date",
     "current_source",
     "current_data_lag_days",
-    "curated_rationale",
-    "curated_review_date",
-    "curated_expiry_date",
 )
 AnchorPrefix = Literal["pe", "fcf"]
 _INFORMATIONAL_DIAGNOSTIC_FLAGS = ("annual_fcf_fallback", "mixed_fcf_source_history")
