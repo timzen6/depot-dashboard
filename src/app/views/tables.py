@@ -81,17 +81,3 @@ def key_to_selected_tickers(key: str, visible_tickers: Sequence[str]) -> list[st
     selected = [ticker for ticker in st.session_state.get(state_key, []) if ticker in visible]
     st.session_state[state_key] = selected
     return selected
-
-
-def reconcile_row_selection(
-    key: str,
-    identities_key: str,
-    row_identities: list[str],
-) -> None:
-    """Clear positional selection whenever the ordered row identities change."""
-    previous_identities = st.session_state.get(identities_key)
-    if previous_identities is not None and previous_identities != row_identities:
-        st.session_state[key] = {
-            "selection": {"rows": [], "columns": [], "cells": []},
-        }
-    st.session_state[identities_key] = list(row_identities)

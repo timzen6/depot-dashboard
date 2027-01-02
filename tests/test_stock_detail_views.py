@@ -8,6 +8,11 @@ import polars as pl
 import pytest
 
 from src.analysis.fx import FXEngine
+from src.app.logic.stock_detail import (
+    MARKET_CAP_HISTORY_SCHEMA,
+    prepare_market_cap_history,
+    resolve_price_history_start,
+)
 from src.app.views import stock_detail
 from src.core.stock_data import StockData
 
@@ -358,3 +363,153 @@ def test_analyst_ratio_cards_preserve_formatting_thresholds_and_na(
 
     assert metrics["PEG Ratio"] == (expected_peg, expected_peg_delta)
     assert metrics["PEGY Ratio"] == (expected_pegy, expected_pegy_delta)
+
+
+def test_price_history_lookbacks_anchor_to_sidebar_end_and_clamp() -> None:
+    leap_end = date(2024, 2, 29)
+    historical_end = date(2022, 6, 15)
+
+    assert resolve_price_history_start("3Y", date(2020, 1, 1), leap_end) == date(2021, 2, 28)
+    assert resolve_price_history_start("5Y", date(2018, 1, 1), leap_end) == date(2019, 2, 28)
+    assert resolve_price_history_start("3Y", date(2022, 1, 1), leap_end) == date(2022, 1, 1)
+    assert resolve_price_history_start("Max", date(2022, 1, 1), leap_end) is None
+    assert resolve_price_history_start("1M", date(2020, 1, 1), historical_end) == date(2022, 5, 15)
+    assert resolve_price_history_start("6M", date(2020, 1, 1), historical_end) == date(2021, 12, 11)
+    assert resolve_price_history_start("YTD", date(2020, 1, 1), historical_end) == date(2021, 6, 8)
+    assert resolve_price_history_start("1M", date(2022, 6, 1), historical_end) == date(2022, 6, 1)
+
+
+def test_asset_detail_eur_prices_use_fourteen_day_fx_and_preserve_gaps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    figures, _ = _capture_charts(monkeypatch)
+    metrics: dict[str, str] = {}
+    infos: list[str] = []
+    monkeypatch.setattr(
+        stock_detail.st,
+        "metric",
+        lambda label, value, **kwargs: metrics.__setitem__(label, value),
+    )
+    monkeypatch.setattr(stock_detail.st, "info", infos.append)
+    prices = pl.DataFrame(
+        {
+            "ticker": ["TEST", "TEST", "EURJPY=X"],
+            "date": [date(2026, 1, 15), date(2026, 1, 20), date(2026, 1, 5)],
+            "currency": ["JPY"] * 3,
+            "open": [14_900.0, 14_900.0, 150.0],
+            "high": [15_100.0, 15_100.0, 150.0],
+            "low": [14_800.0, 14_800.0, 150.0],
+            "close": [15_000.0, 15_000.0, 150.0],
+            "volume": [1_000.0, 1_000.0, 0.0],
+            "market_cap": [15_000_000.0, 15_000_000.0, None],
+        }
+    )
+    engine = FXEngine(prices)
+    asset_prices = prices.filter(pl.col("ticker") == "TEST")
+
+    stock_detail.render_latest_price_info(asset_prices.head(1), engine)
+    stock_detail.render_price_chart(
+        asset_prices,
+        "TEST",
+        simple_display_mode=True,
+        fx_engine=engine,
+    )
+
+    assert metrics["Latest Close (EUR)"] == "100.00 €"
+    assert len(figures) == 1
+    closing_price = next(trace for trace in figures[0].data if trace.name == "Closing Price")
+    assert list(closing_price.y)[0] == pytest.approx(100.0)
+    assert math.isnan(list(closing_price.y)[1])
+    assert figures[0].layout.yaxis.title.text == "Price (€)"
+
+    stock_detail.render_price_chart(
+        asset_prices,
+        "TEST",
+        simple_display_mode=True,
+        fx_engine=engine,
+        start_date=date(2026, 1, 20),
+    )
+
+    assert len(figures) == 1
+    assert len(infos) == 1
+    assert "No valid EUR price data" in infos[0]
+    assert "14 calendar days" in infos[0]
+
+
+def test_market_cap_eur_history_preserves_native_fx_and_share_gaps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prices = pl.DataFrame(
+        {
+            "ticker": ["TEST", "TEST", "TEST", "TEST", "EURUSD=X", "EURUSD=X"],
+            "date": [
+                date(2026, 1, 15),
+                date(2026, 1, 16),
+                date(2026, 1, 17),
+                date(2026, 2, 1),
+                date(2026, 1, 15),
+                date(2026, 1, 17),
+            ],
+            "currency": ["USD"] * 6,
+            "market_cap": [100.0, None, 300.0, 400.0, None, None],
+            "close": [10.0, 10.0, 10.0, 10.0, 1.25, 1.25],
+        }
+    )
+    engine = FXEngine(prices)
+    history = prepare_market_cap_history(prices.filter(pl.col("ticker") == "TEST"), engine)
+
+    assert history["market_cap"].to_list() == [100.0, None, 300.0, 400.0]
+    eur_values = history["market_cap_EUR"].to_list()
+    assert eur_values[0] == pytest.approx(80.0)
+    assert eur_values[1] is None
+    assert eur_values[2] == pytest.approx(240.0)
+    assert eur_values[3] is None
+    assert "14 calendar days" in history["market_cap_EUR_reason"].to_list()[3]
+
+    figures: list[Any] = []
+    monkeypatch.setattr(stock_detail.st, "plotly_chart", lambda fig, **kwargs: figures.append(fig))
+    monkeypatch.setattr(stock_detail.st, "caption", lambda *args, **kwargs: None)
+    stock_detail.render_market_cap_chart(
+        history,
+        "TEST",
+        "USD",
+        use_euro=True,
+        use_log=True,
+    )
+
+    assert len(figures) == 1
+    trace = figures[0].data[0]
+    assert trace.connectgaps is False
+    trace_values = list(trace.y)
+    assert trace_values[0] == pytest.approx(80.0)
+    assert math.isnan(trace_values[1])
+    assert trace_values[2] == pytest.approx(240.0)
+    assert figures[0].layout.yaxis.type == "log"
+
+
+def test_market_cap_empty_projection_has_schema_and_info_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    empty_fx_prices = pl.DataFrame(
+        schema={"ticker": pl.String, "date": pl.Date, "close": pl.Float64}
+    )
+    empty = prepare_market_cap_history(pl.DataFrame(), FXEngine(empty_fx_prices))
+    assert empty.schema == MARKET_CAP_HISTORY_SCHEMA
+
+    infos: list[str] = []
+    monkeypatch.setattr(stock_detail.st, "info", infos.append)
+    monkeypatch.setattr(stock_detail.st, "caption", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        stock_detail.st,
+        "plotly_chart",
+        lambda *args, **kwargs: pytest.fail("empty market cap must not render a chart"),
+    )
+    stock_detail.render_market_cap_chart(
+        empty,
+        "TEST",
+        "USD",
+        use_euro=True,
+        use_log=False,
+    )
+
+    assert infos == ["No valid market cap data in the selected window."]
