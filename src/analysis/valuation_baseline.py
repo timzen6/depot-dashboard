@@ -86,10 +86,6 @@ BASELINE_SCHEMA: dict[str, Any] = {
     "model_reliable": pl.Boolean,
     "curated_good": pl.Float64,
     "curated_fair": pl.Float64,
-    "curated_rationale": pl.Utf8,
-    "curated_review_date": pl.Date,
-    "curated_expiry_date": pl.Date,
-    "curated_active": pl.Boolean,
     "good": pl.Float64,
     "fair": pl.Float64,
     "anchor_source": pl.Utf8,
@@ -105,9 +101,6 @@ class CuratedAnchor:
 
     good: float
     fair: float
-    rationale: str
-    review_date: date
-    expiry_date: date
 
 
 def empty_baseline() -> pl.DataFrame:
@@ -170,8 +163,8 @@ class ValuationBaselineEngine:
         1. Filter to the inclusive five-year/as-of window and take each ticker's latest
            snapshot. 2. Partition last-valid-day monthly samples by ticker. 3. Calculate
            the fixed display spread, configurable Good/Fair/Elevated anchors, and reliability
-           gates. 4. Resolve active curated anchors, falling back to model anchors on expiry.
-           5. Apply current eligibility, diagnostics, and valuation status.
+           gates. 4. Resolve curated overrides or model anchors. 5. Apply current eligibility,
+           diagnostics, and valuation status.
 
         Monthly last-valid sampling prevents daily price frequency from dominating the
         sample and falls back within a month when its final trading observation is invalid.
@@ -274,11 +267,10 @@ class ValuationBaselineEngine:
             sample, value_column, good_quantile, fair_quantile, elevated_quantile
         )
         model_reliable = _model_is_reliable(stats, model_good, model_fair, model_elevated)
-        curated_active = override is not None and as_of <= override.expiry_date
-        active_good = override.good if curated_active and override else model_good
-        active_fair = override.fair if curated_active and override else model_fair
+        active_good = override.good if override else model_good
+        active_fair = override.fair if override else model_fair
         active_elevated: float | None
-        if curated_active and override:
+        if override:
             active_elevated = (
                 override.fair * CURATED_ELEVATED_BUFFER
                 if metric == "pe_ratio"
@@ -286,9 +278,7 @@ class ValuationBaselineEngine:
             )
         else:
             active_elevated = model_elevated
-        anchor_source = (
-            "curated" if curated_active else "model" if model_good is not None else "none"
-        )
+        anchor_source = "curated" if override else "model" if model_good is not None else "none"
 
         flags = _diagnostic_flags(
             latest=latest,
@@ -308,7 +298,7 @@ class ValuationBaselineEngine:
             model_good=model_good,
             model_fair=model_fair,
             model_elevated=model_elevated,
-            curated_active=curated_active,
+            has_curated_override=override is not None,
             active_good=active_good,
             active_fair=active_fair,
         )
@@ -354,10 +344,6 @@ class ValuationBaselineEngine:
             "model_reliable": model_reliable,
             "curated_good": override.good if override else None,
             "curated_fair": override.fair if override else None,
-            "curated_rationale": override.rationale if override else None,
-            "curated_review_date": override.review_date if override else None,
-            "curated_expiry_date": override.expiry_date if override else None,
-            "curated_active": curated_active,
             "good": active_good,
             "fair": active_fair,
             "anchor_source": anchor_source,
@@ -499,7 +485,7 @@ def _diagnostic_flags(  # noqa: C901 - diagnostic rules are intentionally centra
     model_good: float | None,
     model_fair: float | None,
     model_elevated: float | None,
-    curated_active: bool,
+    has_curated_override: bool,
     active_good: float | None,
     active_fair: float | None,
 ) -> list[str]:
@@ -550,7 +536,7 @@ def _diagnostic_flags(  # noqa: C901 - diagnostic rules are intentionally centra
             sample_sources = set(sample["fcf_source"].drop_nulls().unique().to_list())
             if {"Annual", "TTM"}.issubset(sample_sources):
                 flags.append("mixed_fcf_source_history")
-    if curated_active and active_good is not None and _tied(active_good, active_fair):
+    if has_curated_override and active_good is not None and _tied(active_good, active_fair):
         flags.append("tied_curated_anchors")
     if metric == "pe_ratio":
         flags.extend(_pe_diagnostics(latest, sample))

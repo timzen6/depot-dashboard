@@ -188,17 +188,11 @@ def baseline_row(
     return result.filter(pl.col("metric") == metric).row(0, named=True)
 
 
-def curated(good: float, fair: float, expiry: date = date(2027, 12, 31)) -> CuratedAnchor:
-    return CuratedAnchor(
-        good=good,
-        fair=fair,
-        rationale="Documented investment review",
-        review_date=date(2026, 1, 31),
-        expiry_date=expiry,
-    )
+def curated(good: float, fair: float) -> CuratedAnchor:
+    return CuratedAnchor(good=good, fair=fair)
 
 
-def test_baseline_output_preserves_exact_35_column_contract() -> None:
+def test_baseline_output_preserves_exact_31_column_contract() -> None:
     expected_columns = [
         "ticker",
         "metric",
@@ -225,10 +219,6 @@ def test_baseline_output_preserves_exact_35_column_contract() -> None:
         "model_reliable",
         "curated_good",
         "curated_fair",
-        "curated_rationale",
-        "curated_review_date",
-        "curated_expiry_date",
-        "curated_active",
         "good",
         "fair",
         "anchor_source",
@@ -240,7 +230,7 @@ def test_baseline_output_preserves_exact_35_column_contract() -> None:
 
     result = ValuationBaselineEngine().calculate(prices)
 
-    assert len(expected_columns) == 35
+    assert len(expected_columns) == 31
     assert result.columns == expected_columns
     assert result.schema == pl.Schema(BASELINE_SCHEMA)
     assert empty_baseline().schema == result.schema
@@ -797,7 +787,6 @@ def test_active_override_preserves_model_spread_and_records_active_source() -> N
     assert row["p80"] == pytest.approx(42.0)
     assert row["curated_good"] == 60.0
     assert row["curated_fair"] == 70.0
-    assert row["curated_active"] is True
     assert row["good"] == 60.0
     assert row["fair"] == 70.0
     assert row["anchor_source"] == "curated"
@@ -854,19 +843,6 @@ def test_curated_fcf_elevated_band_ends_at_fifteen_percent(current: float, expec
     assert row["status"] == expected
 
 
-def test_expired_override_falls_back_to_model_anchors() -> None:
-    prices = history([10.0, 20.0, 30.0, 40.0, 50.0], FIVE_MONTHS, FIVE_REPORTS)
-    overrides = {"TEST": {"pe_ratio": curated(60.0, 70.0, expiry=date(2025, 12, 31))}}
-
-    row = baseline_row(prices, "pe_ratio", overrides=overrides)
-    assert row["curated_active"] is False
-    assert row["curated_good"] == 60.0
-    assert row["anchor_source"] == "model"
-    assert row["good"] == pytest.approx(18.0)
-    assert row["fair"] == pytest.approx(30.0)
-    assert row["status"] == "neutral"
-
-
 @pytest.mark.parametrize("case", ["stale", "non_positive", "mismatch", "scale"])
 def test_override_cannot_make_ineligible_current_metric_actionable(case: str) -> None:
     prices = history([float(value) for value in range(10, 33, 2)], TWELVE_MONTHS, TWELVE_REPORTS)
@@ -914,7 +890,6 @@ def test_override_cannot_make_ineligible_current_metric_actionable(case: str) ->
         "pe_ratio",
         overrides={"TEST": {"pe_ratio": curated(40.0, 50.0)}},
     )
-    assert row["curated_active"] is True
     assert row["current_eligible"] is False
     assert row["status"] == "neutral"
 
@@ -931,7 +906,6 @@ def test_curated_override_is_blocked_beyond_source_specific_staleness(
         "pe_ratio",
         overrides={"TEST": {"pe_ratio": curated(40.0, 50.0)}},
     )
-    assert row["curated_active"] is True
     assert row["current_data_lag_days"] == age_days
     assert row["current_eligible"] is False
     assert row["status"] == "neutral"
@@ -955,21 +929,8 @@ def test_config_normalizes_percent_yields() -> None:
         watchlist_tickers=["MSFT"],
         valuation_overrides={
             "MSFT": {
-                "pe_ratio": {
-                    "good": 28.0,
-                    "fair": 34.0,
-                    "rationale": "Reviewed",
-                    "review_date": date(2026, 1, 31),
-                    "expiry_date": date(2027, 12, 31),
-                },
-                "fcf_yield": {
-                    "good": 3.0,
-                    "fair": 2.5,
-                    "unit": "percent",
-                    "rationale": "Reviewed",
-                    "review_date": date(2026, 1, 31),
-                    "expiry_date": date(2027, 12, 31),
-                },
+                "pe_ratio": {"good": 28.0, "fair": 34.0},
+                "fcf_yield": {"good": 3.0, "fair": 2.5, "unit": "percent"},
             }
         },
     )
@@ -1071,9 +1032,6 @@ def test_quantile_ordering_allows_equal_fair_and_elevated_quantiles() -> None:
                     "pe_ratio": {
                         "good": 20.0,
                         "fair": 25.0,
-                        "rationale": "Reviewed",
-                        "review_date": date(2026, 1, 31),
-                        "expiry_date": date(2027, 12, 31),
                         "unknown": True,
                     }
                 }
@@ -1089,51 +1047,9 @@ def test_unknown_config_keys_are_rejected_at_every_level(payload: dict[str, Any]
 @pytest.mark.parametrize(
     "overrides",
     [
-        {
-            "MSFT": {
-                "pe_ratio": {
-                    "good": 35.0,
-                    "fair": 30.0,
-                    "rationale": "Invalid",
-                    "review_date": date(2026, 1, 31),
-                    "expiry_date": date(2027, 12, 31),
-                }
-            }
-        },
-        {
-            "MSFT": {
-                "fcf_yield": {
-                    "good": 2.0,
-                    "fair": 3.0,
-                    "unit": "percent",
-                    "rationale": "Invalid",
-                    "review_date": date(2026, 1, 31),
-                    "expiry_date": date(2027, 12, 31),
-                }
-            }
-        },
-        {
-            "MSFT": {
-                "pe_ratio": {
-                    "good": 0.0,
-                    "fair": 30.0,
-                    "rationale": "Invalid",
-                    "review_date": date(2026, 1, 31),
-                    "expiry_date": date(2027, 12, 31),
-                }
-            }
-        },
-        {
-            "MSFT": {
-                "pe_ratio": {
-                    "good": 20.0,
-                    "fair": 30.0,
-                    "rationale": "Invalid",
-                    "review_date": date(2028, 1, 31),
-                    "expiry_date": date(2027, 12, 31),
-                }
-            }
-        },
+        {"MSFT": {"pe_ratio": {"good": 35.0, "fair": 30.0}}},
+        {"MSFT": {"fcf_yield": {"good": 2.0, "fair": 3.0, "unit": "percent"}}},
+        {"MSFT": {"pe_ratio": {"good": 0.0, "fair": 30.0}}},
         {"UNKNOWN": {}},
     ],
 )
@@ -1152,9 +1068,6 @@ valuation_overrides:
     pe_ratio:
       good: 35.0
       fair: 30.0
-      rationale: "Invalid ordering"
-      review_date: 2026-01-31
-      expiry_date: 2027-12-31
 """,
         encoding="utf-8",
     )
@@ -1207,9 +1120,6 @@ valuation_overrides:
     pe_ratio:
       good: 20
       fair: 25
-      rationale: Fresh review
-      review_date: 2026-01-31
-      expiry_date: 2027-12-31
 """,
         encoding="utf-8",
     )

@@ -91,7 +91,7 @@ def test_valuation_export_uses_model_p50_numeric_metrics_and_omits_fair_value() 
     assert "fair_value" not in export["metric_descriptions"]
 
 
-def test_valuation_export_includes_both_baselines_and_only_active_override_details() -> None:
+def test_valuation_export_includes_both_baselines() -> None:
     fcf = make_baseline(
         metric="fcf_yield",
         p20=-0.005,
@@ -102,13 +102,12 @@ def test_valuation_export_includes_both_baselines_and_only_active_override_detai
         good=0.055,
         fair=0.025,
         anchor_source="model",
-        curated_active=False,
         status="neutral",
         current_eligible=False,
         model_reliable=False,
         current_source="Annual",
         current_data_lag_days=437,
-        diagnostic_flags=["fundamental_stale", "override_expired"],
+        diagnostic_flags=["fundamental_stale", "currency_unknown"],
     )
     earlier_pe = make_baseline(as_of_date=date(2026, 12, 21), good=8.0)
     export = valuation_export(make_prices(), pl.concat([make_baseline(), fcf, earlier_pe]))
@@ -119,8 +118,6 @@ def test_valuation_export_includes_both_baselines_and_only_active_override_detai
     assert row["pe_ratio_anchor_source"] == "curated"
     assert row["pe_ratio_current_eligible"] is True
     assert row["pe_ratio_model_reliable"] is True
-    assert row["pe_ratio_curated_rationale"] == "Synthetic curated anchor"
-    assert row["pe_ratio_curated_expiry_date"] == "2027-12-01"
     assert row["pe_ratio_current_source"] == "TTM"
     assert row["pe_ratio_current_data_lag_days"] == 42
     assert row["pe_ratio_diagnostic_flags"] == ["curated_model_divergence"]
@@ -129,11 +126,9 @@ def test_valuation_export_includes_both_baselines_and_only_active_override_detai
     assert row["fcf_yield_anchor_source"] == "model"
     assert row["fcf_yield_current_eligible"] is False
     assert row["fcf_yield_model_reliable"] is False
-    assert row["fcf_yield_curated_rationale"] is None
-    assert row["fcf_yield_curated_expiry_date"] is None
     assert row["fcf_yield_current_source"] == "Annual"
     assert row["fcf_yield_current_data_lag_days"] == 437
-    assert row["fcf_yield_diagnostic_flags"] == ["fundamental_stale", "override_expired"]
+    assert row["fcf_yield_diagnostic_flags"] == ["fundamental_stale", "currency_unknown"]
     quantiles = (20, 35, 50, 65, 80)
     assert [row[f"pe_ratio_model_p{q}"] for q in quantiles] == [18, 20, 23.456, 26, 29]
     assert [row[f"fcf_yield_model_p{q}"] for q in quantiles] == [-0.005, 0.01, 0.025, 0.03, None]

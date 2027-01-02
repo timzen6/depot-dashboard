@@ -284,10 +284,6 @@ def test_startpage_shows_curated_and_model_anchors_with_diagnostics(
             "model_fair": 22.0,
             "curated_good": 21.0,
             "curated_fair": 22.0,
-            "curated_rationale": "Documented review",
-            "curated_review_date": date(2026, 12, 1),
-            "curated_expiry_date": date(2027, 12, 31),
-            "curated_active": True,
             "good": 21.0,
             "fair": 22.0,
             "anchor_source": "curated",
@@ -336,7 +332,6 @@ def test_startpage_shows_curated_and_model_anchors_with_diagnostics(
     assert pe_details["pe_model_fair"].tolist() == [22.0]
     assert pe_details["pe_curated_good"].tolist() == [21.0]
     assert pe_details["pe_curated_fair"].tolist() == [22.0]
-    assert pe_details["pe_curated_rationale"].tolist() == ["Documented review"]
 
 
 def test_startpage_ticker_selection_and_scenario_state_survive_reorder(
